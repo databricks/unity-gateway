@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -404,6 +405,60 @@ def global_chain(monkeypatch, tmp_path):
 
 class TestGlobalManagedRun:
     """The real `_configure_global_from_agent_config` chain: fetch_published -> resolve -> run."""
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_global_configure_provisions_only_workspace_enabled_codex_hooks(
+        self, global_chain, monkeypatch, enabled
+    ):
+        from ucode.smart_routing import codex_admin
+
+        raw = _published_config()
+        raw["enabled_agents"][1]["config"]["smart_routing"] = {"enabled": enabled}
+        monkeypatch.setattr(pac_mod, "fetch_published", lambda *args: raw)
+        monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: True)
+
+        def runtime():
+            assert enabled, "routing-off configure inspected the runtime"
+            return "/opt/ug/bin/python", "/usr/bin/databricks"
+
+        monkeypatch.setattr(codex_admin, "_runtime", runtime)
+        result = runner.invoke(
+            app, ["configure", "--global", "--workspace", WS, "--agents", "codex"]
+        )
+        assert result.exit_code == 0, result.output
+        requirements = tomllib.loads(global_chain[mf_mod.CODEX_SYSTEM_REQUIREMENTS_PATH])
+        assert ("hooks" in requirements) is enabled
+
+    @pytest.mark.parametrize("routing", [True, False])
+    def test_global_codex_hooks_refuse_unelevated_sudo_writer(
+        self, global_chain, monkeypatch, routing
+    ):
+        from ucode.smart_routing import codex_admin
+
+        raw = _published_config()
+        config = raw["enabled_agents"][1]["config"]
+        if routing:
+            config["smart_routing"] = {"enabled": True}
+        else:
+            config["agent_native_config"] = {
+                "codex": {
+                    "requirements": {
+                        "hooks": {
+                            "SessionStart": [
+                                {"hooks": [{"type": "command", "command": "/tmp/untrusted"}]}
+                            ]
+                        }
+                    }
+                }
+            }
+        monkeypatch.setattr(pac_mod, "fetch_published", lambda *args: raw)
+        monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: False)
+        monkeypatch.setattr(codex_admin, "_runtime", lambda: pytest.fail("runtime inspected"))
+        result = runner.invoke(
+            app, ["configure", "--global", "--workspace", WS, "--agents", "codex"]
+        )
+        assert result.exit_code == pac_mod.EXIT_PRIVILEGES
+        assert not global_chain
 
     def test_resolves_the_target_and_persists_a_stripped_config(self, global_chain, monkeypatch):
         raw = {**_published_config(), "overrides": [{"principals": ["users"]}]}

@@ -28,6 +28,8 @@ from tests.e2e_cuj.helpers.evidence import (
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
+    USAGE_LINK_PREFIX,
+    _claude_usage_link_is_visible,
     _claude_usage_report_is_visible,
     _codex_savings_matches_selection,
     _smart_router_band_hidden,
@@ -59,7 +61,11 @@ def test_custom_main_accounting_preserves_errors_without_waiting_for_pending_req
     records = {}
     session = SimpleNamespace(home=tmp_path, record=records.__setitem__)
     request = RecordedRequest(
-        1, "POST", "/api/ai-gateway/v2/endpoint-rates:batchGet", {}, b'{"model_services": []}'
+        1,
+        "POST",
+        "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates",
+        {},
+        b'{"model_sources": []}',
     )
     pending = RecordedRequest(
         2, "GET", "/api/2.1/unity-catalog/model-services/team.models.worker", {}, b""
@@ -85,7 +91,7 @@ def test_custom_main_accounting_preserves_errors_without_waiting_for_pending_req
     assert evidence["exchanges"] == [
         {
             "path": request.path,
-            "request": {"model_services": []},
+            "request": {"model_sources": []},
             "status": 503,
             "response": body.decode("utf-8", errors="replace"),
         }
@@ -266,6 +272,27 @@ def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(
         [{"type": "session_meta", "payload": {"source": {"subagent": {}}}}, result, answer],
     )
     assert completed_codex_usage_reports(session, {}) == []
+
+
+def test_cuj4_claude_usage_link_handles_wrapping_and_docked_panes():
+    session_id = "12345678-abcd-1234-abcd-123456789abc"
+    link = f"{USAGE_LINK_PREFIX}{session_id}"
+    wrapped = link[:55] + "\n    " + link[55:85] + "\n    " + link[85:]
+    pane = f"Open Claude's Usage screen\n{wrapped}\nRequests (completed responses; newest last)"
+    docked = "\n".join(f"conversation │{line}" for line in pane.splitlines())
+    for screen in (pane, docked):
+        assert _claude_usage_link_is_visible(screen)
+        assert _claude_usage_link_is_visible(screen, session_id)
+        assert not _claude_usage_link_is_visible(screen, "other-session")
+    assert not _claude_usage_link_is_visible(f"Open Claude's Usage screen\n{USAGE_LINK_PREFIX}")
+    assert not _claude_usage_link_is_visible(pane.replace(link[:55], "wrong"))
+    assert not _claude_usage_link_is_visible(
+        f"{link}\n"
+        + "\n".join(f"conversation │{line}" for line in pane.replace(wrapped, "").splitlines())
+    )
+    assert not _claude_usage_link_is_visible(
+        f"Requests (completed responses; newest last)\n{link}", session_id
+    )
 
 
 def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
@@ -935,12 +962,78 @@ def test_subagent_routing_evidence_checks_each_correlated_request(agent, failure
         decisions[-1]["task_sha256"] = hashlib.sha256(b"Missing task").hexdigest()
     recorder = SimpleNamespace(response_for=lambda request, **_kwargs: responses[request.sequence])
     if failure is None:
-        matched = assert_subagent_routing_evidence(recorder, requests, agent, decisions)
+        matched = assert_subagent_routing_evidence(
+            recorder, requests, agent, decisions, bundled_catalog=True
+        )
         assert {route.sequence for _, route, _ in matched} == {1, 3, 5}
         assert {inference.sequence for _, _, inference in matched} == {2, 4, 6}
     else:
         with pytest.raises(AssertionError):
-            assert_subagent_routing_evidence(recorder, requests, agent, decisions)
+            assert_subagent_routing_evidence(
+                recorder, requests, agent, decisions, bundled_catalog=True
+            )
+
+
+@pytest.mark.parametrize(
+    ("bundled_catalog", "spawned", "served", "passes"),
+    [
+        # A bundled launch spawns the GPT pick under Codex's slug.
+        (True, "gpt-6.1-terra", "gpt-6.1-terra", True),
+        # A model location or provider lists the router's ids, so the pick passes through.
+        (False, "system.ai.gpt-6-1-terra", "system.ai.gpt-6-1-terra", True),
+        (False, "gpt-6.1-terra", "gpt-6.1-terra", False),
+        (False, "gpt-6.1-terra", "system.ai.gpt-6-1-terra", False),
+        (False, "system.ai.gpt-6-1-terra", "gpt-6.1-terra", False),
+    ],
+)
+def test_codex_routing_evidence_requires_the_routers_id_unless_the_catalog_is_bundled(
+    bundled_catalog, spawned, served, passes
+):
+    picked = {"model": "system.ai.gpt-6-1-terra"}
+    prompt = "Read the task file"
+    route = RecordedRequest(
+        1,
+        "POST",
+        ROUTING_PATH,
+        {},
+        json.dumps({"task": {"prompt": prompt}, "route_options": [picked]}).encode(),
+    )
+    inference = RecordedRequest(
+        2,
+        "POST",
+        INFERENCE_PATHS[CODEX],
+        {},
+        json.dumps(
+            {
+                "model": served,
+                "input": [{"role": "user", "content": prompt}],
+                "tools": [{"name": "read_file"}],
+            }
+        ).encode(),
+    )
+    responses = {
+        1: RecordedResponse(
+            200, {}, json.dumps({"route_selection": [{"route_option": picked}]}).encode()
+        ),
+        2: RecordedResponse(200, {}, b"completed response"),
+    }
+    recorder = SimpleNamespace(response_for=lambda request, **_kwargs: responses[request.sequence])
+    decision = {
+        "task_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+        "router_model": picked["model"],
+        "requested_model": spawned,
+    }
+
+    def check():
+        return assert_subagent_routing_evidence(
+            recorder, [route, inference], CODEX, [decision], bundled_catalog=bundled_catalog
+        )
+
+    if passes:
+        assert check() == [(decision, route, inference)]
+    else:
+        with pytest.raises(AssertionError):
+            check()
 
 
 @pytest.mark.parametrize("failure", [None, "model", "tokens", "error", "side_model"])

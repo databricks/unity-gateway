@@ -97,11 +97,11 @@ def _restart(script=None, *, closes_at=None, **system_kwargs):
 class TestTarget:
     def test_parses_the_extensions_target(self):
         text = json.dumps(
-            {"platform": "win32", "pid": 7, "app": "C:\\a\\github.exe", "home": "/h", "log": "/l"}
+            {"platform": "linux", "pid": 7, "app": "/usr/bin/github", "home": "/h", "log": "/l"}
         )
 
         assert restart.parse_target(text) == restart.Target(
-            "win32", 7, "C:\\a\\github.exe", Path("/h"), Path("/l")
+            "linux", 7, "/usr/bin/github", Path("/h"), Path("/l")
         )
 
     @pytest.mark.parametrize(
@@ -110,6 +110,7 @@ class TestTarget:
             "not json",
             "[]",
             json.dumps({"platform": "aix", "pid": 7, "app": "a", "home": "/h"}),
+            json.dumps({"platform": "win32", "pid": 7, "app": "C:\\a\\github.exe", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": True, "app": "a", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": 1, "app": "a", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": 7, "app": "", "home": "/h"}),
@@ -222,14 +223,6 @@ class TestRestartApp:
         restart.restart_app(target, **system.deps())
 
         assert system.calls[1][0] == "terminate"
-
-    def test_windows_closes_the_window_without_f_and_leaves_a_tray_app_running(self):
-        target = restart.Target("win32", 4242, "C:\\GitHub\\github.exe", Path("/h"))
-        system = FakeSystem(Clock(), exits=False)
-
-        assert restart.restart_app(target, **system.deps()) == "still_running"
-
-        assert system.calls == [("run", ["taskkill", "/PID", "4242"])]
 
 
 def test_session_env_keeps_the_users_session_and_drops_the_runtimes():

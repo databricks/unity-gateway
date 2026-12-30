@@ -329,6 +329,8 @@ def finish_lane(output, *, lane):
         "case_count": len(files),
         "responses": responses,
     }
+    # The output directory is missing when setup failed before any test ran.
+    output.mkdir(parents=True, exist_ok=True)
     (output / "model-ledger.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if lane == "staging":
         return result

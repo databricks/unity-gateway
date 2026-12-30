@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from ucode.smart_routing import claude_statusline
+from ucode.smart_routing import claude_statusline, session_env
 
 
 @pytest.fixture
@@ -27,7 +27,6 @@ def active(tmp_path):
     }
     env = {
         "UCODE_SESSION_ENV_FILE": str(controls),
-        "ENABLE_SMART_ROUTING_SAVINGS": "1",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         claude_statusline.ESTIMATE_ENV_VAR: json.dumps(segment),
     }
@@ -105,7 +104,6 @@ def test_unreliable_or_other_session_estimate_is_omitted(active, change):
 @pytest.mark.parametrize(
     "controls_value",
     [
-        '{"ENABLE_SMART_ROUTING_SAVINGS":"0"}',
         '{"ENABLE_SMART_ROUTING_V2":"0","ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"0"}',
         "{",
         "[]",
@@ -119,6 +117,18 @@ def test_off_or_unreadable_controls_hide_the_estimate(active, controls_value):
     else:
         controls.write_text(controls_value)
     assert claude_statusline.render({"session_id": "native-session"}, env) == ""
+
+
+def test_estimate_uses_payload_session_controls(active):
+    controls, _, env = active
+    (controls.parent / session_env.SESSION_CONTROLS_DIRECTORY).mkdir()
+    session = {**env, session_env.CLAUDE_SESSION_ID_ENV_VAR: "native-session"}
+    session_env.disable_session_routing(env=session)
+    env[session_env.CLAUDE_SESSION_ID_ENV_VAR] = "another-session"
+
+    assert claude_statusline.render({"session_id": "native-session"}, env) == ""
+    session_env.set_session_environment({}, env=session)
+    assert "savings: $0.05" in claude_statusline.render({"session_id": "native-session"}, env)
 
 
 def test_default_off_missing_payload_and_subcent_amount(active):

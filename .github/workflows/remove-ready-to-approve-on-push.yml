@@ -29,11 +29,11 @@ jobs:
       issues: write
       # Removing labels and dismissing reviews needs pull-requests: write.
       pull-requests: write
-    # API calls from GitHub-hosted runners hit the org IP allow list; the
-    # protected group is the repo's sanctioned path (see fork-integration.yml).
+    # API calls from GitHub-hosted runners hit the org IP allow list; this
+    # workflow uses the allowlisted public-repo runner pool.
     runs-on:
-      group: databricks-protected-runner-group
-      labels: linux-ubuntu-latest
+      group: databricks-ghec-public-repos-runner-group-small
+      labels: linux-ubuntu-latest-public-2core-8gb
     timeout-minutes: 5
     steps:
       # Fork PRs leave workflow_run.pull_requests empty, so resolve the PR from

@@ -45,10 +45,8 @@ function New-CoworkTask {
         prompt = "Task $([Guid]::NewGuid().ToString('N').Substring(0, 8)). $($fixture.prompts.$Capability)"
     }
     if ($Capability -ne 'routing') {
-        # Hyphen-separated groups keep the copied token sequence short; one model repeated part of an
-        # unbroken hex run.
-        $nonce = [Guid]::NewGuid().ToString('N')
-        $task.expected = "$Capability-proof-$($nonce.Substring(0, 4))-$($nonce.Substring(4, 4))-$($nonce.Substring(8, 4))"
+        # Match CLI file probes: long opaque values test transcription rather than file access.
+        $task.expected = [Guid]::NewGuid().ToString('N').Substring(0, 6)
     }
     if ($env:UG_COWORK_VERIFY_MODEL) { $task.expectedModel = $env:UG_COWORK_VERIFY_MODEL }
     $evidence = $EvidenceDirectory

@@ -1,6 +1,9 @@
 """Managed catalog discovery, default launches, and explicit model selection."""
 
 import json
+import os
+import re
+from datetime import UTC, datetime
 
 import pytest
 
@@ -30,7 +33,6 @@ from .catalog_discovery_expectations import (
     CODEX_DECOY,
     CODEX_DEFAULT,
     CODEX_MODELS,
-    GEMINI_MODEL,
     MODEL_SCHEMA,
     OTHER_MODEL_SCHEMA,
 )
@@ -56,13 +58,28 @@ CUJ_NAME = "CUJ 3 · UC model discovery"
 pytestmark = [pytest.mark.managed, pytest.mark.catalog_discovery, pytest.mark.workspace_isolated]
 
 
-def _catalog_display_names(workspace, agent, schema):
+def _catalog_display_names(workspace, agent, schema, *, evidence=None):
     """Read a scoped catalog; Workspace.model_ids only supports system.ai."""
     headers = {MODEL_SERVICE_PARENT_SCHEMA_HEADER: schema}
     if agent == CODEX:
+        response_headers = ["X-Databricks-Request-Id", "X-Request-Id"]
+        started = datetime.now(UTC).isoformat()
+        options = {"response_headers": response_headers} if evidence is not None else {}
         payload = workspace.client.api_client.do(
-            "GET", "/ai-gateway/codex/v1/models", headers=headers
+            "GET", "/ai-gateway/codex/v1/models", headers=headers, **options
         )
+        if evidence is not None:
+            evidence.update(
+                started_at=started,
+                completed_at=datetime.now(UTC).isoformat(),
+                request_ids={
+                    name: value
+                    if isinstance(value := payload.get(name), str)
+                    and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
+                    else None
+                    for name in response_headers
+                },
+            )
         models = parse_codex_provider_catalog(payload)
         return {
             entry["slug"]: entry.get("display_name") or entry["slug"]
@@ -89,6 +106,31 @@ def _catalog_display_names(workspace, agent, schema):
         assert cursor and cursor not in seen, "Repeated catalog pagination cursor"
         seen.add(cursor)
     raise AssertionError("Anthropic catalog exceeded 20 pages")
+
+
+def _record_codex_catalog_mismatch(session, evidence):
+    metadata = {
+        name: value if re.fullmatch(pattern, value := os.environ.get(name, "")) else None
+        for name, pattern in (
+            ("GITHUB_RUN_ID", r"[0-9]+"),
+            ("GITHUB_RUN_ATTEMPT", r"[0-9]+"),
+            ("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
+            ("GITHUB_SHA", r"[0-9a-fA-F]{40}"),
+        )
+    }
+    try:
+        session.record(
+            "codex-parent-catalog-mismatch.json",
+            {
+                "test": "test_catalog_discovery_codex_picker_preserves_default",
+                "path": "/ai-gateway/codex/v1/models",
+                "parent_schema": MODEL_SCHEMA,
+                "ci": metadata,
+                **evidence,
+            },
+        )
+    except Exception as error:
+        print(f"Catalog diagnostics unavailable: {type(error).__name__}", flush=True)
 
 
 @pytest.fixture(autouse=True)
@@ -177,13 +219,18 @@ class TestCatalogDiscovery(BaseCujTest):
     def test_catalog_discovery_codex_picker_preserves_default(self, cuj):
         """Scenario: configure, query Codex model/list, inspect its TUI picker, then submit a task.
 
-        Expected: model/list and the picker expose only GPT Luna/Kimi, not Gemini or decoys.
+        Expected: model/list and the picker expose GPT Luna, Kimi and Gemini, not decoys.
         Dismissing the picker preserves GPT Luna for the completed task's selected model.
         """
         session, workspace, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
 
-        parent_catalog = _catalog_display_names(workspace, CODEX, MODEL_SCHEMA)
+        catalog_evidence = {}
+        parent_catalog = _catalog_display_names(
+            workspace, CODEX, MODEL_SCHEMA, evidence=catalog_evidence
+        )
+        if set(parent_catalog) != CODEX_MODELS:
+            _record_codex_catalog_mismatch(session, catalog_evidence)
         decoy_catalog = _catalog_display_names(workspace, CODEX, OTHER_MODEL_SCHEMA)
         assert set(parent_catalog) == CODEX_MODELS, parent_catalog
         assert set(decoy_catalog) == {CODEX_DECOY}, decoy_catalog
@@ -206,7 +253,7 @@ class TestCatalogDiscovery(BaseCujTest):
                 )
             )
             assert_picker_inventory(picker_screen, CODEX, display_names)
-            for excluded in (GEMINI_MODEL, CLAUDE_DECOY, CODEX_DECOY):
+            for excluded in (CLAUDE_DECOY, CODEX_DECOY):
                 assert excluded not in picker_screen, picker_screen
                 assert excluded.rsplit(".", 1)[-1] not in picker_screen, picker_screen
             tui.submit(task.prompt)

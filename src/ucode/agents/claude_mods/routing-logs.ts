@@ -45,7 +45,9 @@ type Decision = {
   decision_id: string;
   at: number;
   preview: string | null;
-  selected_model: string;
+  // A fail-closed denial row names no model and carries `unselected: true`.
+  selected_model: string | null;
+  unselected?: boolean;
   selected_model_display_name?: unknown;
   routing_ms: number;
   effort?: string;
@@ -58,7 +60,10 @@ type Detail = {
   preview: string | null;
   subagent: string | null;
   selected: string;
+  denied?: boolean;
   selectedDisplayName?: unknown;
+  // The selected service id, when the canonical name is shown in place of it.
+  modelSource?: string;
   routing_ms: number;
   rationale: string | null;
   candidates: ModelOption[];
@@ -71,15 +76,16 @@ type Detail = {
   toolUseId?: string;
 };
 
-const shortModel = (model: string, displayName?: unknown): string =>
-  typeof displayName === 'string' && displayName.trim()
-    ? displayName : model.replace(/^system\.ai\./, '').replace(/^databricks-/, '');
+const modelName = (model: string, displayName?: unknown): string =>
+  typeof displayName === 'string' && displayName.trim() ? displayName : model;
+
+const isSelection = (d: { selected_model?: unknown; unselected?: unknown }): boolean =>
+  typeof d.selected_model === 'string' || (d.unselected === true && d.selected_model === null);
 
 const isDecision = (d: Decision): boolean =>
   Boolean(d) && typeof d.decision_id === 'string' && Boolean(d.decision_id) &&
   Number.isFinite(d.at) && Number.isFinite(new Date(d.at * 1000).getTime()) &&
-  (d.preview === null || typeof d.preview === 'string') && typeof d.selected_model === 'string' &&
-  Number.isFinite(d.routing_ms);
+  (d.preview === null || typeof d.preview === 'string') && isSelection(d) && Number.isFinite(d.routing_ms);
 
 const isNullableString = (value: unknown): boolean => value === null || typeof value === 'string';
 
@@ -127,14 +133,15 @@ function parseDecision(raw: string, id: string): Detail {
     candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate) &&
     typeof (candidate as { model?: unknown }).model === 'string');
   if (data?.v !== 1 || !d || d.decision_id !== id || !validPrompt || !validOriginal ||
-    typeof d.selected_model !== 'string' || !Number.isFinite(d.routing_ms) ||
+    !isSelection(d) || !Number.isFinite(d.routing_ms) ||
     (d.rationale !== null && typeof d.rationale !== 'string') || !validCandidates) {
     throw new Error('invalid decision response');
   }
   const offeredModels = candidates.map(candidate => (candidate as { model: string }).model);
+  const selected = typeof d.selected_model === 'string' ? d.selected_model : '';
   const explanation = d.explanation === undefined ? undefined : parseRoutingExplanation(
     d.explanation,
-    d.selected_model,
+    selected,
     typeof d.session_id === 'string' ? d.session_id : undefined,
     typeof d.tool_use_id === 'string' ? d.tool_use_id : undefined,
     offeredModels,
@@ -147,8 +154,11 @@ function parseDecision(raw: string, id: string): Detail {
     // would contradict the selected model, so only other subagent types are shown.
     subagent: typeof original?.subagent_type === 'string' && !/(^|:)ucode-route-/.test(original.subagent_type)
       ? original.subagent_type : null,
-    selected: d.selected_model,
+    selected,
+    denied: d.selected_model === null,
     selectedDisplayName: d.selected_model_display_name,
+    modelSource: typeof d.selected_model_source === 'string' && d.selected_model_source
+      ? d.selected_model_source : undefined,
     routing_ms: d.routing_ms,
     rationale: typeof d.rationale === 'string' ? d.rationale : null,
     candidates: candidates as ModelOption[],
@@ -159,6 +169,17 @@ function parseDecision(raw: string, id: string): Detail {
     explanationModel: explanation?.selectedModel,
     showNumbers: false,
   };
+}
+
+// Drops one pair of parentheses that encloses all of `text`, such as the no-pick marker.
+function unwrapParens(text: string): string {
+  if (!(text.startsWith('(') && text.endsWith(')'))) return text;
+  let depth = 0;
+  for (const char of text.slice(1, -1)) {
+    depth += Number(char === '(') - Number(char === ')');
+    if (depth < 0) return text;
+  }
+  return depth === 0 ? text.slice(1, -1).trim() : text;
 }
 
 function failedDetail(id: string): Detail {
@@ -482,16 +503,16 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
       if (eligible.length || ineligible.length) {
         children.push(Text({ dimColor: true, children: ['Models'] }));
         for (const option of eligible) {
-          children.push(Text({ children: [`✓ ${shortModel(option.model, option.display_name)}`] }));
+          children.push(Text({ children: [`✓ ${modelName(option.model, option.display_name)}`] }));
         }
         for (const option of ineligible) {
           const reason = modelReason(option.reason);
-          children.push(Text({ children: [`✗ ${shortModel(option.model, option.display_name)}${reason ? `  ${reason}` : ''}`] }));
+          children.push(Text({ children: [`✗ ${modelName(option.model, option.display_name)}${reason ? `  ${reason}` : ''}`] }));
         }
       }
       if (available.length) {
         children.push(Text({ dimColor: true, children: ['Supported models'] }));
-        for (const option of available) children.push(Text({ children: [`  ${shortModel(option.model, option.display_name)}`] }));
+        for (const option of available) children.push(Text({ children: [`  ${modelName(option.model, option.display_name)}`] }));
       }
       return Box({ flexDirection: 'column', children });
     }
@@ -500,12 +521,16 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
       if (detail.failed) {
         children.push(Text({ children: ['Could not load this routing decision.'] }));
         if (detail.hint) children.push(Text({ dimColor: true, children: [detail.hint.slice(0, columns)] }));
+      } else if (detail.denied) {
+        const rationale = unwrapParens((detail.rationale ?? '').split(/\s+/).filter(Boolean).join(' ')).replace(/^denied:\s*/, '');
+        children.push(Text({ children: [`denied: no model selected${rationale ? ` (${rationale})` : ''}`] }));
       } else {
         // The label column is the longest label plus a one-space gutter, so no label wraps.
         const labelWidth = Math.max('Prompt preview: '.length, 'Launched Effort: '.length) + 1;
         children.push(labeledRow(labelWidth, 'Prompt preview: ', Text({ children: [detail.preview ?? '(prompt not recorded)'] })));
         if (detail.subagent) children.push(labeledRow(labelWidth, 'Agent type: ', Text({ children: [detail.subagent] })));
-        children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected, detail.selectedDisplayName)] })));
+        children.push(labeledRow(labelWidth, 'Selected Model: ', Text({ color: 'green', bold: true, children: [modelName(detail.selected, detail.selectedDisplayName)] })));
+        if (detail.modelSource) children.push(labeledRow(labelWidth, 'Model Source: ', Text({ children: [detail.modelSource] })));
         // Effort mirrors the selected/launched model pair: the proposal matches the list
         // row's suffix, and the receipt names the level the spawn actually carried.
         if (detail.proposedEffort) children.push(labeledRow(labelWidth, 'Selected Effort: ', Text({ children: [detail.proposedEffort] })));
@@ -514,7 +539,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
         children.push(Text({ dimColor: true, children: ['Candidates'] }));
         for (const candidate of detail.candidates) {
-          children.push(Text({ children: [`${candidate.model === detail.selected ? '● ' : '○ '}${shortModel(candidate.model, candidate.display_name)}`] }));
+          children.push(Text({ children: [`${candidate.model === detail.selected ? '● ' : '○ '}${modelName(candidate.model, candidate.display_name)}`] }));
         }
         const detailId = detail.id;
         children.push(...explanationSection($, e, detail, (id) => {
@@ -534,7 +559,8 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
       if (cliError) children.push(Text({ dimColor: true, children: [cliError.slice(0, columns)] }));
       return Box({ flexDirection: 'column', children });
     }
-    const children = [Text({ dimColor: true, children: [`${rows.length} routed prompt${rows.length === 1 ? '' : 's'} this session`] })];
+    const routed = rows.filter(row => row.selected_model !== null).length;
+    const children = [Text({ dimColor: true, children: [`${routed} routed prompt${routed === 1 ? '' : 's'} this session`] })];
     if (!rows.length) children.push(Text({ dimColor: true, children: ['No routed subagents in this session yet.'] }));
     const entries: (Decision | RouteValidation)[] = [...rows, ...validations].sort((a, b) => b.at - a.at);
     for (const row of entries) {
@@ -551,10 +577,13 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         }));
         continue;
       }
-      const model = shortModel(row.selected_model, row.selected_model_display_name);
+      const name = row.selected_model === null ? 'denied' : modelName(row.selected_model ?? '', row.selected_model_display_name);
       // The routed level trails the model, so the row reads "model · effort".
       const routedEffort = claudeEffort(row.effort);
       const effortSuffix = routedEffort ? ` · ${routedEffort}` : '';
+      // Reserve one column for the preview as well as the age, separators and effort suffix.
+      const modelRoom = Math.max(1, columns - effortSuffix.length - 13);
+      const model = name.length > modelRoom ? name.slice(0, modelRoom - 1) + '…' : name;
       // Age (8) + "  " + preview + "  " + model fills the row, so the model ends at the right edge.
       const room = Math.max(1, columns - model.length - effortSuffix.length - 12);
       const preview = (row.preview || '(prompt not recorded)').replace(/\s+/g, ' ');
@@ -563,7 +592,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         key: row.decision_id, plain: true,
         // The label prop is the only portable form: 2.1.290 rejects mixed
         // string/Text children ("takes one string child, its label, or none").
-        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${model}${effortSuffix}`,
+        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${model}${effortSuffix}`.slice(0, Math.max(0, columns)),
         onPress: async () => {
           const request = ++detailRequest;
           const loaded = await openDecision($, options, row.decision_id);

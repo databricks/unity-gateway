@@ -8,15 +8,25 @@
       }
     },
     "claude-mod": {
-      "Claude mod · 2.1.290": {
-        "setup": 25,
-        "run": 285,
-        "total": 295
-      },
-      "Claude mod · 2.1.325": {
-        "setup": 40,
+      "Claude mod · 2.1.323 · 1/2": {
+        "setup": 60,
         "run": 370,
-        "total": 400
+        "total": 430
+      },
+      "Claude mod · 2.1.323 · 2/2": {
+        "setup": 60,
+        "run": 370,
+        "total": 430
+      },
+      "Claude mod · 2.1.325 · 1/2": {
+        "setup": 60,
+        "run": 370,
+        "total": 430
+      },
+      "Claude mod · 2.1.325 · 2/2": {
+        "setup": 60,
+        "run": 370,
+        "total": 430
       }
     },
     "e2e": {
@@ -577,6 +587,13 @@
         "total": 85
       }
     },
+    "cursor-cli-e2e": {
+      "Cursor CLI loopback E2E": {
+        "setup": 45,
+        "run": 30,
+        "total": 60
+      }
+    },
     "vscode-extension": {
       "VS Code extension": {
         "setup": 25,
@@ -631,8 +648,22 @@
         "total": 740
       }
     },
+    "codex-routing-macos": {
+      "Codex desktop smart routing · macOS": {
+        "setup": 100,
+        "run": 685,
+        "total": 740
+      }
+    },
     "codex-desktop-windows": {
       "Codex desktop inference · Windows": {
+        "setup": 185,
+        "run": 2910,
+        "total": 3075
+      }
+    },
+    "codex-routing-windows": {
+      "Codex desktop smart routing · Windows": {
         "setup": 185,
         "run": 2910,
         "total": 3075
@@ -655,6 +686,18 @@
         "setup": 65,
         "run": 1170,
         "total": 1220
+      }
+    },
+    "copilot-app": {
+      "Full journeys · Copilot app · macOS (non-blocking)": {
+        "setup": 90,
+        "run": 470,
+        "total": 560
+      },
+      "Full journeys · Copilot app · Windows (non-blocking)": {
+        "setup": 100,
+        "run": 390,
+        "total": 480
       }
     },
     "copilot-seat": {
@@ -729,6 +772,11 @@
         "total": 505
       },
       "E2E CUJs · CUJ 11 · Opt-in agent config": {
+        "setup": 60,
+        "run": 240,
+        "total": 300
+      },
+      "E2E CUJs · CUJ 12 · MDM provisioning": {
         "setup": 60,
         "run": 240,
         "total": 300
@@ -1180,17 +1228,51 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "ci/claude-mod/Claude mod · 2.1.325": {
+      "ci/claude-mod/Claude mod · 2.1.323 · 1/2": {
         "samples": 3,
         "distinct_runs": 3,
-        "source_set": "C51",
-        "run_ids": [46520421740, 46517524817, 46579834310],
-        "excluded_run_ids": [45249127627, 45096940332, 45078223298, 44868370699, 44861693057],
-        "excluded_reason": "Those samples ran the serialized setup step replaced by the parallel Install Claude and prepare native tests step; only runs of the shipped step measure the same phases",
-        "p50": { "setup": 18, "run": 161, "total": 179 },
-        "p95": { "setup": 18, "run": 181, "total": 199 },
-        "p99": { "setup": 18, "run": 181, "total": 199 },
-        "observed_max": { "setup": 18, "run": 181, "total": 199 },
+        "source_set": "C53",
+        "run_ids": [52392606752, 52392611565, 52392616589],
+        "p50": { "setup": 23, "run": 137, "total": 160 },
+        "p95": { "setup": 24, "run": 166, "total": 190 },
+        "p99": { "setup": 24, "run": 166, "total": 190 },
+        "observed_max": { "setup": 24, "run": 166, "total": 190 },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "ci/claude-mod/Claude mod · 2.1.323 · 2/2": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C53",
+        "run_ids": [52392606752, 52392611565, 52392616589],
+        "p50": { "setup": 23, "run": 176, "total": 199 },
+        "p95": { "setup": 29, "run": 177, "total": 206 },
+        "p99": { "setup": 29, "run": 177, "total": 206 },
+        "observed_max": { "setup": 29, "run": 177, "total": 206 },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "ci/claude-mod/Claude mod · 2.1.325 · 1/2": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C53",
+        "run_ids": [52392606752, 52392611565, 52392616589],
+        "p50": { "setup": 22, "run": 132, "total": 152 },
+        "p95": { "setup": 22, "run": 136, "total": 158 },
+        "p99": { "setup": 22, "run": 136, "total": 158 },
+        "observed_max": { "setup": 22, "run": 136, "total": 158 },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "ci/claude-mod/Claude mod · 2.1.325 · 2/2": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C53",
+        "run_ids": [52392606752, 52392611565, 52392616589],
+        "p50": { "setup": 26, "run": 150, "total": 176 },
+        "p95": { "setup": 26, "run": 169, "total": 195 },
+        "p99": { "setup": 26, "run": 169, "total": 195 },
+        "observed_max": { "setup": 26, "run": 169, "total": 195 },
         "limited_sample": true,
         "total_only": 0
       },
@@ -1726,6 +1808,33 @@
         "limited_sample": false,
         "total_only": 0
       },
+      "ci/cursor-cli-e2e/Cursor CLI loopback E2E": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2584",
+        "p50": {
+          "setup": 11.0,
+          "run": 6.0,
+          "total": 17.0
+        },
+        "p95": {
+          "setup": 11.0,
+          "run": 6.0,
+          "total": 17.0
+        },
+        "p99": {
+          "setup": 11.0,
+          "run": 6.0,
+          "total": 17.0
+        },
+        "observed_max": {
+          "setup": 11.0,
+          "run": 6.0,
+          "total": 17.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
       "ci/vscode-extension/VS Code extension": {
         "samples": 114,
         "distinct_runs": 112,
@@ -1942,7 +2051,63 @@
         "limited_sample": false,
         "total_only": 0
       },
+      "integration/codex-routing-macos/Codex desktop smart routing · macOS": {
+        "calibrated_from": "integration/codex-desktop-macos/Codex desktop inference · macOS",
+        "samples": 85,
+        "distinct_runs": 83,
+        "source_set": "C17",
+        "p50": {
+          "setup": 38.0,
+          "run": 227.0,
+          "total": 264.0
+        },
+        "p95": {
+          "setup": 48.0,
+          "run": 326.0,
+          "total": 363.0
+        },
+        "p99": {
+          "setup": 60.0,
+          "run": 546.0,
+          "total": 592.0
+        },
+        "observed_max": {
+          "setup": 60.0,
+          "run": 546.0,
+          "total": 592.0
+        },
+        "limited_sample": false,
+        "total_only": 0
+      },
       "integration/codex-desktop-windows/Codex desktop inference · Windows": {
+        "samples": 65,
+        "distinct_runs": 64,
+        "source_set": "C18",
+        "p50": {
+          "setup": 77.0,
+          "run": 1313.0,
+          "total": 1395.0
+        },
+        "p95": {
+          "setup": 91.0,
+          "run": 1454.0,
+          "total": 1537.0
+        },
+        "p99": {
+          "setup": 120.0,
+          "run": 1493.0,
+          "total": 1576.0
+        },
+        "observed_max": {
+          "setup": 120.0,
+          "run": 1493.0,
+          "total": 1576.0
+        },
+        "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/codex-routing-windows/Codex desktop smart routing · Windows": {
+        "calibrated_from": "integration/codex-desktop-windows/Codex desktop inference · Windows",
         "samples": 65,
         "distinct_runs": 64,
         "source_set": "C18",
@@ -2048,6 +2213,62 @@
           "total": 707.0
         },
         "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/copilot-app/Full journeys · Copilot app · macOS (non-blocking)": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2423",
+        "run_ids": [50142582053, 50147850306, 50150271950],
+        "p50": {
+          "setup": 43.0,
+          "run": 223.0,
+          "total": 262.0
+        },
+        "p95": {
+          "setup": 43.0,
+          "run": 235.0,
+          "total": 278.0
+        },
+        "p99": {
+          "setup": 43.0,
+          "run": 235.0,
+          "total": 278.0
+        },
+        "observed_max": {
+          "setup": 43.0,
+          "run": 235.0,
+          "total": 278.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/copilot-app/Full journeys · Copilot app · Windows (non-blocking)": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2423",
+        "run_ids": [50283263519, 50286111487, 50287105151],
+        "p50": {
+          "setup": 44.0,
+          "run": 159.0,
+          "total": 205.0
+        },
+        "p95": {
+          "setup": 46.0,
+          "run": 194.0,
+          "total": 238.0
+        },
+        "p99": {
+          "setup": 46.0,
+          "run": 194.0,
+          "total": 238.0
+        },
+        "observed_max": {
+          "setup": 46.0,
+          "run": 194.0,
+          "total": 238.0
+        },
+        "limited_sample": true,
         "total_only": 0
       },
       "integration/copilot-seat/Full journeys · Copilot seat relay · Linux": {
@@ -2459,6 +2680,33 @@
           "setup": 22.0,
           "run": 44.0,
           "total": 66.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/dedicated-cuj/E2E CUJs · CUJ 12 · MDM provisioning": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2552",
+        "p50": {
+          "setup": 22.0,
+          "run": 56.0,
+          "total": 78.0
+        },
+        "p95": {
+          "setup": 26.0,
+          "run": 57.0,
+          "total": 83.0
+        },
+        "p99": {
+          "setup": 26.0,
+          "run": 57.0,
+          "total": 83.0
+        },
+        "observed_max": {
+          "setup": 26.0,
+          "run": 57.0,
+          "total": 83.0
         },
         "limited_sample": true,
         "total_only": 0

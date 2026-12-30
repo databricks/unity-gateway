@@ -113,7 +113,7 @@ namespace Stub {
             if (pattern.Key == "invoke" && Current.ControlType == ControlType.Button) { value = new InvokePattern(); return true; }
             value = null; return false;
         }
-        public void SetFocus() { FocusedElement = this; State.Event("focus"); }
+        public void SetFocus() { if (State.FocusChecks == 1 && Environment.GetEnvironmentVariable("UIA_TEST_FAIL_COMPOSER_FOCUS") == "1") throw new InvalidOperationException("private provider detail"); FocusedElement = this; State.Event("focus"); }
     }
     public class ValuePattern {
         public static readonly AutomationProperty ValueProperty = new AutomationProperty("value");
@@ -137,9 +137,7 @@ namespace Stub {
 """
 
 
-def _stub_uia_script(tmp_path, monkeypatch, *, fail_probe=False):
-    pwsh = shutil.which("pwsh")
-    assert pwsh, "PowerShell Core is required for the UIA helper contract"
+def _stub_uia_source(*, fail_probe=False):
     source = UIA_CLIENT.read_text(encoding="utf-8")
     probe_source = UIA_CLIENT.with_name("windows_uia_probe.cs").read_text(encoding="utf-8")
     probe_source = "\n".join(
@@ -160,12 +158,49 @@ def _stub_uia_script(tmp_path, monkeypatch, *, fail_probe=False):
     source = source.replace("[Drawing.Imaging.ImageFormat]", "[Stub.ImageFormat]")
     source = source.replace("[Drawing.Bitmap]", "[Stub.Bitmap]")
     source = source.replace("[Drawing.Graphics]", "[Stub.Graphics]")
+    return source
+
+
+def _stub_uia_script(tmp_path, monkeypatch, *, fail_probe=False):
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "PowerShell Core is required for the UIA helper contract"
     script = tmp_path / "stub-uia.ps1"
-    script.write_text(source, encoding="utf-8")
+    script.write_text(_stub_uia_source(fail_probe=fail_probe), encoding="utf-8")
     events = tmp_path / "events.txt"
     monkeypatch.delenv("UG_UIA_PROBE_ASSEMBLY", raising=False)
     monkeypatch.setenv("UIA_TEST_EVENTS", str(events))
     return pwsh, script, events
+
+
+def test_composer_focus_failure_records_provider_exception_without_changing_failure(tmp_path):
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "PowerShell Core is required for the UIA helper contract"
+    script = tmp_path / "stub-uia.ps1"
+    script.write_text(_stub_uia_source(), encoding="utf-8")
+    events = tmp_path / "events.txt"
+    env = {**os.environ, "UIA_TEST_EVENTS": str(events), "UIA_TEST_FAIL_COMPOSER_FOCUS": "1"}
+    env.pop("UG_UIA_PROBE_ASSEMBLY", None)
+    requests = [
+        {"command": "click", "args": ["ControlType.Edit", "", "5"]},
+        {"command": "type", "args": ["private prompt", ""]},
+    ]
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script), "session", "123"],
+        input="".join(json.dumps(request) + "\n" for request in requests),
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=True,
+        env=env,
+    )
+    ready, click, failure = (json.loads(line) for line in result.stdout.splitlines())
+    assert ready["event"] == "ready" and click["ok"]
+    assert not failure["ok"] and "SetFocus" in failure["error"]
+    chain = failure["diagnostics"]["composer_focus_exception"]
+    assert any(item["type"] == "System.InvalidOperationException" for item in chain)
+    assert all(isinstance(item["hresult"], int) for item in chain)
+    assert "private" not in json.dumps(failure["diagnostics"])
+    assert "type" not in events.read_text().splitlines()
 
 
 def test_powershell_uia_commands_use_one_live_helper_against_stub_controls(
@@ -491,6 +526,8 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
     powershell = shutil.which("powershell.exe")
     assert powershell, "Windows PowerShell is required for the UIA helper contract"
     marker = tmp_path / "clicked.txt"
+    replace_request = tmp_path / "replace-request.txt"
+    replaced = tmp_path / "replaced.txt"
     form = tmp_path / "form.ps1"
     form.write_text(
         textwrap.dedent(
@@ -506,15 +543,52 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             $button.Content = 'Press'
             $button.Add_Click({ [IO.File]::WriteAllText($env:UIA_TEST_MARKER, 'clicked') })
             $edit = [Windows.Controls.TextBox]::new()
+            $search = [Windows.Controls.TextBox]::new()
+            [Windows.Automation.AutomationProperties]::SetName($search, 'Search')
             [void]$panel.Children.Add($button)
             [void]$panel.Children.Add($edit)
+            [void]$panel.Children.Add($search)
             $form.Content = $panel
-            [void]$form.ShowDialog()
+            $timer = [Windows.Threading.DispatcherTimer]::new()
+            $timer.Interval = [TimeSpan]::FromMilliseconds(50)
+            $timer.Add_Tick({
+                if ([IO.File]::Exists($env:UIA_TEST_REPLACE_REQUEST)) {
+                    $timer.Stop()
+                    $replacement = [Windows.Window]::new()
+                    $replacement.Title = 'UG UIA replacement'
+                    $replacement.Topmost = $true
+                    $replacement.Width = 400
+                    $replacement.Height = 200
+                    $replacementPanel = [Windows.Controls.StackPanel]::new()
+                    $replacementButton = [Windows.Controls.Button]::new()
+                    $replacementButton.Content = 'Press'
+                    [void]$replacementPanel.Children.Add($replacementButton)
+                    [void]$replacementPanel.Children.Add([Windows.Controls.TextBox]::new())
+                    $replacementSearch = [Windows.Controls.TextBox]::new()
+                    [Windows.Automation.AutomationProperties]::SetName($replacementSearch, 'Search')
+                    [void]$replacementPanel.Children.Add($replacementSearch)
+                    $disabledEdit = [Windows.Controls.TextBox]::new()
+                    $disabledEdit.IsEnabled = $false
+                    [void]$replacementPanel.Children.Add($disabledEdit)
+                    $replacement.Content = $replacementPanel
+                    $replacement.Show()
+                    $form.Close()
+                    [IO.File]::WriteAllText($env:UIA_TEST_REPLACED, 'replaced')
+                }
+            })
+            $timer.Start()
+            $form.Show()
+            [Windows.Threading.Dispatcher]::Run()
             """
         ),
         encoding="utf-8",
     )
-    env = {**os.environ, "UIA_TEST_MARKER": str(marker)}
+    env = {
+        **os.environ,
+        "UIA_TEST_MARKER": str(marker),
+        "UIA_TEST_REPLACE_REQUEST": str(replace_request),
+        "UIA_TEST_REPLACED": str(replaced),
+    }
     form_stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace")
     try:
         app = subprocess.Popen(
@@ -554,8 +628,41 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             assert marker.read_text() == "clicked"
             helper.request("invoke", "ControlType.Button", "Press")
             helper.request("click", "ControlType.Edit", "", "30")
+            other = WindowsUIAProcess(
+                [
+                    powershell,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-STA",
+                    "-File",
+                    str(UIA_CLIENT),
+                    "session",
+                    str(app.pid),
+                ]
+            )
+            try:
+                other.request("click", "ControlType.Edit", "Search", "30")
+            finally:
+                other.close()
+            helper.request("type", "first", "")
+            assert int(helper.request("wait", "ControlType.Edit", "first", "30")) >= 1
+            tree = helper.request("tree").splitlines()
+            assert "ControlType.Edit\t\tfirst" in tree
+            assert "ControlType.Edit\tSearch\t" in tree
+            helper.request("click", "ControlType.Edit", "", "30")
+            replace_request.touch()
+            deadline = time.monotonic() + 10
+            while not replaced.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert replaced.read_text() == "replaced"
             helper.request("type", "hello", "")
+            assert helper.last_metrics["composer_replacements"] == 1
+            assert helper.last_metrics["composer_visible_edits"] == 2
+            assert helper.last_metrics["composer_matching_edits"] == 1
             assert int(helper.request("wait", "ControlType.Edit", "hello", "30")) >= 1
+            tree = helper.request("tree").splitlines()
+            assert "ControlType.Edit\t\thello" in tree
+            assert "ControlType.Edit\tSearch\t" in tree
             image = tmp_path / "screenshot.png"
             helper.request("screenshot", str(image))
             assert image.stat().st_size > 0

@@ -35,7 +35,14 @@ SELECTED = "[›❯>]"
 
 def claude_workspace_trust_dialog_shown(screen: str, cwd: PurePath) -> bool:
     """Match the disposable project's full path even when the terminal wraps it."""
-    return "Accessing workspace:" in screen and "".join(str(cwd).split()) in "".join(screen.split())
+    # Claude Code 2.1.353 renamed the header from "Accessing workspace:" to
+    # "Trust this folder?" (same options and default). Requiring "No, exit"
+    # keeps Codex's own "Trust this folder? ..." dialog from matching.
+    return (
+        ("Accessing workspace:" in screen or "Trust this folder?" in screen)
+        and "No, exit" in screen
+        and "".join(str(cwd).split()) in "".join(screen.split())
+    )
 
 
 def codex_trust_dialog_shown(screen: str, cwd: PurePath) -> bool:
@@ -340,6 +347,9 @@ class TerminalProcess:
             / ("claude-v2-pty.log" if self.agent == "claude" else "codex-v2-interposer.log")
         )
         route_validations = []
+        # A spawn the price gate declined leaves only its "(declined)" pick here; keep the
+        # picked model so a CI failure shows what the gate compared against the session.
+        routing_decisions = []
         validation_dir = self.session.home / ".ucode/smart-router/sessions"
         for path in sorted(validation_dir.glob("*.jsonl")):
             try:
@@ -348,7 +358,32 @@ class TerminalProcess:
                 route_validations.append({"read_error": type(error).__name__})
                 continue
             for record in records:
-                if record.get("type") == "route_validation":
+                if record.get("type") == "decision":
+                    routing_decisions.append(
+                        {
+                            key: record[key]
+                            for key in (
+                                "decision_id",
+                                "at",
+                                "harness",
+                                "kind",
+                                "tool_use_id",
+                                "selected_model",
+                                "requested_model",
+                                "unselected",
+                                "router_name",
+                                "routing_ms",
+                            )
+                            if key in record
+                        }
+                        | {
+                            # Redact first: a credential cut at the limit escapes exact-match redaction.
+                            "rationale": self.session.redact(str(record.get("rationale") or ""))[
+                                :200
+                            ]
+                        }
+                    )
+                elif record.get("type") == "route_validation":
                     route_validations.append(
                         {
                             key: record[key]
@@ -426,6 +461,7 @@ class TerminalProcess:
                 "normal_exit_observed": self.ended and self.child.exitstatus == 0,
                 "routing_log": routing_log.read_text() if routing_log.is_file() else None,
                 "route_validations": route_validations,
+                "routing_decisions": routing_decisions,
                 "mcp_transport_diagnostics": mcp_diagnostics,
                 "proxy_diagnostics": self.proxy_diagnostics.read_text(encoding="utf-8")
                 if self.proxy_diagnostics.is_file()
@@ -481,15 +517,29 @@ class TerminalProcess:
             "",
         )
 
-    def choose(self, prompt, label):
-        """Navigate the visible menu with arrow keys; never write its saved state."""
+    def choose_catalog_label(self, prompt, label):
+        """Choose the row for a catalog label; native pickers may reformat its separators."""
+
+        def key(text):
+            return re.sub(r"[\s_-]+", " ", text.lower()).strip()
+
+        # "." stays significant and bounds the match, so GPT-5 never selects a GPT-5.1 row.
+        row = re.compile(rf"(?<![\w.]){re.escape(key(label))}(?![\w.])")
+        self.choose(prompt, label, match=lambda line: row.search(key(line)) is not None)
+
+    def choose(self, prompt, label, match=None):
+        """Navigate the visible menu with arrow keys; never write its saved state.
+
+        `match(selected_line)` replaces the default `label in selected_line` check.
+        """
+        match = match or (lambda line: label in line)
         self.wait_for(
             lambda text: prompt in text and self.selected_line(after=prompt), prompt, timeout=120
         )
         visited = set()
         for _ in range(100):
             current = self.selected_line(after=prompt)
-            if label in current:
+            if match(current):
                 self.send("\r", f"choose {label}")
                 self.wait_for(
                     lambda text, before=current: (
@@ -580,7 +630,12 @@ class AgentTerminal(TerminalProcess):
                 text, self.session.cwd
             ):
                 ready_since = None
-                self.choose("Accessing workspace:", "Yes, I trust this folder")
+                self.choose(
+                    "Accessing workspace:"
+                    if "Accessing workspace:" in text
+                    else "Trust this folder?",
+                    "Yes, I trust this folder",
+                )
                 continue
             if "Hooks need review" in text:
                 ready_since = None
@@ -695,6 +750,7 @@ class AgentTerminal(TerminalProcess):
             if (
                 title in text
                 and "Accessing workspace:" not in text
+                and "Trust this folder?" not in text
                 and "Confirm folder trust" not in text
                 and "loading" not in text.lower()
                 and not re.search(r"(?m)^\s*>\s+You are in\b", text)

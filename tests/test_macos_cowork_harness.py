@@ -18,6 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ucode.agents.desktop.cowork_routing import active_orchestrator_context
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
 redact = runpy.run_path(str(SCRIPTS / "diagnostics.py"))["redact"]
 controls = runpy.run_path(str(SCRIPTS / "controls.py"))
@@ -50,7 +52,7 @@ def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp
     # Stand-ins record dependency installer calls; the shell script is the subject.
     tools = tmp_path / "tools"
     runtime = tmp_path / "macos-desktop-runtime/bin"
-    cli = tmp_path / "cowork-claude-2.1.290/node_modules/.bin"
+    cli = tmp_path / "cowork-claude-2.1.323/node_modules/.bin"
     for directory in (tools, runtime, cli):
         directory.mkdir(parents=True)
     log = tmp_path / "commands"
@@ -2296,6 +2298,13 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
             for row in [
                 {"message": {"role": "user", "content": prompt}},
                 {
+                    "attachment": {
+                        "type": "hook_additional_context",
+                        "hookEvent": "UserPromptSubmit",
+                        "content": [active_orchestrator_context()],
+                    }
+                },
+                {
                     "message": {
                         "role": "assistant",
                         "model": "system.ai.claude-sonnet-4-6",
@@ -2797,7 +2806,7 @@ def test_session_command_checks_rendered_markdown_without_accepting_wrong_output
     transcript.write_text("")
     action = "logs --id abcd1234"
     selected = "different-model" if defect == "wrong-model" else escaped
-    output = f"### Routing decision abcd1234\n\n| Selected | {selected} |"
+    output = f"### Routing decision abcd1234\n\n| Selected Model | {selected} |"
     command = {"commandRun": {"command": "ug:smart-router", "args": action}}
     if native_format == "system":
         command.update(
@@ -3121,6 +3130,9 @@ def test_toggle_logs_validate_readable_model_labels(
     rendered_model,
     passes,
 ):
+    from ucode.agents.desktop.cowork_routing import NO_COMPLETED_REQUESTS, render_usage_report
+    from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
+
     if selected_model == "encoded":
         selected_model = (
             "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104"
@@ -3142,9 +3154,33 @@ def test_toggle_logs_validate_readable_model_labels(
             output[0] = f"Smart Router is {action}"
         elif action == "logs":
             output[0] = "1 routed subagents this session abcd1234"
+        elif action == "usage":
+            tokens = dict.fromkeys(
+                ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"), 1
+            )
+            row = {
+                "at": None,
+                "model": "child",
+                "baseline_model": "parent",
+                "actual": "0.01",
+                "baseline": "0.02",
+                "saved": "0.01",
+            }
+            output[0] = render_usage_report(
+                {
+                    "savings": {"saved": True, "amount": "$0.01", "percent": "50%"},
+                    "usage": {
+                        "actual": "0.01",
+                        "baseline": "0.02",
+                        "requests": [row],
+                        "models": [{"model": "child", "cost": "0.01", "tokens": tokens}],
+                        "request_history_complete": True,
+                    },
+                }
+            )
         else:
             assert action == "logs --id abcd1234"
-            output[0] = f"### Routing decision abcd1234\n\n| Selected | {rendered_model} |"
+            output[0] = f"### Routing decision abcd1234\n\n| Selected Model | {rendered_model} |"
         command = {"commandRun": {"command": "ug:smart-router", "args": action}}
         if native_format == "system":
             command.update(
@@ -3179,6 +3215,12 @@ def test_toggle_logs_validate_readable_model_labels(
         assert "logsDisplayVerified" not in report["togglePhases"][0]
         return
     tasks.run_session_toggles(desktop, task, report)
+    assert tasks.priced_usage_report(output[0])
+    assert not tasks.priced_usage_report(
+        output[0] + "\nSome requests may be missing; totals may be undercounted."
+    )
+    assert not tasks.priced_usage_report(USAGE_UNAVAILABLE)
+    assert not tasks.priced_usage_report(NO_COMPLETED_REQUESTS)
     assert [phase["action"] for phase in report["togglePhases"]] == ["off", "on"]
     assert all(
         phase["passed"] and phase["nativeCommandVerified"] and phase["logsDisplayVerified"]

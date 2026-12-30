@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from typing import NamedTuple
 
 TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
@@ -21,13 +22,17 @@ COWORK_HARNESS = "cowork"
 # The Gateway reports Claude route options under this harness name.
 ROUTER_HARNESS_CLAUDE_CODE = "claude_code"
 
+CLAUDE_SUMMARIES_FLAG = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+CLAUDE_SUMMARIES_ORIGINAL = "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"
+
 # `ug configure --mdm` telemetry: the exported variable and its value when the machine is not MDM.
 MDM_OS_ENV = "MDM_OS"
 MDM_OS_NONE = "None"
 
 ENABLE_SMART_ROUTING_ENV_VAR = "ENABLE_SMART_ROUTING_V2"
 ENABLE_SUBAGENT_ROUTING_ENV_VAR = "ENABLE_SMART_ROUTING_SUBAGENT_ONLY"
-ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR = "ENABLE_SMART_ROUTING_SAVINGS"
+# Launch-only, not a routing control: every smart-router usage variant reads it.
+SMART_ROUTER_USAGE_BASE_URL_ENV_VAR = "SMART_ROUTER_USAGE_BASE_URL"
 ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR = "ENABLE_SMART_ROUTER_ORCHESTRATOR"
 CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR = "UCODE_CLAUDE_ORCHESTRATOR_EPOCH"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
@@ -36,6 +41,8 @@ ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
 # Legacy privacy opt-out: any set value other than a true one keeps the resolver disabled.
 ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR = "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"
 ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
+# Routed Codex roots keep the model's native code-mode tools instead of UG's forced code mode.
+ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR = "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
@@ -55,17 +62,17 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
 # Every key a smart-routing version may set: the session-visible flags plus the
 # revision- and session-scoped per-prompt route flag, which version validation,
 # session overrides,
 # restoration, and the native mod's setters must all carry while the routing-off
-# toggle's wholesale clear keeps writing exactly the eight session-visible keys.
+# toggle's wholesale clear keeps writing exactly the nine session-visible keys.
 SMART_ROUTING_CONFIG_KEYS = (
     *SMART_ROUTING_ENV_KEYS,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
@@ -77,15 +84,37 @@ SMART_ROUTING_CONFIG_KEYS = (
 
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
 
-# Reasoning efforts hosted models accept, keyed by canonical family prefix
-# (see match_codex_hosted_model and agents/codex_catalog.py). Suffixed variants
-# inherit their longest matching family key; models outside it keep Codex's native GPT levels.
-CODEX_HOSTED_MODEL_EFFORTS = {
-    "glm-5-2": ("high", "max"),
-    "glm-5-3": ("low", "high", "max"),
-    "glm-5-3-flash": ("low", "high", "max"),
-    "kimi-k3": ("low", "high", "max"),
-    "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
+
+class HostedModelProfile(NamedTuple):
+    efforts: tuple[str, ...]
+    default_effort: str
+    modalities: tuple[str, ...]
+    context_window: int = 1_048_576
+
+
+# Known hosted models, keyed by canonical family prefix (see match_codex_hosted_model),
+# following universe#2591694. Routing reads their reasoning efforts; the Codex catalog reads
+# the whole profile. Suffixed variants inherit their longest matching family key; models
+# outside it keep Codex's native GPT levels.
+CODEX_HOSTED_MODELS = {
+    "glm-5-2": HostedModelProfile(("high", "max"), "max", ("text",)),
+    "glm-5-3": HostedModelProfile(("low", "high", "max"), "max", ("text",)),
+    "glm-5-3-flash": HostedModelProfile(("low", "high", "max"), "max", ("text", "image")),
+    "kimi-k3": HostedModelProfile(("low", "high", "max"), "max", ("text", "image")),
+    "deepseek-v4-1-flash": HostedModelProfile(
+        ("low", "high", "xhigh", "max"), "max", ("text", "image")
+    ),
+    "gemini-3-5-flash": HostedModelProfile(
+        ("minimal", "low", "medium", "high"), "low", ("text", "image")
+    ),
+    "gemini-4-argon": HostedModelProfile(("low", "medium", "high"), "medium", ("text", "image")),
+    "gemini-4-carbon": HostedModelProfile(("low", "medium", "high"), "medium", ("text", "image")),
+    "gemini-4-hydrogen": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "high", ("text", "image")
+    ),
+    "gemini-4-neon": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
 }
 
 # Fallback reasoning efforts for gateway GPT models no catalog lists natively;

@@ -32,7 +32,11 @@ launcher closing or being killed. The last launcher disconnect stops the helper 
 the port; no always-on service is installed. Requests retain their own subscription
 credentials and tags, and the helper refreshes the developer's Databricks token. UG verifies
 helper ownership before joining and refuses unrelated port owners without sending credentials.
-Close existing sessions before switching workspace, profile or provider.
+Close existing sessions before switching workspace, profile or provider. The provider is set with
+`models.model_provider_service` in the published configuration; see
+[Model provider services](../../docs/admin-managed-settings-reference.md#model-provider-services).
+A later change to the provider needs a new managed run, because a plain `ug configure` leaves the
+machine-wide files alone.
 
 Machines with this relay policy reserve port `24863` for Claude. If an older UG background
 service has clients on that port, close those clients and run `ug revert` as the affected user.
@@ -44,7 +48,7 @@ a different port, then rerun `ug configure` to write the new client URLs.
 | Platform | Provisioning script | Uninstall script | Deployment instructions |
 | --- | --- | --- | --- |
 | macOS | [macos-provision.sh](macos-provision.sh) | [macos-uninstall.sh](../uninstall/macos-uninstall.sh) | [Jamf Pro setup](macos-setup.md) |
-| Linux | [linux-provision.sh](linux-provision.sh) | — | [Linux](#linux) below |
+| Linux | [linux-provision.sh](linux-provision.sh) | [linux-uninstall.sh](../uninstall/linux-uninstall.sh) | [Linux](#linux) below |
 | Windows | [windows-provision.ps1](windows-provision.ps1) | [windows-uninstall.ps1](../uninstall/windows-uninstall.ps1) | [Intune Win32 setup](windows-setup.md) |
 
 For Windows, follow the numbered Intune guide in order: prepare the package, create a one-device
@@ -94,6 +98,21 @@ standard users, not installed under root's or SYSTEM's private profile.
 On Windows, monitor the app's **Device install status**, not just the device Sync pane. The initial
 pilot detects `C:\Program Files\UnityGateway\provisioned.json`, written after provisioning finishes.
 If the marker already exists, Intune may report Installed without running the new package.
+
+When a published Codex configuration enables smart routing, global configure publishes fixed UG hooks in native
+`requirements.toml`. The UG Python installation and Databricks CLI must be administrator-owned
+and protected from ordinary-user writes. The CLI must be a native binary in the shared runtime,
+`/usr/local/bin`, `/usr/bin`, or `/opt/homebrew/bin` (Windows: `UnityGateway/bin`). Configure
+fails if the runtime is unsafe. Published administrator hooks and hook restrictions remain in
+force. On a workspace-routed launch, if policy disables hooks or UG cannot validate them, UG
+warns and starts Codex with smart routing off for that session. Reconfigure rebuilds this file from
+the current published configuration, and `--preserve-sessions` defers changes to it.
+
+The managed spawn hook also routes eligible Codex Desktop subagents on the configured gateway. No employee setup or
+per-user hook approval is needed. The managed catalog enables plaintext subagent tools in code
+mode for eligible v2 models. If the router cannot select a model, Codex keeps its normal delegation
+behavior. The managed hook routes Desktop-originated sessions only; Codex CLI sessions use their
+existing launch path. Restart Desktop and open a new chat after the policy changes.
 
 ## 5. Verify as a developer
 
@@ -154,12 +173,24 @@ The client secret is visible to other local users in the process list while the 
 with any tool that passes it as an argument. The service principal setup in
 [macos-setup.md](macos-setup.md) applies unchanged.
 
+[linux-uninstall.sh](../uninstall/linux-uninstall.sh) removes what this script installs: the alias
+blocks from the four rc files, machine-wide settings under `/etc/unitygateway/`, `/etc/claude-code/`,
+`/etc/codex/` and `/etc/kilo/`, and the `ug` runtime under `/usr/local/unity-gateway`. The device-wide
+Copilot policy is cleared by trusted machine revert or, with `--purge-agent-settings`, removal of a
+fully UG-owned policy; user-owned background-service state is not used to strip it. With
+`--remove-mdm-tools` the script also uninstalls npm-installed Claude Code and Codex plus the shared
+Node.js under `/usr/local/unity-gateway/node`, only when both `/usr/local/lib/node_modules` and
+`/usr/local/unity-gateway/node/lib/node_modules` and their scoped directories are safe to inspect
+and no unrelated packages remain. Both uninstall modes preserve the standalone Databricks CLI and
+`uv` / `uvx` installed by the provisioning script.
+
 ## Uninstall
 
 Remove the device from the MDM provisioning policy's scope first so a later check-in does not
 reinstall `ug`, then run the standalone uninstall script in [scripts/uninstall/](../uninstall/README.md):
 
 - macOS (Jamf / `root`): [scripts/uninstall/macos-uninstall.sh](../uninstall/macos-uninstall.sh)
+- Linux (MDM / configuration management / `root`): [scripts/uninstall/linux-uninstall.sh](../uninstall/linux-uninstall.sh)
 - Windows (Intune `SYSTEM` / Administrator): [scripts/uninstall/windows-uninstall.ps1](../uninstall/windows-uninstall.ps1) (or the bundled `windows-provision.ps1 -Uninstall` command)
 
 See [scripts/uninstall/README.md](../uninstall/README.md) for all options (`--dry-run`,

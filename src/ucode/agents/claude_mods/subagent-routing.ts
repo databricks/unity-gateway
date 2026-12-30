@@ -1,5 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
+import { SMART_ROUTING_KEY, SUBAGENT_ONLY_KEY } from './constants.ts'
 import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
@@ -13,7 +14,7 @@ export type RoutingExplanation = {
   formula?: string
 }
 type RoutingRecord = {
-  name: string; title: string; model: string; rationale: string; seconds?: number
+  name: string; title: string; model: string; canonicalModel?: string; rationale: string; seconds?: number
   sessionId?: string; effort?: string; explanationSummary?: string; decisionId?: string
   prompt?: string
   spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
@@ -134,12 +135,51 @@ function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
   })
 }
 
-async function legacyHookMayBeRegistered($: any, tool: string): Promise<boolean> {
+// The spawn's routing budget, covering root publication, the settings read and the router.
+export const SPAWN_ROUTE_BUDGET_MS = 10000
+// Time to mark a call so a retained legacy hook cannot route it again.
+const ROUTER_MARK_RESERVE_MS = 2000
+// Interpreter startup, which the hook's own clock does not include.
+const HOOK_STARTUP_ALLOWANCE_MS = 3000
+// The longest the settings read may hold a call.
+const SETTINGS_WAIT_CAP_MS = 5000
+// Routing keeps this much time ahead of the settings read.
+const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
+// Shared log text and warning line for a call that falls back.
+export const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
+export const FAIL_CLOSED_REVISION = 'subagent_orch_v0_router_policies_v2_fail_closed'
+export const ROUTER_SPAWN_FAILURE_REASON = 'Smart Router could not select a model for this agent; handle the task directly instead.'
+export const REVIEW_ROUTER_FAILURE_REASON = "Smart Router could not select a reviewer; the fallback would use this session's root model. Review the task in this session."
+export const DENIED_LOG = 'Smart Router could not route this subagent; the spawn was denied.'
+const ROUTER_WARNING = /^Smart Router could not route subagent:/m
+
+// Without a start clock every call gets five seconds.
+async function routeBudgetLeft($: any, start: number | undefined): Promise<number> {
+  const current = await now($)
+  if (start === undefined) return SPAWN_ROUTE_BUDGET_MS / 2
+  // A lost clock still leaves the marker reserve.
+  if (current === undefined || current < start) return ROUTER_MARK_RESERVE_MS
+  return Math.max(0, SPAWN_ROUTE_BUDGET_MS - (current - start))
+}
+
+// Whether the budget had ended when the router returned; a lost clock counts as ended.
+async function routeWindowEnded($: any, start: number): Promise<boolean> {
+  const current = await now($)
+  return current === undefined || current - start > SPAWN_ROUTE_BUDGET_MS
+}
+
+// The gate for a routed spawn's visible effects. It is checked after the last await before the
+// effect, so a read that runs past the cutoff cannot show a pick the hook already discarded.
+async function cutoffHolds($: any, start: number | undefined): Promise<boolean> {
+  return start === undefined || !(await routeWindowEnded($, start))
+}
+
+async function legacyHookMayBeRegistered($: any, tool: string, waitMs: number): Promise<boolean> {
   let timer: { cancel: () => void } | undefined
   try {
     if (typeof $.settings?.read !== 'function') return true
     const deadline = new Promise<undefined>((resolve) => {
-      timer = $.clock.after(5000, () => resolve(undefined))
+      timer = $.clock.after(waitMs, () => resolve(undefined))
     })
     const read = Promise.resolve().then(() => $.settings.read())
     const settings = await Promise.race([read, deadline])
@@ -313,34 +353,37 @@ export const ANIMALS: readonly string[] = [
   'Toucan', 'Vole', 'Walrus', 'Warthog', 'Weasel', 'Whale', 'Wildebeest', 'Wombat', 'Yak', 'Zebra',
 ]
 
-export const shortModel = (model: string): string => {
-  const unwrapped = unwrapGatewayModel(model)
-  const parts = unwrapped.split('.')
-  const name = parts.length > 3 ? parts.slice(3).join('.')
-    : parts.length === 3 ? parts[2] : unwrapped
-  return name.replace(/^databricks-/, '').replace(/\[1m\]$/, '')
-}
+// The router's canonical id names the selected model; without one (an older server) the id
+// is shown as recorded, never reshaped.
+export const modelName = (model: string, canonical?: string): string => canonical || unwrapGatewayModel(model)
+// The canonical id also names the launch when it is the selected model.
+export const launchedName = (
+  selected: string, launched: string, exact: boolean | undefined, canonical?: string,
+): string => canonical && launchedSelected(selected, launched, exact) ? canonical : modelName(launched)
 // The selected model is only a prediction until the spawn receipt names the launched one.
 const differs = (selected: string, launched: string, exact: boolean | undefined): boolean =>
   !launchedSelected(selected, launched, exact)
 // The launch line of a card: the launched model, flagged when it is not the selected one.
-const launchNote = (selected: string, launched: string | undefined, exact: boolean | undefined): string => {
+const launchNote = (
+  selected: string, launched: string | undefined, exact: boolean | undefined, canonical?: string,
+): string => {
   if (!launched) return 'Launch model not reported; labels cannot be verified'
   return differs(selected, launched, exact)
-    ? `⚠ Launched Model: ${shortModel(launched)} (differs from the selected model)`
-    : `Launched Model: ${shortModel(launched)}`
+    ? `⚠ Launched Model: ${modelName(launched)} (differs from the selected model)`
+    : `Launched Model: ${launchedName(selected, launched, exact, canonical)}`
 }
 // Flags a launch that is not the selected model.
-const mismatchNote = (selected: string, launched: string, exact: boolean | undefined): string =>
-  differs(selected, launched, exact) ? ` ⚠ selected ${shortModel(selected)}` : ''
+const mismatchNote = (selected: string, launched: string, exact: boolean | undefined, canonical?: string): string =>
+  differs(selected, launched, exact) ? ` ⚠ selected ${modelName(selected, canonical)}` : ''
 const taskLabel = (record: RoutingRecord): string => {
   const launched = record.spawned?.model
-  if (!launched) return `${record.name} — ${shortModel(record.model)} (selected, launch pending)`
-  return `${record.name} — ${shortModel(launched)}${mismatchNote(record.model, launched, record.exactLaunch)}`
+  if (!launched) return `${record.name} — ${modelName(record.model, record.canonicalModel)} (selected, launch pending)`
+  return `${record.name} — ${launchedName(record.model, launched, record.exactLaunch, record.canonicalModel)}`
+    + mismatchNote(record.model, launched, record.exactLaunch, record.canonicalModel)
 }
 // The selection label is only a prediction until the spawn receipt arrives.
 const heading = (record: RoutingRecord): string =>
-  `${record.name} · ${shortModel(record.model)} · ${record.title}`
+  `${record.name} · ${modelName(record.model, record.canonicalModel)} · ${record.title}`
 // A neutral task title: the prompt's first sentence, so a description a model wrote around the
 // model it was asked to use is only a fallback when the prompt is empty.
 const taskTitle = (input: Record<string, any>): string =>
@@ -348,11 +391,13 @@ const taskTitle = (input: Record<string, any>): string =>
   || safeText(input.description, 60) || 'Subagent task'
 type RoutedDisplay = {
   session_id: string; agent_id: string; name: string; description: string
-  animal: string; title: string; selected: string; launched: string; exact?: true
+  animal: string; title: string; selected: string; launched: string; exact?: true; canonical?: string
 }
 // The receipt-backed label: the launched model, flagged when the selection differs.
-const receiptLabel = (d: Pick<RoutedDisplay, 'animal' | 'title' | 'selected' | 'launched' | 'exact'>): string =>
-  `${d.animal} · ${shortModel(d.launched)} · ${d.title}${mismatchNote(d.selected, d.launched, d.exact)}`
+const receiptLabel = (
+  d: Pick<RoutedDisplay, 'animal' | 'title' | 'selected' | 'launched' | 'exact' | 'canonical'>,
+): string => `${d.animal} · ${launchedName(d.selected, d.launched, d.exact, d.canonical)} · ${d.title}`
+  + mismatchNote(d.selected, d.launched, d.exact, d.canonical)
 const quotedDescriptionEnd = (text: string, description: string): number => {
   const prefix = 'Agent "'
   if (!text.startsWith(prefix)) return -1
@@ -380,10 +425,12 @@ export const savedRoutedDisplay = (value: unknown, sessionId: string): RoutedDis
       || !('session_id' in value) || value.session_id !== sessionId
       || !('agent_id' in value) || typeof value.agent_id !== 'string' || !value.agent_id
       || !('name' in value) || !('description' in value)) return undefined
-  const [name, description, animal, title, selected, launched] = ['name', 'description', 'animal', 'title', 'selected', 'launched']
-    .map((key) => safeText((value as Record<string, unknown>)[key], key === 'description' ? 1000 : 240))
+  const [name, description, animal, title, selected, launched, canonical] =
+    ['name', 'description', 'animal', 'title', 'selected', 'launched', 'canonical']
+      .map((key) => safeText((value as Record<string, unknown>)[key], key === 'description' ? 1000 : 240))
   return name && description && animal && title && selected && launched
     ? { session_id: sessionId, agent_id: value.agent_id, name, description, animal, title, selected, launched,
+        ...(canonical ? { canonical } : {}),
         ...('exact' in value && value.exact === true ? { exact: true as const } : {}) } : undefined
 }
 // Claude's own spinner glyphs, played forwards then back as Claude does.
@@ -412,7 +459,7 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
     flexDirection: 'row',
     children: [
       Text({ dimColor: true, children: [`${arrow}Selected Model: `] }),
-      Text({ color: 'green', bold: true, children: [shortModel(record.model)] }),
+      Text({ color: 'green', bold: true, children: [modelName(record.model, record.canonicalModel)] }),
       ...(record.seconds === undefined ? [] : [
         Text({ dimColor: true, children: [` (routed in ${record.seconds.toFixed(1)}s)`] }),
       ]),
@@ -434,7 +481,7 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
     const launched = record.spawned.model
     lines.push(Box({ paddingLeft: reasonPadding, children: [Text({
       color: launched && !differs(record.model, launched, record.exactLaunch) ? undefined : 'red',
-      children: [launchNote(record.model, launched, record.exactLaunch)],
+      children: [launchNote(record.model, launched, record.exactLaunch, record.canonicalModel)],
     })] }))
     if (record.spawned.effort) {
       lines.push(Box({
@@ -524,6 +571,11 @@ export function promoteBriefRetry(agentId: string | undefined): void {
 // Explorer roles match Python's EXPLORER_SPAWN_ROLES in smart_routing/orchestrator.py; a test pins them
 // equal. A spawn is an explorer only when every role it names is one, as in _is_explorer_spawn.
 export const EXPLORER_SPAWN_ROLES: readonly string[] = ['explorer', 'explore']
+export function isForkOrResume(input: { subagent_type?: unknown; subagentType?: unknown; fork?: unknown; resume?: unknown }): boolean {
+  return input.fork === true || input.subagentType === 'fork' || input.subagent_type === 'fork'
+    || (typeof input.resume === 'string' && input.resume.length > 0)
+}
+
 // Explorers, forks and resumed agents bypass the brief path, so they never send the retry.
 function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
   const roles = ['subagent_type', 'agent_type'].flatMap(field => {
@@ -531,7 +583,7 @@ function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
     return typeof value === 'string' && value.trim() ? [value.split(':').pop()!.trim().toLowerCase()] : []
   })
   const explorer = roles.length > 0 && roles.every(role => EXPLORER_SPAWN_ROLES.includes(role))
-  return !explorer && input.subagent_type !== 'fork' && !input.resume
+  return !explorer && !isForkOrResume(input)
 }
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
@@ -570,6 +622,69 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
 const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
+// An encrypted (Fernet) message carries no assignment the router can judge, so it is never guarded.
+const isEncryptedPayload = (text: string): boolean => /^gAAAAA[A-Za-z0-9_-]+={0,2}$/.test(text)
+
+function failsClosedOnRouteError(input: Record<string, unknown>): boolean {
+  return !isForkOrResume(input)
+    && !(typeof input.model === 'string' && input.model.trim() && input.model.trim().toLowerCase() !== 'inherit')
+    && ['prompt', 'description', 'message'].some(key =>
+      typeof input[key] === 'string' && input[key].trim() && !isEncryptedPayload(input[key]))
+}
+
+function routeFailureReason(input: Record<string, unknown>): string {
+  const reviewer = [input.subagent_type, input.agent_type].some(role =>
+    typeof role === 'string' && role.trim().toLowerCase().split(':').at(-1) === 'reviewer')
+  return reviewer ? REVIEW_ROUTER_FAILURE_REASON : ROUTER_SPAWN_FAILURE_REASON
+}
+
+export async function readRoutingEnvironment(io: { v2: () => Promise<string | undefined>; subagent: () => Promise<string | undefined> }) {
+  return { ENABLE_SMART_ROUTING_V2: await io.v2(), ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await io.subagent() }
+}
+
+// Undefined when the controls cannot vouch for the routing state, including a malformed flag
+// that an inherited ON on the other flag would otherwise hide.
+export async function sessionRoutingEnabled(io: {
+  controls: () => Promise<Record<string, string | undefined>>
+  environment: () => Promise<Record<string, string | undefined>>
+}): Promise<boolean | undefined> {
+  let controls
+  try { controls = await io.controls() } catch { return undefined }
+  const environment = { ...await io.environment(), ...controls }
+  // Match session_env.readable_environment: validate the effective environment after controls are applied.
+  const recognized = (value: string | undefined) => value === undefined || value === '0' || value === '1'
+  if (!recognized(environment[SMART_ROUTING_KEY]) || !recognized(environment[SUBAGENT_ONLY_KEY])) return undefined
+  return isRoutingEnabled(environment)
+}
+
+// Refusals are honored as the hook sent them. The hook is the only source of a gated refusal, and
+// a warned, empty, or late reply without one takes main's fallback.
+function classifyRoute(parsed: any, late: boolean): 'discard' | 'keep' {
+  if (typeof parsed?.routing_skip === 'string' && parsed.routing_skip) return 'discard'
+  if (typeof parsed?.deny === 'string' && parsed.deny) return 'keep'
+  if (late) return 'discard'
+  return 'keep'
+}
+
+function routeRecord(route: any, input: Record<string, any>, name: string, sessionId?: string, seconds?: number, brief?: string): RoutingRecord {
+  const effort = hasExplicitEffort(input)
+    ? undefined
+    : typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
+      ? route.effort : undefined
+  const canonicalModel = safeText(route.canonical_model, 160)
+  return {
+    name, title: taskTitle(input), model: route.model,
+    ...(canonicalModel ? { canonicalModel } : {}),
+    rationale: route.rationale,
+    ...(typeof route.explanation_summary === 'string' ? { explanationSummary: route.explanation_summary } : {}),
+    ...(typeof route.decision_id === 'string' ? { decisionId: route.decision_id } : {}),
+    seconds, sessionId,
+    ...(effort ? { effort } : {}),
+    ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
+    ...(brief ? { prompt: brief } : {}),
+  }
+}
+
 export function servingRootModel(selected: string, auto?: AutoPicker): string | null {
   if (!selected) return null
   const target = auto ? autoTarget(auto, selected) : undefined
@@ -577,23 +692,53 @@ export function servingRootModel(selected: string, auto?: AutoPicker): string | 
   return selected.startsWith('ug-auto-') ? null : selected
 }
 
+// The only runtime calls the session-controls reader makes, so both route paths read controls alike.
+export function sessionControlsIo($: any) {
+  return {
+    env: { get: (name: string) => {
+      if (name === 'UCODE_SESSION_ENV_FILE') return $.env.get('UCODE_SESSION_ENV_FILE')
+      if (name === 'UCODE_SESSION_CONTROLS_DIR') return $.env.get('UCODE_SESSION_CONTROLS_DIR')
+      throw new Error('Unsupported session control environment key')
+    } },
+    fs: { read: (path: string) => $.fs.read(path), exists: (path: string) => $.fs.exists(path) },
+    session: { id: () => $.session.id() },
+  }
+}
+
 // The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
 // `any`: Claude Code does not export the runtime handle's type for mods.
-export function routeIo($: any) {
+export function routeIo($: any, readControls?: (io: any, strict: boolean) => Promise<Record<string, string | undefined>>) {
+  const environment = () => readRoutingEnvironment({
+    v2: () => $.env.get('ENABLE_SMART_ROUTING_V2'),
+    subagent: () => $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+  })
   return {
     session: { id: () => $.session.id(), model: () => $.session.model() },
     settings: { read: () => $.settings.read() },
     readTask: () => readSessionUserTask({
       sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: (path: string) => $.fs.read(path),
     }),
-    routingEnabled: async () => isRoutingEnabled({
-      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-    }),
+    routingEnabled: async () => isRoutingEnabled(await environment()),
+    sessionRoutingEnabled: () => readControls ? sessionRoutingEnabled({
+      controls: () => readControls(sessionControlsIo($), true),
+      environment,
+    }) : Promise.resolve(false),
     process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
     clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
     ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
   }
+}
+
+function usablePick(value: any): boolean {
+  return typeof value?.model === 'string' && Boolean(value.model) && typeof value.rationale === 'string'
+}
+
+function refusalOnly(parsedValue: unknown): Record<string, unknown> | undefined {
+  // A fork or resume is never fail-closed, so a gated denial here is not this call's refusal.
+  if (!isObject(parsedValue) || typeof parsedValue.deny !== 'string' || parsedValue.fail_closed === true) return undefined
+  // A valid pick with an empty deny is ignored silently; the inherited settings stay.
+  if (!parsedValue.deny && usablePick(parsedValue)) return undefined
+  return { deny: parsedValue.deny }
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
@@ -601,21 +746,49 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
-  if (!command.length || e.subagent_type === 'fork' || e.resume) return
-  await routing.waitForRoot?.($)
-  if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
+  if (!command.length || (!e.agentId && isForkOrResume(e))) return
+  const budgetStart = await now($)
   const { tool, tool_use_id, agentId, ...input } = e
+  const nestedForkOrResume = Boolean(agentId) && isForkOrResume(input)
+  const eligible = options?.routingRevision === FAIL_CLOSED_REVISION && failsClosedOnRouteError(input)
+  const expired = Symbol('routing cutoff')
+  let guardTimer: { cancel: () => void } | undefined
+  let guardDeadline: Promise<typeof expired> | undefined
+  let cutoffPassed = false
+  if (eligible) {
+    try {
+      let fire = () => {}
+      const deadline = new Promise<typeof expired>(resolve => { fire = () => resolve(expired) })
+      guardTimer = $.clock.after(SPAWN_ROUTE_BUDGET_MS, () => { cutoffPassed = true; fire() })
+      guardDeadline = deadline
+    } catch {}
+  }
+  await routing.waitForRoot?.($)?.catch((error: unknown) => { guardTimer?.cancel(); throw error })
+  // Reserve the call before another waiter can resume.
+  if (tool_use_id && (records.has(tool_use_id) || attempted.has(tool_use_id))) {
+    guardTimer?.cancel()
+    return
+  }
   if (tool_use_id) attempted.add(tool_use_id)
+  let guarded = false
+  if (guardDeadline) {
+    const value = await Promise.race([guardDeadline, $.sessionRoutingEnabled()]).catch(() => undefined)
+    guarded = value === true
+    if (value === expired) $.ui.log('Smart Router could not read routing state in time; this subagent spawn is not guarded.')
+    if (!guarded) guardTimer?.cancel()
+  }
   let selected = ''
   try { selected = await $.session.model() } catch {}
   const rootModel = servingRootModel(selected, routing.auto)
   if (autoModels) {
     try {
       if (!autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()) {
+        guardTimer?.cancel()
         if (tool_use_id) attempted.delete(tool_use_id)
         return
       }
     } catch (error) {
+      guardTimer?.cancel()
       if (tool_use_id) attempted.delete(tool_use_id)
       throw error
     }
@@ -623,6 +796,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   let route
   let sessionId: string | undefined
   let refusal: string | undefined
+  let expectedRouterFailure = false
+  let verifiedPick = false
+  let failureNotice = false
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
     if (!names.has(tool_use_id)) {
@@ -649,19 +825,83 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     try {
       spinner = $.clock.every(SPINNER_INTERVAL_MS, () => $.ui.invalidate('ui.render'))
     } catch {}
-    $.ui.invalidate('ui.render')
+    try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
   try {
     const session_id = await $.session.id()
     sessionId = session_id
-    const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
-    const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry }),
-      timeoutMs: 35000,
+    // Without an initial clock the settings read is skipped, so the hook marks the call.
+    const settingsWaitMs = budgetStart === undefined
+      ? 0
+      : Math.min(SETTINGS_WAIT_CAP_MS, await routeBudgetLeft($, budgetStart) - ROUTE_WINDOW_MS)
+    const legacyHookRegistered = settingsWaitMs <= 0 || await legacyHookMayBeRegistered($, tool, settingsWaitMs)
+    const timeoutMs = Math.max(await routeBudgetLeft($, budgetStart), ROUTER_MARK_RESERVE_MS)
+    // The spawn's cutoff as wall-clock time: the hook measures it from its own arrival, after
+    // interpreter startup, so both sides discard a pick at the same moment.
+    const sentAt = await now($)
+    const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
+      ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
+      : undefined
+    if (guarded && cutoffPassed) throw new Error('Routing released at the cutoff')
+    const run = $.process.run(command, {
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs, _guarded: guarded }),
+      timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
-    if (result.exitCode !== 0) throw new Error('Router command failed')
+    // The spawn is released at its cutoff even if the hook is still starting; the hook's later
+    // answer is then ignored.
+    // Registered before the await below, so a rejected process (its own timeout included) is
+    // marked before the catch block decides whether to log.
+    run.catch(() => { expectedRouterFailure = true })
+    let releaseTimer: { cancel: () => void } | undefined
+    const released = !guarded && budgetStart !== undefined && sentAt !== undefined
+      ? new Promise<never>((_resolve, reject) => {
+        releaseTimer = $.clock.after(
+          // Released at the cutoff, whatever the hook is still doing; a late hook answer is ignored.
+          budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt,
+          () => { expectedRouterFailure = true; reject(new Error('Routing released at the cutoff')) },
+        )
+      })
+      : undefined
+    let result
+    try {
+      result = guarded && guardDeadline ? await Promise.race([guardDeadline, run])
+        : released ? await Promise.race([run, released]) : await run
+      if (result === expired) throw new Error('Routing released at the cutoff')
+    } finally {
+      releaseTimer?.cancel()
+    }
+    if (result.exitCode !== 0) {
+      expectedRouterFailure = true
+      throw new Error('Router command failed')
+    }
+    // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
+    // cannot check arrival, so its pick is kept.
+    const current = budgetStart === undefined ? undefined : await now($)
+    const late = budgetStart !== undefined && (current === undefined ? !guarded || cutoffPassed : current - budgetStart > SPAWN_ROUTE_BUDGET_MS)
     // An empty response means routing is disabled or no model could be selected.
-    route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    let parsedValue
+    try { parsedValue = result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
+    catch (error) { if (!nestedForkOrResume) throw error }
+    // A nested fork/resume keeps its inherited model; only a refusal applies to it.
+    const emptyGuardedReply = guarded && parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
+      && Object.keys(parsedValue).length === 0
+    // A gated denial counts only from a positive ON read; without one, the call takes main's fallback.
+    const unverifiedGate = parsedValue?.fail_closed === true && !guarded
+    let parsed = parsedValue
+    if (unverifiedGate || emptyGuardedReply) parsed = undefined
+    else if (nestedForkOrResume) parsed = refusalOnly(parsedValue)
+    const routerRefusal = typeof parsed?.deny === 'string' && Boolean(parsed.deny)
+    const routerWarning = ROUTER_WARNING.test(result.stderr)
+    route = classifyRoute(parsed, late) === 'discard' ? undefined : parsed
+    failureNotice = guarded && routerRefusal && parsed?.fail_closed === true
+    verifiedPick = guarded && parsed?.gate_verified === true
+    if (verifiedPick && late && !route && !parsed?.routing_skip && usablePick(parsed)) {
+      failureNotice = true
+      refusal = routeFailureReason(input)
+      if (tool_use_id) denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+    }
+    // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
+    if (late && !routerRefusal && !refusal && parsed !== undefined && !routerWarning) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
@@ -669,44 +909,65 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
-      if (warning) $.ui.log(warning[0])
+      if (warning) $.ui.log(failureNotice ? warning[0].replace(/; using the original model$/, '') : warning[0])
+      // The hook got no routing time, so it only marked the call.
+      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS
+          && !nestedForkOrResume) $.ui.log(FALLBACK_LOG)
     }
-    if (route !== undefined && (
-        typeof route?.model !== 'string' || !route.model ||
-        typeof route.rationale !== 'string')) {
+    if (route !== undefined && !usablePick(route)) {
       throw new Error('Invalid routing response')
     }
+    if (verifiedPick && route && !tool_use_id) throw new Error('Unrecordable routing pick')
   } catch {
     route = undefined
-    $.ui.log('Smart Router could not route this subagent; using its original settings.')
+    if (guarded) {
+      refusal = routeFailureReason(input)
+      if (tool_use_id) denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+      failureNotice = true
+    } else if (!nestedForkOrResume || !expectedRouterFailure) $.ui.log(FALLBACK_LOG)
   } finally {
+    if (!guarded) guardTimer?.cancel()
     spinner?.cancel()
   }
   const seconds = tool_use_id ? await secondsSince($, pending.get(tool_use_id)) : undefined
   if (tool_use_id) {
-    pending.delete(tool_use_id)
-    if (route) {
-      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
-      const effort = hasExplicitEffort(input)
-        ? undefined
-        : typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
-          ? route.effort : undefined
-      records.set(tool_use_id, {
-        name: names.get(tool_use_id)!,
-        title: taskTitle(input),
-        model: route.model,
-        rationale: route.rationale,
-        ...(typeof route.explanation_summary === 'string' ? { explanationSummary: route.explanation_summary } : {}),
-        ...(typeof route.decision_id === 'string' ? { decisionId: route.decision_id } : {}),
-        seconds,
-        sessionId,
-        ...(effort ? { effort } : {}),
-        ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
-        ...(brief ? { prompt: brief } : {}),
-      })
+    if (!(route && verifiedPick)) pending.delete(tool_use_id)
+    const recordPick = async (pick: any, verified: boolean) => {
+      let task: unknown
+      try {
+        if (typeof pick.prompt === 'string') {
+          task = guarded ? await Promise.race([guardDeadline!, $.readTask()]) : await $.readTask()
+        }
+        if (task === expired) throw new Error('Routing released at the cutoff')
+      } catch (error) {
+        if (verified || !guarded) throw error
+        return false
+      }
+      if (verified && cutoffPassed) throw new Error('Routing released at the cutoff')
+      const brief = typeof pick.prompt === 'string' ? routedBrief(pick.prompt, input.prompt, task) : undefined
+      if (!verified && (!await cutoffHolds($, budgetStart) || (guarded && cutoffPassed))) return false
+      // Publish only after the brief and cutoff checks complete.
+      records.set(tool_use_id, routeRecord(pick, input, names.get(tool_use_id)!, sessionId, seconds, brief))
+      if (verified) pending.delete(tool_use_id)
+      return true
     }
-    $.ui.invalidate('ui.render')
+    if (route && verifiedPick) {
+      try {
+        await recordPick(route, true)
+      } catch {
+        refusal = routeFailureReason(input)
+        denials.set(tool_use_id, { reason: refusal, owner: agentId ?? '' })
+        failureNotice = true
+      } finally {
+        pending.delete(tool_use_id)
+      }
+    } else if (route) {
+      if (!await recordPick(route, false) && guarded) $.ui.log(FALLBACK_LOG)
+    }
+    try { $.ui.invalidate('ui.render') } catch (error) { if (!guarded) throw error }
   }
+  guardTimer?.cancel()
+  if (failureNotice) $.ui.log(DENIED_LOG)
   return refusal
 }
 
@@ -764,7 +1025,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         discardBrief(record)
         rewritten.set(index, JSON.stringify(changed))
       } catch {
-        $.ui.log('Smart Router could not route this subagent; using its original settings.')
+        $.ui.log(FALLBACK_LOG)
       }
     }))
     for (const owner of refusedOwners) pendingRetry.add(owner)
@@ -802,6 +1063,7 @@ export const registerSubagentRouting = (
   options: PluginOptions,
   auto?: AutoPicker,
   waitForRoot?: ($: any) => Promise<void> | undefined,
+  readControls?: (io: any, strict: boolean) => Promise<Record<string, string | undefined>>,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
@@ -822,7 +1084,7 @@ export const registerSubagentRouting = (
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
     const retry = isRoutedOwnerSpawn(e) && briefRetry.has(e.agentId ?? '')
-    const refusal = await routeCall(routeIo($), e, retry)
+    const refusal = await routeCall(routeIo($, readControls), e, retry)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
@@ -858,7 +1120,7 @@ export const registerSubagentRouting = (
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const route = e.resume ? undefined : records.get(e.tool_use_id)
+    const route = e.resume || isForkOrResume(e) ? undefined : records.get(e.tool_use_id)
     // The task shows the spawn description, so the routed label is set here — after the
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
@@ -908,6 +1170,7 @@ export const registerSubagentRouting = (
         const saved = savedRoutedDisplay({ session_id, agent_id: result.agentId, name: taskLabel(route),
           description: safeText(e.description, 1000) || heading(route),
           animal: route.name, title: route.title, selected: route.model, launched: result.model,
+          ...(route.canonicalModel ? { canonical: route.canonicalModel } : {}),
           ...(route.exactLaunch ? { exact: true } : {}),
         }, session_id)
         if (!saved) throw new Error('Invalid subagent display metadata')
@@ -934,13 +1197,13 @@ export const registerSubagentRouting = (
     if (!showModel || e.props.origin?.kind !== 'task-notification' || !task?.id) return next(e)
     const saved = routedDisplays.records.get(task.id)
     if (!saved || typeof e.props.text !== 'string') return next(e)
-    const spawnedLabel = `${saved.animal} · ${shortModel(saved.selected)} · ${saved.title}`
+    const spawnedLabel = `${saved.animal} · ${modelName(saved.selected, saved.canonical)} · ${saved.title}`
     const closingQuote = Math.max(quotedDescriptionEnd(e.props.text, saved.description),
       quotedDescriptionEnd(e.props.text, spawnedLabel))
     const text = closingQuote >= 0
       ? `Agent "${receiptLabel(saved)}"${e.props.text.slice(closingQuote + 1)}` : e.props.text
     const flagged = differs(saved.selected, saved.launched, saved.exact) && text === e.props.text
-      ? `${text}\n⚠ Launched on ${shortModel(saved.launched)}, not the selected ${shortModel(saved.selected)}` : text
+      ? `${text}\n⚠ Launched on ${modelName(saved.launched)}, not the selected ${modelName(saved.selected, saved.canonical)}` : text
     return flagged === e.props.text ? next(e) : next({ ...e, props: { ...e.props, text: flagged } })
   })
 
@@ -951,7 +1214,7 @@ export const registerSubagentRouting = (
     const saved = routedDisplays.records.get(e.requestId)
     const display = live?.spawned?.model
       ? { animal: live.name, title: live.title, selected: live.model, launched: live.spawned.model,
-        exact: live.exactLaunch } : saved
+        exact: live.exactLaunch, canonical: live.canonicalModel } : saved
     return next(display ? { ...e, props: { ...e.props, label: receiptLabel(display) } } : e)
   })
 
@@ -965,7 +1228,7 @@ export const registerSubagentRouting = (
         ...(showModel && record && input !== null && typeof input === 'object' && !Array.isArray(input)
           ? { input: { ...input, description: record.spawned?.model
             ? receiptLabel({ animal: record.name, title: record.title, selected: record.model, launched: record.spawned.model,
-              exact: record.exactLaunch })
+              exact: record.exactLaunch, canonical: record.canonicalModel })
             : heading(record) } } : {}),
       },
     } : e)

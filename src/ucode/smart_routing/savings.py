@@ -12,7 +12,6 @@ it runs this module in a fresh process to price each snapshot.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import sys
@@ -22,7 +21,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from itertools import chain
 from pathlib import Path
 
-from ucode.constants import AGENT_CLAUDE, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR
+from ucode.constants import (
+    AGENT_CLAUDE,
+    ENABLE_SMART_ROUTING_ENV_VAR,
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+)
 from ucode.smart_routing.pricing import (
     ModelPrice,
     TokenUsage,
@@ -43,6 +46,22 @@ _CENT = Decimal("0.01")
 def usage_directory(app_dir: Path, workspace: str, *, agent: str = AGENT_CLAUDE) -> Path:
     """Durable native-session snapshots for one fully selected workspace."""
     return app_dir / f"{agent}-savings" / workspace_digest(workspace)
+
+
+def with_usage_link(
+    report: str, base_url: str | None, session_id: str | None, *, requests_heading: str
+) -> str:
+    """Put the session dashboard link just above the requests table when an https base is set.
+
+    Reports without a requests table get the link at the end.
+    """
+    if not base_url or not session_id or not base_url.startswith("https://"):
+        return report
+    line = (
+        f"Full session breakdown (updates within 5m): {base_url.rstrip('/')}/sessions/{session_id}"
+    )
+    head, found, tail = report.partition(f"\n\n{requests_heading}")
+    return f"{head}\n\n{line}{found}{tail}" if found else f"{report}\n\n{line}"
 
 
 def _write_usage(path: Path, document: dict) -> None:
@@ -106,29 +125,6 @@ def _valid_token_usage(usage: object) -> bool:
             or sum(split.get(key, 0) for key in split_keys) <= usage["cache_creation_input_tokens"]
         )
     )
-
-
-def uses_base_cache_writes(model: str, *, native_responses: bool = False) -> bool:
-    """Recognize hosted GPT Responses models, including verified Claude aliases."""
-    if native_responses:
-        original = f"system.ai.{model_key(model)}"
-    else:
-        prefix = "anthropic-aigw-"
-        if not model.startswith(prefix):
-            return False
-        checksum, _, original = model.removesuffix("[1m]")[len(prefix) :].partition("-")
-        if checksum != hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]:
-            return False
-    return original in {
-        "system.ai.gpt-5-6-luna",
-        "system.ai.gpt-5-6-sol",
-        "system.ai.gpt-5-6-terra",
-        "system.ai.gpt-6-astra",
-        "system.ai.gpt-6-luna",
-        "system.ai.gpt-6-sol",
-        "system.ai.gpt-6-1-sol",
-        "system.ai.gpt-6-1-terra",
-    }
 
 
 def pricer_argv(*, python: str, price_cache: Path, baseline_session_start: bool) -> list[str]:
@@ -199,6 +195,15 @@ class _EntryPrice:
     tokens: TokenUsage
 
 
+def _tokens_for_price(usage: dict, price: ModelPrice, *, native_responses: bool) -> TokenUsage:
+    # Unsplit writes bill at the source's own 1-hour rate when it publishes one, else at its
+    # 5-minute rate. Native Responses reports no TTL, so its unsplit writes always bill at 5m.
+    return TokenUsage.from_message_usage(
+        usage,
+        uncovered_writes_1h=not native_responses and price.cache_write_1h is not None,
+    )
+
+
 def _price_usage_entry(
     document: dict, entry: object, cached: dict[str, tuple[ModelPrice, float]]
 ) -> _EntryPrice | None:
@@ -212,23 +217,12 @@ def _price_usage_entry(
     native_responses = entry.get("native_responses", False)
     if type(native_responses) is not bool:
         return None
-    if native_responses and usage.get("cache_creation_input_tokens"):
-        priced_model = cached.get(model_key(served))
-        if priced_model is None or not uses_base_cache_writes(
-            priced_model[0].billing_model or served, native_responses=True
-        ):
-            # Responses lacks a cache-write TTL. Only a confirmed hosted GPT
-            # backing model establishes base writes, including for a custom service.
-            return None
-    # Hosted GPT translations bill base cache writes. Preserve explicit TTL splits.
-    tokens = TokenUsage.from_message_usage(
-        usage, uncovered_writes_1h=not (native_responses or uses_base_cache_writes(served))
-    )
+    has_tokens = any(TokenUsage.from_message_usage(usage))
     routed = entry.get("routed")
     if agent != "main" and not isinstance(routed, bool):
         return None
     baseline = served if agent != "main" and routed is False else entry.get("baseline")
-    if not any(tokens):
+    if not has_tokens:
         return _EntryPrice(
             actual=Decimal(0),
             baseline_cost=Decimal(0),
@@ -238,7 +232,7 @@ def _price_usage_entry(
             expires_at=float("inf"),
             rerouted=False,
             served_model=model_key(served),
-            tokens=tokens,
+            tokens=TokenUsage(),
         )
     if (
         (agent == "main" or routed)
@@ -253,8 +247,10 @@ def _price_usage_entry(
     served_price, baseline_price = cached.get(served_key), cached.get(baseline_key)
     if served_price is None or baseline_price is None:
         return None
+    tokens = _tokens_for_price(usage, served_price[0], native_responses=native_responses)
     actual = token_cost(served_price[0], tokens)
-    would_cost = token_cost(baseline_price[0], tokens)
+    baseline_tokens = _tokens_for_price(usage, baseline_price[0], native_responses=native_responses)
+    would_cost = token_cost(baseline_price[0], baseline_tokens)
     if actual is None or would_cost is None:
         return None
     return _EntryPrice(
@@ -426,10 +422,12 @@ def main(argv: list[str] | None = None) -> int:
 
     from ucode.smart_routing.session_env import effective_environment
 
-    enabled = (
-        effective_environment(agent=AGENT_CLAUDE).get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
+    active = effective_environment(agent=AGENT_CLAUDE)
+    enabled = any(
+        active.get(key) == "1"
+        for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
     )
-    line = (
+    print(
         usage_output(
             args.usage,
             price_cache=args.price_cache,
@@ -438,7 +436,6 @@ def main(argv: list[str] | None = None) -> int:
         if enabled
         else json.dumps({"savings": None})
     )
-    print(line)
     return 0
 
 

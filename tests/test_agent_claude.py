@@ -9,10 +9,11 @@ import os
 import re
 import select
 import shlex
+import signal
 import subprocess
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, Mock
@@ -25,7 +26,7 @@ from tests.conftest import (
     install_profile_token_cli,
 )
 from ucode import databricks as db_mod
-from ucode import gateway_proxy, managed_files
+from ucode import gateway_proxy, launcher, managed_files
 from ucode.agents import LaunchOptions, claude
 from ucode.databricks import RelayLookup
 from ucode.managed_config import normalize_managed_config
@@ -153,17 +154,17 @@ class TestClaudeSpec:
 
 
 class TestMinimumVersion:
-    @pytest.mark.parametrize("version", ["2.1.290", "2.1.291", "3.0.0"])
+    @pytest.mark.parametrize("version", ["2.1.323", "2.1.324", "3.0.0"])
     def test_supported_version(self, monkeypatch, version):
         monkeypatch.setattr(claude, "agent_version", lambda _binary: version)
 
         assert claude.minimum_version_error() is None
 
     def test_older_version_requires_update(self, monkeypatch):
-        monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.289")
+        monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.322")
 
         assert claude.minimum_version_error() == (
-            "ug requires Claude Code 2.1.290 or newer. Your current version is Claude Code 2.1.289."
+            "ug requires Claude Code 2.1.323 or newer. Your current version is Claude Code 2.1.322."
         )
 
     def test_unknown_version_does_not_block(self, monkeypatch):
@@ -1043,6 +1044,69 @@ class TestRelayBlockingManagedSettings:
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
         assert claude._relay_blocking_managed_settings({"workspace": WS}) == ["apiKeyHelper"]
+
+    def test_launch_skips_relay_lookups_when_published_managed_settings_pin_gateway_auth(
+        self, monkeypatch, tmp_path
+    ):
+        from ucode import databricks
+
+        path = tmp_path / "managed-settings.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "apiKeyHelper": "ug auth-token",
+                    "env": {"ANTHROPIC_BASE_URL": f"{WS}/ai-gateway/anthropic"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            claude, "get_databricks_token", lambda *_a, **_k: pytest.fail("no token fetch needed")
+        )
+        monkeypatch.setattr(
+            databricks, "_http_get_json", lambda *_a, **_k: pytest.fail("no HTTP lookup needed")
+        )
+        state = {"workspace": WS, "claude_static_models": ["main.default.opus", "main.default.oss"]}
+
+        assert not claude.static_models_need_subscription_relay(state)
+        assert claude.CLAUDE_RELAY_DETECTION_KEY not in state
+
+    def test_published_managed_configure_note_points_to_admin(self, monkeypatch, tmp_path, capsys):
+        path = tmp_path / "managed-settings.json"
+        path.write_text(json.dumps({"apiKeyHelper": "ug auth-token"}), encoding="utf-8")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)
+        monkeypatch.setenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "fixture-subscription")
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a: "fixture")
+        monkeypatch.setattr(claude, "model_service_relay_lookup", lambda *_a: RelayLookup.RELAYED)
+        state = {"workspace": WS, "claude_static_models": ["main.default.relayed"]}
+
+        assert not claude.static_models_need_subscription_relay(state, configuring=True)
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Ask your administrator" in out
+        assert "ug revert" not in out
+        assert "ug configure --global" not in out
+
+    def test_published_managed_fixed_relay_still_checks_models(self, monkeypatch, tmp_path):
+        path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "machine_managed_file_is_trusted", lambda p: p == path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)
+        monkeypatch.setenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "fixture-subscription")
+        state = {"workspace": WS, "claude_static_models": ["main.default.relayed"]}
+        settings, _ = claude.render_overlay(
+            WS, None, relayed=True, relayed_base_url=claude.CLAUDE_RELAY_BASE_URL
+        )
+        path.write_text(json.dumps(settings), encoding="utf-8")
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a: "fixture")
+        monkeypatch.setattr(claude, "model_service_relay_lookup", lambda *_a: RelayLookup.RELAYED)
+
+        assert claude.static_models_need_subscription_relay(state)
 
 
 class TestRenderOverlayOtelTracing:
@@ -3933,6 +3997,7 @@ class TestWriteToolConfigManagedSettings:
             {"apiKeyHelper": "enterprise-helper"},
             {"env": {"ANTHROPIC_API_KEY": "enterprise-key"}},
             {"env": {"ANTHROPIC_AUTH_TOKEN": "enterprise-token"}},
+            *({"env": {key: "1"}} for key in claude.CLAUDE_BLANKED_PROVIDER_ENV_KEYS),
         ],
     )
     def test_relayed_fails_on_conflicting_managed_auth(self, monkeypatch, managed_auth):
@@ -3947,6 +4012,43 @@ class TestWriteToolConfigManagedSettings:
             claude.write_tool_config(state, "databricks-claude-sonnet-4", relayed=True)
 
         assert managed_writes == []
+
+    @pytest.mark.parametrize("key", claude.CLAUDE_BLANKED_PROVIDER_ENV_KEYS)
+    @pytest.mark.parametrize(
+        ("value", "enabled"),
+        [
+            ("1", True),
+            ("true", True),
+            ("YES", True),
+            (" On ", True),
+            ("0", False),
+            ("false", False),
+            ("no", False),
+            ("off", False),
+            ("", False),
+            (1, True),
+            (False, False),
+        ],
+    )
+    def test_managed_relayed_provider_conflicts_only_when_enabled(
+        self, tmp_path, monkeypatch, key, value, enabled
+    ):
+        monkeypatch.setattr(
+            claude, "read_managed_file", lambda _path: json.dumps({"env": {key: value}})
+        )
+        assert claude._managed_relayed_conflicts(tmp_path / "managed.json") == (
+            [f"env.{key}"] if enabled else []
+        )
+
+    @pytest.mark.parametrize("key", claude.CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS)
+    @pytest.mark.parametrize("value", ["0", "false"])
+    def test_managed_relayed_credentials_conflict_when_nonempty(
+        self, tmp_path, monkeypatch, key, value
+    ):
+        monkeypatch.setattr(
+            claude, "read_managed_file", lambda _path: json.dumps({"env": {key: value}})
+        )
+        assert claude._managed_relayed_conflicts(tmp_path / "managed.json") == [f"env.{key}"]
 
     def test_relayed_rejects_invalid_managed_json(self, monkeypatch):
         private_writes: list = []
@@ -5930,11 +6032,13 @@ class TestClaudeLaunch:
             launch_model_args=claude._launch_model_args,
             model_name=claude._maybe_add_1m_suffix,
             relayed=False,
+            private_settings=False,
+            scrub_settings=None,
             discovery_catalog=ANY,
         )
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings
-        assert compose.keywords == {"server_side_web_search": False}
+        assert compose.keywords == {"server_side_web_search": False, "launch_headers": {}}
 
     def test_v2_launch_forwards_managed_env_model_as_orchestrator_root(self, monkeypatch, tmp_path):
         managed_path = tmp_path / "managed-settings.json"
@@ -6238,6 +6342,26 @@ class TestWriteToolConfigPrunesStaleModelEnv:
         assert "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME" not in env
 
 
+class TestClaudeSettingSources:
+    @pytest.mark.parametrize(
+        ("args", "include_user"),
+        [
+            ([], True),
+            (["--setting-sources", "project,local"], False),
+            (["--setting-sources=project,local"], False),
+            (["--setting-sources="], False),
+            (["--setting-sources", ""], False),
+            (["--setting-sources=user", "--setting-sources", "project,local"], False),
+            (["--setting-sources=project,local", "--setting-sources=user"], True),
+            (["--", "--setting-sources=project,local"], True),
+            (["--setting-sources", " local, user "], True),
+            (["--append-system-prompt", "--setting-sources=project,local"], True),
+        ],
+    )
+    def test_user_scope_follows_options(self, args, include_user):
+        assert claude.setting_sources_include_user(args) is include_user
+
+
 class TestBuildClaudeArgv:
     @pytest.mark.parametrize("caller_form", ["inline", "file", "equals"])
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
@@ -6328,29 +6452,40 @@ class TestBuildClaudeArgv:
         argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=False)
         assert "--setting-sources" not in argv
 
-    def test_relayed_excludes_user_scope_via_setting_sources(self, monkeypatch):
-        # Relayed must drop the user scope so a stale ~/.claude/settings.json
-        # apiKeyHelper can't merge through and shadow the subscription OAuth.
+    @pytest.mark.parametrize("token", [None, "headless-token"])
+    def test_relayed_oauth_override_depends_on_process_env(self, monkeypatch, token):
+        if token is None:
+            monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+        env = claude._relayed_credential_override()["env"]
+        assert env["CLAUDE_CODE_OAUTH_TOKEN"] == (token or "")
+
+    def test_relayed_loads_default_scopes_without_injecting_mcp(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"env": {}})
         argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
-        assert "--setting-sources" in argv
-        src = argv[argv.index("--setting-sources") + 1]
-        assert src == claude._RELAYED_SETTING_SOURCES
-        assert "user" not in src
-        # ucode's gateway credentials are composed into the per-launch settings.
-        assert "--settings" in argv
-        settings = json.loads(argv[argv.index("--settings") + 1])
-        assert settings["apiKeyHelper"] == ""
+        assert "--setting-sources" not in argv
+        assert "--mcp-config" not in argv
+        assert json.loads(argv[argv.index("--settings") + 1])["apiKeyHelper"] == ""
 
     def test_relayed_always_suppresses_credentials_and_keeps_preferences(
         self, tmp_path, monkeypatch
     ):
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "headless-token")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        user_settings = tmp_path / "settings.json"
+        user_settings.write_text(
+            json.dumps({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "stale-user-token"}})
+        )
         gateway_settings = tmp_path / "ucode-settings.json"
         gateway_settings.write_text(
             json.dumps(
                 {
                     "apiKeyHelper": "gateway-helper",
-                    "env": {"ANTHROPIC_BASE_URL": "http://localhost"},
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "http://localhost",
+                        "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a",
+                    },
                 }
             )
         )
@@ -6358,7 +6493,18 @@ class TestBuildClaudeArgv:
         args = [
             "--settings",
             json.dumps(
-                {"apiKeyHelper": "caller", "model": "example", "statusLine": {"type": "command"}}
+                {
+                    "apiKeyHelper": "caller",
+                    "model": "example",
+                    "statusLine": {"type": "command"},
+                    "otelHeadersHelper": "headers",
+                    "forceLoginMethod": "claudeai",
+                    "env": {
+                        "CLAUDE_CODE_OAUTH_TOKEN": "keep",
+                        "OTHER": "keep",
+                        **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, "bad"),
+                    },
+                }
             ),
         ]
 
@@ -6368,68 +6514,43 @@ class TestBuildClaudeArgv:
         assert settings["apiKeyHelper"] == ""
         assert settings["env"] == {
             "ANTHROPIC_BASE_URL": "http://localhost",
-            "ANTHROPIC_API_KEY": "",
-            "ANTHROPIC_AUTH_TOKEN": "",
+            "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a",
+            "CLAUDE_CODE_OAUTH_TOKEN": "headless-token",
+            "OTHER": "keep",
+            **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, ""),
         }
         assert settings["model"] == "example"
         assert settings["statusLine"] == {"type": "command"}
-        assert argv[argv.index("--setting-sources") + 1] == "project,local"
-
-    def test_relayed_with_caller_settings_keeps_setting_sources(self, monkeypatch):
-        # Even when composing a caller --settings, relayed still excludes user scope.
-        monkeypatch.setattr(claude, "read_json_safe", lambda p: {"env": {}})
-        caller = json.dumps({"statusLine": {"type": "command", "command": "sl"}})
-        argv = claude._build_claude_argv("claude", ["--settings", caller], relayed=True)
-        assert argv[:3] == ["claude", "--setting-sources", claude._RELAYED_SETTING_SOURCES]
-        assert argv.count("--settings") == 1
-
-    def _write_user_mcp(self, tmp_path, monkeypatch, servers):
-        config = tmp_path / ".claude.json"
-        config.write_text(json.dumps({"mcpServers": servers, "projects": {"/r": {"x": 1}}}))
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
-
-    def test_relayed_passes_user_scope_mcp_servers_back(self, tmp_path, monkeypatch):
-        # --setting-sources project,local also drops user-scope mcpServers, where `ug mcp add`
-        # registers managed servers; the relayed launch must hand them back via --mcp-config.
-        servers = {"system-ai-slack": {"type": "stdio", "command": "ug", "args": ["mcp-proxy"]}}
-        self._write_user_mcp(tmp_path, monkeypatch, servers)
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
-        i = argv.index("--mcp-config")
-        assert json.loads(argv[i + 1]) == {"mcpServers": servers}
-        # Variadic --mcp-config must be closed by an option, not swallow the prompt.
-        assert argv[i + 2] == "--settings"
-        assert argv[-2:] == ["-p", "hi"]
-
-    def test_relayed_mcp_servers_kept_with_caller_settings(self, tmp_path, monkeypatch):
-        servers = {"genie": {"type": "http", "url": "https://w/mcp"}}
-        self._write_user_mcp(tmp_path, monkeypatch, servers)
-        caller = json.dumps({"statusLine": {"type": "command", "command": "sl"}})
-        argv = claude._build_claude_argv("claude", ["--settings", caller], relayed=True)
-        i = argv.index("--mcp-config")
-        assert json.loads(argv[i + 1]) == {"mcpServers": servers}
-        assert argv[i + 2] == "--settings"
-
-    def test_non_relayed_does_not_pass_mcp_config(self, tmp_path, monkeypatch):
-        # Normal launches read user scope themselves; no duplicate --mcp-config.
-        self._write_user_mcp(tmp_path, monkeypatch, {"s": {"type": "http", "url": "u"}})
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=False)
+        assert settings["otelHeadersHelper"] == "headers"
+        assert settings["forceLoginMethod"] == "claudeai"
+        assert (
+            json.loads(user_settings.read_text())["env"]["CLAUDE_CODE_OAUTH_TOKEN"]
+            == "stale-user-token"
+        )
+        assert "--setting-sources" not in argv
         assert "--mcp-config" not in argv
 
-    def test_relayed_respects_caller_strict_mcp_config(self, tmp_path, monkeypatch):
-        self._write_user_mcp(tmp_path, monkeypatch, {"s": {"type": "http", "url": "u"}})
+    @pytest.mark.parametrize(
+        "sources", [["--setting-sources", "project,local"], ["--setting-sources=project,local"]]
+    )
+    def test_relayed_with_caller_settings_keeps_setting_sources(self, monkeypatch, sources):
+        monkeypatch.setattr(claude, "read_json_safe", lambda p: {"env": {}})
+        caller = json.dumps({"statusLine": {"type": "command", "command": "sl"}})
+        argv = claude._build_claude_argv("claude", ["--settings", caller, *sources], relayed=True)
+        assert argv[-len(sources) :] == sources
+        assert (
+            sum(arg == "--setting-sources" or arg.startswith("--setting-sources=") for arg in argv)
+            == 1
+        )
+        assert argv.count("--settings") == 1
+
+    def test_relayed_respects_caller_strict_mcp_config(self, monkeypatch):
+        monkeypatch.setattr(claude, "read_json_safe", lambda path: {})
         argv = claude._build_claude_argv(
             "claude", ["--strict-mcp-config", "--mcp-config", "{}"], relayed=True
         )
         assert argv.count("--mcp-config") == 1
-
-    @pytest.mark.parametrize("content", [None, "{not json", json.dumps({"mcpServers": {}})])
-    def test_relayed_without_user_mcp_servers_adds_nothing(self, tmp_path, monkeypatch, content):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-        if content is not None:
-            (tmp_path / ".claude.json").write_text(content)
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
-        assert "--mcp-config" not in argv
+        assert argv[-3:] == ["--strict-mcp-config", "--mcp-config", "{}"]
 
     def test_inline_caller_settings_merged_into_single_flag(self, monkeypatch):
         ucode_settings = {
@@ -6523,6 +6644,288 @@ class TestBuildClaudeArgv:
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})
         with pytest.raises(RuntimeError, match="not valid JSON"):
             claude._build_claude_argv("claude", ["--settings", str(bad_file)])
+
+
+class TestLaunchUgHeaders:
+    """``ug --header`` / ``UG_HEADERS`` reach Claude through the launch's ``--settings``."""
+
+    BASE = "User-Agent: ug-claude\nX-Team: from-settings"
+
+    @pytest.fixture(autouse=True)
+    def settings_path(self, tmp_path, monkeypatch):
+        path = tmp_path / "ucode-settings.json"
+        path.write_text(
+            json.dumps({"apiKeyHelper": "helper", "env": {"ANTHROPIC_CUSTOM_HEADERS": self.BASE}})
+        )
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", path)
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "user-settings.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "managed.json")
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        monkeypatch.setattr(claude, "ensure_hooks_modules_gate", lambda: None)
+        monkeypatch.setattr(claude, "header_mod_active", lambda *, require_current=False: False)
+        monkeypatch.setattr(claude, "recipe_mod_active", lambda: True)
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        return path
+
+    @staticmethod
+    def _headers(argv: list[str]) -> list[str]:
+        value = argv[argv.index("--settings") + 1]
+        settings = json.loads(value if value.startswith("{") else Path(value).read_text())
+        return settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
+
+    def _launch_headers(self, monkeypatch, launch_mode: str, args: list[str]) -> list[str]:
+        if launch_mode == "routing":
+            launched = Mock()
+            monkeypatch.setattr(v2, "launch_claude", launched)
+            claude.launch({}, args, options=LaunchOptions(launch_smart_routing=True))
+            settings, _ = launched.call_args.kwargs["compose_settings"](args)
+            return settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
+        if launch_mode == "relayed":
+            argv = claude._build_claude_argv(
+                "claude", args, relayed=True, launch_headers=claude._launch_headers()
+            )
+            return self._headers(argv)
+        # A direct launch's settings file lasts only as long as the launch.
+        launched_headers: list[list[str]] = []
+
+        def spawn(argv: list[str]) -> int:
+            launched_headers.append(self._headers(argv))
+            return 0
+
+        monkeypatch.setattr(claude, "spawn_and_wait", spawn)
+        monkeypatch.setattr(claude, "exec_or_spawn", Mock(side_effect=AssertionError("exec")))
+        with pytest.raises(SystemExit):
+            claude.launch({}, args, options=LaunchOptions())
+        return launched_headers[0]
+
+    @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
+    @pytest.mark.parametrize("caller", [None, "X-Caller: kept"], ids=["no-caller", "caller"])
+    def test_added_after_settings_headers_without_replacing_them(
+        self, settings_path, monkeypatch, launch_mode, caller
+    ):
+        warnings: list[str] = []
+        monkeypatch.setattr(claude, "print_warning", warnings.append)
+        monkeypatch.setenv(
+            "UG_HEADERS", "x-team: from-launch\nnot a header\nX-Trace: one\nX-Trace: two"
+        )
+        args = ["-p", "hi"]
+        if caller:
+            args = ["--settings", json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": caller}}), *args]
+        before = settings_path.read_bytes()
+
+        headers = self._launch_headers(monkeypatch, launch_mode, args)
+
+        # ug's settings outrank the caller's, as without UG_HEADERS.
+        assert headers == [*self.BASE.splitlines(), "X-Trace: two"]
+        assert settings_path.read_bytes() == before
+        assert not [warning for warning in warnings if "UG_HEADERS" in warning]
+
+    @pytest.mark.parametrize("ug_headers", [None, "X-Launch: secret"], ids=["unset", "set"])
+    def test_routed_launch_keeps_settings_private_only_with_them(self, monkeypatch, ug_headers):
+        if ug_headers:
+            monkeypatch.setenv("UG_HEADERS", ug_headers)
+        else:
+            monkeypatch.delenv("UG_HEADERS", raising=False)
+        launched = Mock()
+        monkeypatch.setattr(v2, "launch_claude", launched)
+
+        claude.launch({}, [], options=LaunchOptions(launch_smart_routing=True))
+
+        assert launched.call_args.kwargs["private_settings"] is bool(ug_headers)
+        scrub_settings = launched.call_args.kwargs["scrub_settings"]
+        if not ug_headers:
+            assert scrub_settings is None
+            return
+        compose_settings = launched.call_args.kwargs["compose_settings"]
+        settings, _ = compose_settings([])
+        assert "X-Launch: secret" in settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        # A session respawned from the agent view after ug exits keeps ug's own headers.
+        scrubbed = scrub_settings(settings)
+        assert scrubbed == {
+            **settings,
+            "env": {
+                **settings["env"],
+                "ANTHROPIC_CUSTOM_HEADERS": claude._compose_v2_settings([])[0]["env"][
+                    "ANTHROPIC_CUSTOM_HEADERS"
+                ],
+            },
+        }
+        assert "secret" not in json.dumps(scrubbed)
+
+    def test_direct_launch_keeps_them_off_the_command_line_and_the_disk(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Token: secret-value")
+        launched: list[tuple[list[str], int, str]] = []
+
+        def record(argv: list[str]) -> int:
+            path = Path(argv[argv.index("--settings") + 1])
+            launched.append((argv, path.stat().st_mode & 0o777, path.read_text()))
+            return 3
+
+        monkeypatch.setattr(claude, "spawn_and_wait", record)
+        # Exec replaces ug, which would then never delete the file.
+        monkeypatch.setattr(claude, "exec_or_spawn", Mock(side_effect=AssertionError("exec")))
+
+        with pytest.raises(SystemExit) as exit_info:
+            claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        assert exit_info.value.code == 3
+        ((argv, mode, settings),) = launched
+        assert not [arg for arg in argv if "secret-value" in arg]
+        assert "X-Token: secret-value" in json.loads(settings)["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert not Path(argv[argv.index("--settings") + 1]).parent.exists()
+        if os.name != "nt":
+            assert mode == 0o600
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
+    @pytest.mark.parametrize("launch_name", ["_launch_direct", "_launch_relayed"])
+    def test_a_signal_that_would_end_ug_ends_claude_then_its_settings_then_ug(
+        self, monkeypatch, tmp_path, launch_name
+    ):
+        # Dying of the signal would end the test run, so ug's death is recorded instead.
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        marker = tmp_path / "claude-ended"
+        steps: list[str] = []
+        # The child asks for ug's SIGTERM, which only a launch that ends it hands back.
+        child = (
+            "import os, pathlib, signal, sys, time\n"
+            "def ended(*_):\n"
+            "    pathlib.Path(sys.argv[1]).touch()\n"
+            "    sys.exit(7)\n"
+            "signal.signal(signal.SIGTERM, ended)\n"
+            "os.kill(os.getppid(), signal.SIGTERM)\n"
+            "time.sleep(20)\n"
+        )
+
+        @contextmanager
+        def launch_argv(*_args, **_kwargs):
+            try:
+                yield SimpleNamespace(
+                    argv=[sys.executable, "-c", child, str(marker)],
+                    private_settings_file=True,
+                )
+            finally:
+                steps.append(f"settings deleted, claude ended: {marker.exists()}")
+
+        monkeypatch.setattr(claude, "_claude_launch_argv", launch_argv)
+        launch = getattr(claude, launch_name)
+        args = (
+            ({}, "claude", ["-p", "hi"])
+            if launch_name == "_launch_relayed"
+            else ("claude", ["-p", "hi"])
+        )
+        kwargs = (
+            {}
+            if launch_name == "_launch_relayed"
+            else {"settings_override": None, "server_side_web_search": False}
+        )
+
+        with pytest.raises(SystemExit):
+            launch(*args, **kwargs)
+
+        assert steps == ["settings deleted, claude ended: True"]
+        launcher.exit_like_child.assert_called_once_with(-signal.SIGTERM)
+
+    def test_a_current_header_mod_sends_them_so_the_launch_still_execs(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: by-mod")
+        monkeypatch.setattr(
+            claude, "header_mod_active", lambda *, require_current=False: require_current
+        )
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        monkeypatch.setattr(claude, "spawn_and_wait", Mock(side_effect=AssertionError("spawn")))
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        assert len(argvs) == 1
+        assert all("by-mod" not in arg for arg in argvs[0])
+        assert claude._launch_headers() == {}
+
+    @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
+    def test_nested_launch_starts_from_its_own_settings(self, monkeypatch, launch_mode):
+        # Claude exports its settings env to tools, so a nested `ug claude` inherits the
+        # parent's merged value; it must not become the base or repeat the parent's lines.
+        monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", f"{self.BASE}\nX-Parent: stale")
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: nested")
+
+        headers = self._launch_headers(monkeypatch, launch_mode, ["-p", "hi"])
+
+        assert headers == [*self.BASE.splitlines(), "X-Trace: nested"]
+
+    def test_without_ug_headers_the_launch_is_unchanged(self, monkeypatch):
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        monkeypatch.setattr(claude, "print_warning", Mock())
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        assert argvs == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "-p", "hi"]]
+        settings, _ = claude._compose_v2_settings([], launch_headers=claude._launch_headers())
+        assert settings["env"]["ANTHROPIC_CUSTOM_HEADERS"] == self.BASE
+
+    def test_only_the_launch_composes_them_into_routed_settings(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: one")
+        settings, _ = claude._compose_v2_settings([])
+        assert settings["env"]["ANTHROPIC_CUSTOM_HEADERS"] == self.BASE
+        assert claude.effective_launch_settings()["env"]["ANTHROPIC_CUSTOM_HEADERS"] == self.BASE
+
+    def test_never_sets_a_header_ug_reserves(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "authorization: Bearer launch\nX-API-Key: launch\ncontent-type: text/plain\n"
+            f"{claude.MODEL_PROVIDER_SERVICE_HEADER}: launch\n"
+            f"{claude.MODEL_SERVICE_PARENT_SCHEMA_HEADER}: launch\n"
+            f"{claude.SELECTOR_HEADER_NAMES[0]}: launch\nX-Trace: one",
+        )
+
+        argv = claude._build_claude_argv(
+            "claude", ["-p", "hi"], launch_headers=claude._launch_headers()
+        )
+
+        assert self._headers(argv) == [*self.BASE.splitlines(), "X-Trace: one"]
+
+    def test_a_managed_run_leaves_them_out_and_warns(self, monkeypatch):
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)
+        warnings: list[str] = []
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "print_warning", warnings.append)
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: one")
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        assert argvs == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "-p", "hi"]]
+        assert len(warnings) == 1
+        assert "published agent configuration" in warnings[0]
+
+    @pytest.mark.parametrize("source", ["base", "drop-in", "drop-in-with-bom"])
+    @pytest.mark.parametrize("mod", [False, True], ids=["no-mod", "mod"])
+    def test_managed_headers_leave_them_to_the_header_mod(self, tmp_path, monkeypatch, source, mod):
+        managed = {"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Admin: set"}}
+        if source == "base":
+            (tmp_path / "managed.json").write_text(json.dumps(managed))
+        else:
+            (tmp_path / "managed-settings.d").mkdir()
+            # Windows PowerShell 5.1 writes a BOM.
+            encoding = "utf-8-sig" if source == "drop-in-with-bom" else "utf-8"
+            (tmp_path / "managed-settings.d" / "10-admin.json").write_text(
+                json.dumps(managed), encoding=encoding
+            )
+        monkeypatch.setattr(claude, "header_mod_active", lambda *, require_current=False: mod)
+        warnings: list[str] = []
+        argvs: list[list[str]] = []
+        monkeypatch.setattr(claude, "print_warning", warnings.append)
+        monkeypatch.setattr(claude, "exec_or_spawn", argvs.append)
+        monkeypatch.setenv("UG_HEADERS", "X-Trace: one")
+
+        claude.launch({}, ["-p", "hi"], options=LaunchOptions())
+
+        # Managed settings outrank --settings, so the header mod adds them instead.
+        assert argvs == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "-p", "hi"]]
+        assert len(warnings) == (0 if mod else 1)
+        if not mod:
+            assert "won't send your `ug --header` / UG_HEADERS headers" in warnings[0]
 
 
 class TestServerSideWebSearchOptIn:
@@ -6913,22 +7316,31 @@ class TestHasSubscriptionLogin:
         return calls
 
     def test_subscription_login_counts(self, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
         calls = self._status(monkeypatch, '{"loggedIn": true, "authMethod": "claude.ai"}')
 
         assert claude._has_subscription_login() is True
-        # Same scopes as the relayed session, with credentials forced to the subscription path.
-        assert calls == [
-            [
-                claude.SPEC["binary"],
-                "--setting-sources",
-                "project,local",
-                "--settings",
-                '{"apiKeyHelper":"","env":{"ANTHROPIC_AUTH_TOKEN":"","ANTHROPIC_API_KEY":""}}',
-                "auth",
-                "status",
-                "--json",
-            ]
-        ]
+        argv = calls[0]
+        assert "--setting-sources" not in argv
+        assert argv[-3:] == ["auth", "status", "--json"]
+        assert json.loads(argv[argv.index("--settings") + 1]) == {
+            "apiKeyHelper": "",
+            "env": {
+                **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, ""),
+                "CLAUDE_CODE_OAUTH_TOKEN": "",
+            },
+        }
+
+    def test_status_argv_never_contains_process_oauth_token(self, monkeypatch):
+        token = "sensitive-headless-token"
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+        calls = self._status(monkeypatch, '{"authMethod":"claude.ai"}')
+        assert claude._has_subscription_login()
+        argv = calls[0]
+        assert all(token not in arg for arg in argv)
+        assert (
+            json.loads(argv[argv.index("--settings") + 1])["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == ""
+        )
 
     @pytest.mark.parametrize("auth_method", ["api_key_helper", "api_key", "oauth_token", "none"])
     def test_other_credentials_need_a_subscription_login(self, monkeypatch, auth_method):
@@ -7936,9 +8348,7 @@ class TestAutoConfigurationCleanup:
         assert config.with_default_version({})["SMART_ROUTER_CONFIG_VERSION"] == (
             config.DEFAULT_ENABLED_VERSION
         )
-        assert (
-            config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
-        )
+        assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
         explicit = {"SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_V0}
         assert config.with_default_version(explicit) == explicit
 
@@ -8000,22 +8410,28 @@ def test_gateway_refresh_does_not_forward_client_identity(monkeypatch, tmp_path)
     }
 
 
-def test_relayed_routing_ignores_user_picker_for_refresh(monkeypatch):
+@pytest.mark.parametrize(
+    ("args", "include_user"),
+    [
+        ([], True),
+        (["--setting-sources", "project,local"], False),
+    ],
+)
+def test_relayed_routing_respects_user_picker_for_refresh(monkeypatch, args, include_user):
     monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
     monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
-    monkeypatch.setattr(
-        v2, "model_picker_catalog", lambda *, include_user=True: object() if include_user else None
-    )
-    refresh = Mock()
-    monkeypatch.setattr(claude, "_refresh_gateway_models_cache", refresh)
+    picker = Mock(side_effect=lambda *, include_user: object() if include_user else None)
+    monkeypatch.setattr(v2, "model_picker_catalog", picker)
+    monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock())
     monkeypatch.setattr(v2, "launch_claude", Mock())
     claude.launch(
         {"workspace": WS, "claude_relayed": True},
-        [],
+        args,
         options=LaunchOptions(launch_smart_routing=True),
     )
-    assert os.environ.get(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1"
+    picker.assert_called_once_with(include_user=include_user)
+    assert (os.environ.get(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1") is not include_user
 
 
 def test_routed_launch_reuses_refreshed_gateway_catalog(monkeypatch, tmp_path):

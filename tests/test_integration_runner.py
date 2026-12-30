@@ -129,9 +129,15 @@ def windows_live_environment():
     return {"DATABRICKS_BEARER": "bearer"}
 
 
-def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
+def test_isolated_runner_forwards_only_explicit_diagnostic_settings():
     environment = {
         "PATH": "/bin",
+        "GITHUB_RUN_ID": "51182383619",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_REPOSITORY": "databricks/unity-gateway",
+        "GITHUB_JOB": "harness-latest",
+        "GITHUB_SHA": "be7180b397522f678d29d5b30cb950412358fac9",
+        "GITHUB_TOKEN": "private-token",
         "UG_UIA_BASELINE_SAMPLE": "1",
         "UG_UIA_PROBE_ASSEMBLY": "C:/probe.dll",
         "UG_MODEL_LEDGER": "smart",
@@ -143,6 +149,11 @@ def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
     }
     assert runner.isolated_base_environment(environment) == {
         "PATH": "/bin",
+        "GITHUB_RUN_ID": "51182383619",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_REPOSITORY": "databricks/unity-gateway",
+        "GITHUB_JOB": "harness-latest",
+        "GITHUB_SHA": "be7180b397522f678d29d5b30cb950412358fac9",
         "UG_UIA_BASELINE_SAMPLE": "1",
         "UG_UIA_PROBE_ASSEMBLY": "C:/probe.dll",
         "UG_MODEL_LEDGER": "smart",
@@ -193,6 +204,9 @@ def test_windows_desktop_session_records_sandbox_selection_on_teardown(
     monkeypatch.syspath_prepend(str(Path(__file__).parent / "integration"))
     from tests.integration import conftest as integration_fixtures
 
+    # Teardown removes the real file with sudo when the machine has one.
+    monkeypatch.setattr(integration_fixtures, "UNITY_GATEWAY_POLICY_PATH", tmp_path / "policy.json")
+
     monkeypatch.setenv("UG_INTEGRATION_RUN_DIR", str(tmp_path))
     monkeypatch.delenv("UG_MODEL_LEDGER", raising=False)
     node = SimpleNamespace(
@@ -222,6 +236,9 @@ def test_windows_desktop_session_records_sandbox_selection_on_teardown(
 def test_staging_session_ledger_uses_staging_workspace(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).parent / "integration"))
     from tests.integration import conftest as integration_fixtures
+
+    # Teardown removes the real file with sudo when the machine has one.
+    monkeypatch.setattr(integration_fixtures, "UNITY_GATEWAY_POLICY_PATH", tmp_path / "policy.json")
 
     monkeypatch.setenv("UG_INTEGRATION_RUN_DIR", str(tmp_path))
     monkeypatch.setenv("UG_MODEL_LEDGER", "staging")
@@ -258,6 +275,17 @@ def test_secrets_are_redacted_from_build_output():
         runner.redact_secrets(output, ("bearer-a", "token-b", "token-c"))
         == "failed for <redacted> with <redacted> and <redacted>"
     )
+
+
+def test_copilot_app_login_values_are_redacted_with_the_login():
+    raw = json.dumps(
+        {"token": "tok-a", "login": "name-b", "account_id": "id-c", "host": "github.com"}
+    )
+
+    assert runner.copilot_app_login_values(raw) == ["tok-a", "name-b", "id-c"]
+    assert runner.copilot_app_login_values("") == []
+    assert runner.copilot_app_login_values("not json") == []
+    assert runner.copilot_app_login_values("[1]") == []
 
 
 def test_m2m_token_uses_workspace_client_credentials(monkeypatch):
@@ -394,8 +422,8 @@ def test_copilot_headless_target_and_exact_version(tmp_path):
     ) == [
         f"{tmp_path / 'test_ug_copilot_headless.py'}::test_ug_copilot_headless_completes_file_task"
     ]
-    args = runner.arguments(["--copilot-version", "1.0.91", "--installation-only"], environment={})
-    assert args.copilot_version == "1.0.91"
+    args = runner.arguments(["--copilot-version", "1.0.106", "--installation-only"], environment={})
+    assert args.copilot_version == "1.0.106"
 
 
 def test_antigravity_build_selects_its_headless_node_and_version(tmp_path):
@@ -515,14 +543,20 @@ def test_antigravity_has_no_windows_build():
 
 def test_vscode_version_is_exact_and_needs_a_pinned_copilot(capsys):
     args = runner.arguments(
-        ["--copilot-version", "1.0.91", "--vscode-version", "1.144.0", "--installation-only"],
+        ["--copilot-version", "1.0.106", "--vscode-version", "1.144.0", "--installation-only"],
         environment={},
     )
     assert args.vscode_version == "1.144.0"
     for version in ("1.144", "latest", "v1.144.0", "1.144.0-insider"):
         with pytest.raises(SystemExit):
             runner.arguments(
-                ["--copilot-version", "1.0.91", "--vscode-version", version, "--installation-only"],
+                [
+                    "--copilot-version",
+                    "1.0.106",
+                    "--vscode-version",
+                    version,
+                    "--installation-only",
+                ],
                 environment={},
             )
     capsys.readouterr()
@@ -534,7 +568,7 @@ def test_vscode_version_is_exact_and_needs_a_pinned_copilot(capsys):
 def test_vscode_has_no_headless_journey():
     with pytest.raises(SystemExit):
         runner.arguments(
-            ["--copilot-version", "1.0.91", "--vscode-version", "1.144.0", "--headless-only"],
+            ["--copilot-version", "1.0.106", "--vscode-version", "1.144.0", "--headless-only"],
             environment={"DATABRICKS_BEARER": "bearer", "UCODE_TEST_WORKSPACE": "https://x"},
         )
 
@@ -673,8 +707,8 @@ def test_bedrock_defaults_use_service_credential_fixtures_and_frontier_models():
 
 
 def test_copilot_version_output_matches_the_pinned_version():
-    output = "GitHub Copilot CLI 1.0.91.\nRun 'copilot update' to check for updates.\n"
-    assert runner.agent_version_output("copilot", output) == "GitHub Copilot CLI 1.0.91"
+    output = "GitHub Copilot CLI 1.0.106.\nRun 'copilot update' to check for updates.\n"
+    assert runner.agent_version_output("copilot", output) == "GitHub Copilot CLI 1.0.106"
     assert runner.agent_version_output("codex", "codex-cli 0.154.0") == "codex-cli 0.154.0"
 
 
@@ -691,6 +725,7 @@ def test_live_runs_select_every_module_except_unsupported_and_desktop_ones(tmp_p
     (tmp_path / "test_ug_claude_tracing.py").write_text("import json\n")
     (tmp_path / "test_ug_codex_desktop_macos.py").write_text("import json\n")
     (tmp_path / "test_ug_codex_desktop_windows.py").write_text("import json\n")
+    (tmp_path / "test_ug_copilot_app.py").write_text("import json\n")
 
     assert runner.integration_test_targets(
         tmp_path,
@@ -715,6 +750,7 @@ def test_live_runs_select_every_module_except_unsupported_and_desktop_ones(tmp_p
         str(tmp_path),
         f"--ignore={tmp_path / 'test_ug_codex_desktop_macos.py'}",
         f"--ignore={tmp_path / 'test_ug_codex_desktop_windows.py'}",
+        f"--ignore={tmp_path / 'test_ug_copilot_app.py'}",
     ]
     assert runner.integration_test_targets(
         tmp_path,
@@ -737,6 +773,7 @@ def test_live_runs_select_every_module_except_unsupported_and_desktop_ones(tmp_p
         str(tmp_path / "test_tui.py"),
         str(tmp_path / "test_ug_codex_desktop_macos.py"),
         str(tmp_path / "test_ug_codex_desktop_windows.py"),
+        str(tmp_path / "test_ug_copilot_app.py"),
         *(f"--deselect={node}" for node in sorted(runner.WINDOWS_UNSUPPORTED_NODES)),
     ]
 

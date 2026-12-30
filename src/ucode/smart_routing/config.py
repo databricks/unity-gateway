@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, KeysView, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_SUMMARIES_FLAG,
+    CLAUDE_SUMMARIES_ORIGINAL,
     ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
@@ -52,6 +55,19 @@ SUBAGENT_ORCH_V3 = "subagent_orch_v3"
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = "subagent_orch_v0_router_policies_v1"
 # subagent_orch_v0_router_policies_v1 plus the revision capabilities.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2 = "subagent_orch_v0_router_policies_v2"
+# The default enabled version.
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3 = "subagent_orch_v0_router_policies_v3"
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0 = (
+    "subagent_orch_v0_router_policies_v3_compact_root_v0"
+)
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1 = (
+    "subagent_orch_v0_router_policies_v3_compact_root_v1"
+)
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0 = (
+    "subagent_orch_v0_router_policies_v3_compact_codex_v0"
+)
+# subagent_orch_v0_router_policies_v2 plus failure denial for Claude spawns; routing is v2's, unchanged.
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED = "subagent_orch_v0_router_policies_v2_fail_closed"
 # subagent_orch_v0_router_policies_v1 plus routed effort.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0 = (
     "subagent_orch_v0_router_policies_v1_routed_effort_v0"
@@ -86,7 +102,7 @@ SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY = (
     "subagent_orch_v0_blind_subagent_model_claude_only"
 )
 
-# Blinded subagent orchestration with savings estimates enabled.
+# Historical selector for blinded subagent orchestration.
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_subagent_model"
 
 # The original savings revision with the
@@ -121,7 +137,7 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0 = (
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_v0_claude_only"
 
 # Selected by --enable-smart-routing and managed smart routing when no known version is set.
-DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
 
 _RESTORE_KEYS = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
 # Savings v0 plus routed effort (_v0), and plus the prompt route as well (_v1).
@@ -149,9 +165,21 @@ _ROUTED_EFFORT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         SUBAGENT_ONLY_V2,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
     }
 )
+
+
+_PROGRESS_SUMMARY_REVISIONS = frozenset({SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1})
+
+
+def progress_summary_revision_enabled(revision: str) -> bool:
+    return revision in _PROGRESS_SUMMARY_REVISIONS
 
 
 def _revision_feature_enabled(
@@ -198,15 +226,30 @@ _ATTACHMENT_CONTEXT_REVISIONS = frozenset(
         SUBAGENT_ORCH_V3,
         SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         SUBAGENT_ONLY_V2,
     }
 )
 
 
+def spawn_failure_denial_enabled(revision: str) -> bool:
+    """Whether this revision denies Claude spawns after routing fails."""
+    return revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED
+
+
+def known_revisions() -> KeysView[str]:
+    """The registered version selectors."""
+    return _VERSIONS.keys()
+
+
 def known_revision(revision: object) -> bool:
     """Whether ``revision`` names a registered version."""
-    return isinstance(revision, str) and revision in _VERSIONS
+    return isinstance(revision, str) and revision in known_revisions()
 
 
 def attachment_context_accepted(revision: str, env: Mapping[str, str]) -> bool:
@@ -234,66 +277,66 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     FIRST_PROMPT_AND_SUBAGENT_ORCH_V0: {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ONLY_V0: {
         ENABLE_SMART_ROUTING_ENV_VAR: "0",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ONLY_V1: {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ORCH_V0: {
         ENABLE_SMART_ROUTING_ENV_VAR: "0",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ORCH_V1: {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
 }
@@ -303,7 +346,6 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL] = {
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
@@ -332,7 +374,6 @@ _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] = {
 
 # Agent-specific opt-out for versions that route only the other agent.
 _ROUTING_OFF = {
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
     ENABLE_SMART_ROUTING_ENV_VAR: "0",
     ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
@@ -340,6 +381,7 @@ _ROUTING_OFF = {
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR: "0",
     ROUTER_POLICIES_VERSION_ENV_VAR: "",
 }
 
@@ -384,6 +426,22 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+}
+# Preserve the established default selector.
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
+}
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+}
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0],
+}
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+}
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
 }
 _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
@@ -493,11 +551,11 @@ _VERSIONS = {
         AGENT_CODEX: _ROUTING_OFF,
     },
     SUBAGENT_AUTO_SAVINGS_V0: {
-        AGENT_CLAUDE: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
-        AGENT_CODEX: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
+        AGENT_CLAUDE: _AUTO_V0,
+        AGENT_CODEX: _AUTO_V0,
     },
     SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY: {
-        AGENT_CLAUDE: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
+        AGENT_CLAUDE: _AUTO_V0,
         AGENT_CODEX: _ROUTING_OFF,
     },
     # Codex opts out of routing and orchestration; Claude keeps first_prompt_and_subagent_orch_v0.
@@ -517,6 +575,26 @@ _VERSIONS = {
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED],
     },
     # Both agents keep the blind orch v0 preset and attach the policy layer.
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1: {
@@ -685,9 +763,10 @@ def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
     if opted_out:
         from ucode.smart_routing.attachment_context import resolver_path
 
+        where = resolver_path() or "the resolver file"
         notice = (
             f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still opts this process out "
-            f"of the attachment-context resolver, but the flag is retired: remove {resolver_path()} "
+            f"of the attachment-context resolver, but the flag is retired: remove {where} "
             "or select a revision without attachment context for a durable opt-out."
         )
     else:
@@ -726,22 +805,32 @@ def apply_config(
         warn_retired_attachment_flag(target)
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
+    inherited: dict[str, str | None] = {}
     if preset is None:
         # Only a preset may set the policy; drop a shell export unless this
         # launch already consumed one (the wholesale clears' "0" stays).
-        # Unknown selectors stay a no-op per the contract, so a newer client's
-        # preset (or a typo) never mutates the env; only an absent selector
-        # drops. The consumed-version check applies to the launch's own env —
+        # Only an absent selector drops the policy. The consumed-version check applies to
+        # the launch's own env —
         # a caller-owned dict carries no version scope.
         launch_consumed_preset = target is os.environ and version_chosen()
         if not version and not launch_consumed_preset:
             value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
             if value not in ("", "0"):
                 target.pop(ROUTER_POLICIES_VERSION_ENV_VAR, None)
-                return {ROUTER_POLICIES_VERSION_ENV_VAR: value}
-        return {}
+                inherited[ROUTER_POLICIES_VERSION_ENV_VAR] = value
+        return inherited
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
+    if agent == AGENT_CLAUDE and progress_summary_revision_enabled(version):
+        previous.update(
+            {key: target.get(key) for key in (CLAUDE_SUMMARIES_FLAG, CLAUDE_SUMMARIES_ORIGINAL)}
+        )
+        original = target.get(CLAUDE_SUMMARIES_FLAG)
+        if original != "1":
+            target[CLAUDE_SUMMARIES_ORIGINAL] = json.dumps(original)
+        target[CLAUDE_SUMMARIES_FLAG] = "1"
     target.update(preset)
+    if preset[ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR] == "0":
+        target.pop(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR, None)
     target.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
     return previous
 
@@ -797,7 +886,8 @@ def apply_enabled_version(
     if not known_version(target):
         target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
     version = target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR].strip()
-    apply_config(target, agent=agent)
+    applied_previous = apply_config(target, agent=agent)
+    previous.update({key: value for key, value in applied_previous.items() if key not in previous})
     if target is os.environ:
         # apply_config consumes the selector, so record the applied version for the enclosing
         # version_scope; otherwise a launch that fell back to the default would report none.

@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -13,7 +15,7 @@ from time import monotonic
 
 from ucode.codex_config import ModelVisibility
 from ucode.constants import (
-    CODEX_HOSTED_MODEL_EFFORTS,
+    CODEX_HOSTED_MODELS,
     GPT_FALLBACK_EFFORTS,
     PRE_REASONING_GPT_PREFIXES,
     match_codex_hosted_model,
@@ -31,29 +33,29 @@ from ucode.ui import print_warning
 
 _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
-_DEFAULT_CONTEXT_WINDOW = 32768
+_DEFAULT_CONTEXT_WINDOW = 200_000
 
-# Known hosted-model capabilities, following universe#2591694. These are not
-# universal non-GPT defaults: an arbitrary UC service need not support images,
-# a million-token context, or the same reasoning efforts. The reasoning efforts
-# come from CODEX_HOSTED_MODEL_EFFORTS, which routing also resolves against.
-_HOSTED_MODALITIES = {
-    "glm-5-2": ["text"],
-    "glm-5-3": ["text"],
-    "glm-5-3-flash": ["text", "image"],
-    "kimi-k3": ["text", "image"],
-    "deepseek-v4-1-flash": ["text", "image"],
-}
-_HOSTED_CAPABILITIES = {
-    key: (modalities, list(CODEX_HOSTED_MODEL_EFFORTS[key]))
-    for key, modalities in _HOSTED_MODALITIES.items()
-}
+
+def _reasoning_levels(efforts) -> list[dict]:
+    return [
+        {"effort": effort, "description": f"{effort.capitalize()} reasoning"} for effort in efforts
+    ]
+
+
+class CodexNotInstalledError(RuntimeError):
+    """The Codex CLI is missing, so its native model metadata can't be read.
+
+    A distinct type lets configure degrade only on the missing-binary case: any other catalog
+    failure still blocks, because its settings must not silently drop the model list.
+    """
+
+
 _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
     "context_window": _DEFAULT_CONTEXT_WINDOW,
     "max_context_window": _DEFAULT_CONTEXT_WINDOW,
-    "default_reasoning_level": "none",
-    "supported_reasoning_levels": [{"effort": "none", "description": "Default model behavior"}],
+    "default_reasoning_level": "medium",
+    "supported_reasoning_levels": _reasoning_levels(GPT_FALLBACK_EFFORTS),
     "default_reasoning_summary": "none",
     "supports_image_detail_original": False,
     "supports_search_tool": False,
@@ -68,15 +70,26 @@ _HOSTED_DEFAULTS = {
     "additional_speed_tiers": [],
     "service_tiers": [],
     "availability_nux": None,
+    "comp_hash": None,
     "upgrade": None,
 }
 
 
-def _model_key(slug: str) -> str:
-    if "/" in slug:
-        bare = bare_model_name(slug)
-        if bare.startswith("gpt-"):
-            slug = bare
+def enable_desktop_collaboration(catalog: dict) -> bool:
+    # Desktop has no CLI launch overlay to expose plaintext v2 spawns in code mode.
+    changed = False
+    for model in catalog["models"]:
+        if (
+            model.get("multi_agent_version") == "v2"
+            and model.get("tool_mode") == "code_mode_only"
+            and model.get("multi_agent_tools_in_code_mode") is not True
+        ):
+            model["multi_agent_tools_in_code_mode"] = True
+            changed = True
+    return changed
+
+
+def _native_alias_key(slug: str) -> str:
     # Reuse Codex's known gateway/legacy GPT aliases. Arbitrary UC service
     # names do not establish which underlying model serves them.
     return (
@@ -87,10 +100,35 @@ def _model_key(slug: str) -> str:
     )
 
 
-def _reasoning_levels(efforts) -> list[dict]:
-    return [
-        {"effort": effort, "description": f"{effort.capitalize()} reasoning"} for effort in efforts
-    ]
+def _dotted_provider_gpt(slug: str) -> str | None:
+    """The bare GPT id a dotted provider-namespace route (e.g. ``us.openai.gpt-6.1-sol``)
+    resolves to, or None for any other name shape. Version dots are not separators."""
+    namespace = re.split(r"\.(?!\d)", slug.lower())[:-1]
+    is_provider_model = (
+        len(namespace) >= 3
+        or namespace == ["openai"]
+        or (
+            len(namespace) == 2
+            and namespace[0] in {"us", "eu", "apac", "au", "jp", "global"}
+            and namespace[1] == "openai"
+        )
+    )
+    if not is_provider_model:
+        return None
+    bare = bare_model_name(slug)
+    return bare if bare.startswith("gpt-") else None
+
+
+def _model_key(slug: str) -> str:
+    if "/" in slug:
+        bare = bare_model_name(slug)
+        if bare.startswith("gpt-"):
+            slug = bare
+    else:
+        dotted = _dotted_provider_gpt(slug)
+        if dotted is not None:
+            slug = dotted
+    return _native_alias_key(slug)
 
 
 def _fallback_metadata(
@@ -111,21 +149,24 @@ def _fallback_metadata(
     model = copy.deepcopy(baseline)
     model.update(copy.deepcopy(_HOSTED_DEFAULTS))
     # Pre-GPT-5 models reject reasoning efforts, so they keep the none-only default.
-    if missing_gpt and not key.startswith(PRE_REASONING_GPT_PREFIXES):
+    if missing_gpt and key.startswith(PRE_REASONING_GPT_PREFIXES):
         model.update(
-            default_reasoning_level="medium",
-            supported_reasoning_levels=_reasoning_levels(GPT_FALLBACK_EFFORTS),
+            default_reasoning_level="none",
+            supported_reasoning_levels=[
+                {"effort": "none", "description": "Default model behavior"}
+            ],
         )
-    capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
-    if capabilities:
-        modalities, efforts = capabilities
+    hosted = match_codex_hosted_model(model_id, CODEX_HOSTED_MODELS)
+    if hosted:
         model.update(
-            input_modalities=list(modalities),
-            context_window=1048576,
-            max_context_window=1048576,
-            default_reasoning_level=efforts[-1],
-            supported_reasoning_levels=_reasoning_levels(efforts),
+            input_modalities=list(hosted.modalities),
+            context_window=hosted.context_window,
+            max_context_window=hosted.context_window,
+            default_reasoning_level=hosted.default_effort,
+            supported_reasoning_levels=_reasoning_levels(hosted.efforts),
         )
+    if (model.get("auto_compact_token_limit") or 0) > model["context_window"]:
+        model["auto_compact_token_limit"] = model["context_window"]
     model["description"] = f"{name} served on the Databricks Unity Gateway."
     model["display_name"] = model_picker_label(name)
     return model
@@ -173,6 +214,8 @@ def _shared_metadata(name: str, model: dict, destinations: list[dict]) -> dict:
             item.get(field) or item.get("context_window") or _DEFAULT_CONTEXT_WINDOW
             for item in destinations
         )
+    if (model.get("auto_compact_token_limit") or 0) > model["context_window"]:
+        model["auto_compact_token_limit"] = model["context_window"]
     model["effective_context_window_percent"] = min(
         item.get("effective_context_window_percent") or 95 for item in destinations
     )
@@ -236,6 +279,10 @@ def build_codex_catalog(
                 name, _fallback_metadata(name, name, bundled_models, None), destinations
             )
         if name in (model_ids or {}):
+            model["display_name"] = model_picker_label(name)
+        elif native is not None and name not in by_slug and _dotted_provider_gpt(name) is not None:
+            # A dotted provider route resolves native metadata from its bare GPT id alone;
+            # like an unknown route's fallback, it keeps its own picker label.
             model["display_name"] = model_picker_label(name)
         model.update(
             slug=name,
@@ -351,6 +398,15 @@ def _model_service_model_ids(
     return model_ids
 
 
+def _catalog_build_error() -> RuntimeError:
+    return RuntimeError(
+        "Could not build the Codex model catalog locally. "
+        "Upgrade the active Codex installation and verify "
+        "`codex debug models --bundled` works, then retry. "
+        "Gateway discovery was not used."
+    )
+
+
 def prepare_codex_catalog(
     binary: str,
     names: list[str],
@@ -382,8 +438,8 @@ def prepare_codex_catalog(
             ):
                 raise ValueError("invalid bundled model catalog")
             if include_bundled:
-                native_keys = {_model_key(model["slug"]) for model in bundled}
-                names = [name for name in names if _model_key(name) not in native_keys]
+                native_keys = {_native_alias_key(model["slug"]) for model in bundled}
+                names = [name for name in names if _native_alias_key(name) not in native_keys]
             fallback_warnings: list[str] = []
             catalog = build_codex_catalog(
                 bundled, names, warn=fallback_warnings.append, model_ids=model_ids
@@ -398,13 +454,19 @@ def prepare_codex_catalog(
                     model["priority"] = priority + offset
                 catalog["models"] = [*bundled, *catalog["models"]]
             _validate_codex_catalog_in_home(binary, catalog, home)
+    except FileNotFoundError as exc:
+        # Only a binary PATH can't resolve is "not installed". A `codex` that exists but
+        # fails to launch — for example a shim whose shebang names a missing absolute
+        # interpreter — is a real catalog failure, which configure must not silently degrade
+        # under --skip-installs.
+        if shutil.which(binary) is not None:
+            raise _catalog_build_error() from exc
+        raise CodexNotInstalledError(
+            "Codex is not installed (`codex` was not found). Install Codex (or put it on "
+            "PATH) and retry `ug configure`."
+        ) from exc
     except (OSError, TypeError, ValueError, subprocess.SubprocessError):
-        raise RuntimeError(
-            "Could not build the Codex model catalog locally. "
-            "Upgrade the active Codex installation and verify "
-            "`codex debug models --bundled` works, then retry. "
-            "Gateway discovery was not used."
-        ) from None
+        raise _catalog_build_error() from None
     for message in fallback_warnings:
         print_warning(message)
     return catalog

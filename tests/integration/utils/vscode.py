@@ -291,7 +291,11 @@ class VSCode:
         self.shots += 1
         path = self.session.artifacts / f"{self.name}-{self.shots:02d}-{name}.png"
         try:
-            self.page.screenshot(path=str(path))
+            hidden = [
+                self.page.get_by_text(re.compile(pattern, re.I))
+                for pattern in self.session.unannounced_models()
+            ]
+            self.page.screenshot(path=str(path), mask=hidden)
         except Exception:  # noqa: BLE001 (evidence is best effort; the assertion decides)
             pass
 

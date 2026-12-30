@@ -63,7 +63,7 @@ _AGENT_MODEL_FAMILIES: dict[str, tuple[str, ...]] = {
     "opencode": ("claude", "codex", "gemini", "oss"),
     "kilo": ("claude", "codex", "gemini", "oss"),
     "pi": ("claude", "codex", "gemini", "oss"),
-    "copilot": ("claude", "codex", "oss"),
+    "copilot": ("claude", "codex", "gemini", "oss"),
 }
 
 
@@ -105,10 +105,13 @@ def model_options_for_agent(tool: str, state: dict) -> list[str]:
         if isinstance(models, list):
             options.extend(m for m in models if isinstance(m, str) and m)
     if tool == "copilot":
-        from ucode.agents.copilot import classify_copilot_model
+        from ucode.agents.copilot import catalog_from_discovery
 
-        # The codex listing also carries models Copilot can't serve, such as gpt-oss.
-        options = [m for m in options if classify_copilot_model(m)]
+        # The listings also carry models Copilot can't serve, such as gpt-oss, and Gemini models
+        # that Copilot's own discovery didn't find on the Anthropic route.
+        catalog = catalog_from_discovery(options, state)
+        usable = {model.id for model in catalog}
+        options = [m for m in options if m in usable]
     # dict.fromkeys de-duplicates while preserving first-seen order (a model can match more than
     # one family bucket, e.g. an OSS id that also appears in the codex listing).
     return list(dict.fromkeys(options))

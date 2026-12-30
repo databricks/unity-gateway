@@ -26,7 +26,8 @@ denied, the agent does not launch.
 | --- | --- | --- |
 | Claude Code | `~/.claude/ucode-settings.json` | Linux: `/etc/claude-code/managed-settings.json`; macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`; Windows: `C:\Program Files\ClaudeCode\managed-settings.json` |
 | Codex | `~/.codex/ucode.config.toml` | Linux and macOS: `/etc/codex/managed_config.toml`; Windows: `C:\ProgramData\OpenAI\Codex\requirements.toml` |
-| Kilo Code | `~/.ucode/kilo-xdg/kilo/kilo.json` | Admin keys only. Linux: `/etc/kilo/kilo.json`; macOS: `/Library/Application Support/kilo/kilo.json`; Windows: `C:\ProgramData\kilo\kilo.json` |
+| Kilo Code | `~/.ucode/kilo-xdg/kilo/kilo.json` | Admin keys, plus each `provider.databricks-*` `whitelist` when the managed config lists models. Linux: `/etc/kilo/kilo.json`; macOS: `/Library/Application Support/kilo/kilo.json`; Windows: `C:\ProgramData\kilo\kilo.json` |
+| OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json` | Admin keys, plus each `provider.databricks-*` `whitelist` when the managed config lists models. Linux: `/etc/opencode/opencode.json`; macOS: `/Library/Application Support/opencode/opencode.json`; Windows: `C:\ProgramData\opencode\opencode.json` |
 
 The local file is always written. The OS-managed file is additionally reconciled during interactive
 configuration. A non-fixed Claude subscription relay writes only its managed mod registrations
@@ -55,8 +56,9 @@ fails to configure fails the run only after the other agents and the MCP and ski
 OS-managed files like `UG_SKIP_OS_SETTINGS`: no administrator permission, and managed MCP servers
 register in user scope. Because OS-managed settings take precedence over user settings,
 `ug configure --user` fails before configuring any agent while a selected agent's OS-managed file
-exists (including Windows `requirements.toml`, and Kilo Code's `kilo.json` only when it sets
-`model` or a `databricks-*` provider), whoever wrote it; under a published managed config
+exists (including Windows `requirements.toml`, and Kilo Code's `kilo.json` or OpenCode's
+`opencode.json` only when it sets `model` or a `databricks-*` provider beyond ug's `whitelist`),
+whoever wrote it; under a published managed config
 any enabled agent's file refuses too, in any run that registers its MCP servers and skills.
 `ug configure` without `--user`,
 `ug revert`, or removing the file resolves it. Launches don't check: a managed file added later simply takes precedence.
@@ -259,15 +261,20 @@ reconciliation.
 
 ## Claude Subscription Relay
 
-A non-fixed Claude relay uses a loopback refresh proxy whose address and lifetime belong to one
-`ucode claude` session. Persisting that address in OS-managed settings would break bare `claude`
-launches and future sessions. Explicit configure installs and registers the managed header and recipe
-mods without writing the relay URL, auth, picker, or other gateway settings into that file. When
-mod registrations change, it defaults `parentSettingsBehavior` to `merge`, preserving any admin-set
-value. Launches never install the mods. Machine-wide provisioning can instead pin a fixed relay address.
+Claude relay has two modes.
 
-A non-fixed relay allows an absent file or unrelated enterprise settings, but blocks these
-higher-precedence conflicts:
+The ad-hoc relay, started by `ucode claude --provider` on one session, is local-only. It routes
+through a loopback refresh proxy whose address and lifetime belong to that session. Persisting that
+address in OS-managed settings would break bare `claude` launches and future sessions. The ad-hoc
+relay never creates or updates the managed file.
+
+Explicit `ug configure` for a relay that keeps a per-user loopback port installs and registers the
+managed header and recipe mods, without writing the relay URL, auth, picker, or other gateway
+settings into that file. When mod registrations change, it defaults `parentSettingsBehavior` to
+`merge`, preserving any admin-set value. Launches never install the mods.
+
+Both allow an absent file or unrelated enterprise settings, but block these higher-precedence
+conflicts:
 
 - `apiKeyHelper`;
 - `env.ANTHROPIC_BASE_URL`;
@@ -276,6 +283,19 @@ higher-precedence conflicts:
 If ucode wrote those values during an earlier standard configuration, the user runs `ucode revert`
 interactively before switching to relay. External conflicting values require administrator action or
 standard Databricks authentication.
+
+The managed relay, added by a published agent configuration whose Claude model provider service
+relays a subscription (`ug` 0.2.6 and later), is the exception. A managed run (`ug configure --global`)
+writes `env.ANTHROPIC_BASE_URL` to the fixed loopback endpoint `http://127.0.0.1:24863/claude-subscription-relay`,
+omits `apiKeyHelper`, and blanks the Anthropic API-key settings. Once the managed file names that
+endpoint, later `ug configure` runs on the machine use it too. Otherwise a plain `ug configure` keeps
+a per-user loopback port.
+
+The fixed port is shared by every launch on the machine, and only one OS user can hold it at a time.
+A launch starts the relay on demand or joins the running one when it serves the same workspace,
+profile, and provider, and the last launcher to exit stops it. Requests from another OS user are
+refused with 403, and a second user's launch fails with "Managed Claude relay port 24863 is already
+in use; no agent was launched."
 
 ## Status and Messages
 

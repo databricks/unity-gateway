@@ -11,8 +11,11 @@ pointer_pid=$!
 trap 'kill "$swift_pid" "$pointer_pid" 2>/dev/null || true' EXIT
 evidence="$RUNNER_TEMP/macos-cowork-evidence"
 mkdir -p "$evidence"
+# Gatekeeper can reject a restored bundle that still passes codesign
+# verification, so a cached app must pass both before it is trusted.
 if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}" = true ] &&
-  /usr/bin/codesign --verify --deep --strict /Applications/Claude.app; then
+  /usr/bin/codesign --verify --deep --strict /Applications/Claude.app &&
+  /usr/sbin/spctl --assess --type execute /Applications/Claude.app; then
   :
 else
   archive="$RUNNER_TEMP/Claude.zip"
@@ -22,7 +25,7 @@ else
       --output "$archive"
   fi
   echo "$CLAUDE_DESKTOP_MACOS_SHA256  $archive" | shasum -a 256 --check
-  # Extract into a clean directory when a restored app fails signature verification.
+  # Reinstall into a clean directory when a restored app fails verification.
   rm -rf /Applications/Claude.app
   /usr/bin/ditto -x -k "$archive" /Applications
 fi

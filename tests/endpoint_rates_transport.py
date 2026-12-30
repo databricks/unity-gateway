@@ -21,11 +21,6 @@ OTHER_WORKSPACE = "https://other.test"
 SYNTHETIC_BEARER = "local-endpoint-rates-fixture"
 
 
-# The query POST answers 404/NOT_FOUND by default, like the real endpoint while its server
-# flag is off, so default uses exercise the batchGet fallback.
-_FLAG_OFF_PAYLOAD = {"error_code": "NOT_FOUND"}
-
-
 class EndpointRatesTransport:
     def __init__(
         self,
@@ -33,12 +28,9 @@ class EndpointRatesTransport:
         payload,
         *,
         status=200,
-        post_payload=_FLAG_OFF_PAYLOAD,
-        post_status=404,
         hold=False,
         disconnect=False,
     ):
-        self.requests = []
         self.post_requests = []
         self.validation_requests = []
         self.validation_finished = threading.Event()
@@ -110,22 +102,16 @@ class EndpointRatesTransport:
                 self.wfile.flush()
                 self.close_connection = True
 
-            def do_GET(self):
-                fixture.requests.append(
-                    {"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}}
-                )
-                fixture.requested.set()
-                if not fixture.release.wait(timeout=30):
-                    raise TimeoutError("endpoint-rate response was not released")
-                if not disconnect:
-                    self._send_json(status, payload)
-                fixture.finished.set()
-                self.close_connection = True
-
             def do_POST(self):
                 if self.path == "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates":
                     self._record(fixture.post_requests)
-                    self._send_json(post_status, post_payload)
+                    fixture.requested.set()
+                    if not fixture.release.wait(timeout=30):
+                        raise TimeoutError("endpoint-rate response was not released")
+                    if not disconnect:
+                        self._send_json(status, payload)
+                    fixture.finished.set()
+                    self.close_connection = True
                     return
                 if self.path != "/ai-gateway/routing/v1/routes:validate":
                     fixture.errors.append(f"Unexpected POST: {self.path}")

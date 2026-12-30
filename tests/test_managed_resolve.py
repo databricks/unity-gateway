@@ -13,6 +13,7 @@ import ucode.databricks as db_mod
 import ucode.state as state_mod
 from ucode.managed_config import normalize_managed_config
 from ucode.managed_resolve import (
+    kilo_provider_allow_lists,
     managed_default_model,
     managed_enabled_tools,
     managed_launch_model,
@@ -23,6 +24,8 @@ from ucode.managed_resolve import (
     managed_supplies_models,
     managed_unity_catalog_location,
     managed_unservable_models,
+    opencode_family_provider_allow_lists,
+    opencode_provider_allow_lists,
     recommended_agent,
     resolve_state,
 )
@@ -616,7 +619,24 @@ class TestManagedStateOverrides:
                 "gemini": ["system.ai.gemini-3-flash"],
                 "oss": ["system.ai.kimi-k2-7-code"],
                 "openai": ["system.ai.gpt-5-6-sol"],
+            },
+            "opencode_native_config_manifest": managed,
+        }
+
+    def test_opencode_gets_opencode_buckets_and_its_native_config_manifest(self):
+        managed = {
+            "enabled_agents": {
+                "opencode": {
+                    "model_config": {
+                        "models": ["system.ai.claude-opus-4-8", "system.ai.gpt-oss-120b"]
+                    },
+                    "opencode": {"managed_config": {"share": "disabled"}},
+                }
             }
+        }
+        assert managed_state_overrides(managed, "opencode") == {
+            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]},
+            "opencode_native_config_manifest": managed,
         }
 
     def test_kilo_gets_opencode_buckets_and_its_native_config_manifest(self):
@@ -662,6 +682,21 @@ class TestManagedStateOverrides:
     def test_no_overrides_when_the_manifest_names_no_models(self):
         assert managed_state_overrides({}, "claude") == {}
 
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_an_admin_can_list_grok_and_amazon_ergo(self, tool):
+        models = ["system.ai.grok-4-7", "system.ai.amazon-ergo-1-0", "system.ai.kimi-k3"]
+        managed = {"enabled_agents": {tool: {"model_config": {"models": models}}}}
+
+        overrides = managed_state_overrides(managed, tool)
+
+        # Amazon Ergo follows the models already offered, so an existing default doesn't change.
+        buckets = {
+            "oss": ["system.ai.kimi-k3", "system.ai.amazon-ergo-1-0"],
+            "grok": ["system.ai.grok-4-7"],
+        }
+        assert overrides["opencode_models"] == buckets
+        assert list(overrides["opencode_models"]) == ["oss", "grok"]
+
     def test_unclassifiable_models_are_dropped_from_buckets(self):
         # A model whose family can't be identified has no provider to route through, so guessing a
         # bucket would produce a selector OpenCode can't resolve. It is dropped, but the models that
@@ -674,15 +709,33 @@ class TestManagedStateOverrides:
             }
         }
         assert managed_state_overrides(managed, "opencode") == {
-            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]}
+            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]},
+            "opencode_native_config_manifest": managed,
         }
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_an_unservable_list_hides_grok_which_an_older_allow_list_misses(self, tool):
+        # Only the machine-wide allow-list hides the developer's models for such a list, and one
+        # written before `databricks-grok` existed has no entry for that provider.
+        own = {"anthropic": ["local-opus"], "grok": ["system.ai.grok-4-7"]}
+        managed = {
+            "enabled_agents": {tool: {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}}
+        }
+
+        resolved = resolve_state(managed, _state(opencode_models=own), tool)
+
+        assert resolved["opencode_models"] == {"anthropic": ["local-opus"]}
+        # The developer's saved list is untouched, so it comes back if the admin drops the list.
+        assert resolved[MANAGED_OVERLAY_KEY]["opencode_models"] == own
 
     def test_no_override_when_nothing_is_servable(self):
         # An all-unservable list must not replace the developer's buckets with an empty dict —
-        # that would leave OpenCode with no models at all.
+        # the machine-wide allow-list is what hides those models, carried via the manifest.
         managed = {"enabled_agents": {"opencode": {"model_config": {"models": ["mystery-model"]}}}}
         state = _state(opencode_models={"anthropic": ["local-opus"]})
-        assert managed_state_overrides(managed, "opencode") == {}
+        assert managed_state_overrides(managed, "opencode") == {
+            "opencode_native_config_manifest": managed,
+        }
         assert resolve_state(managed, state, "opencode")["opencode_models"] == {
             "anthropic": ["local-opus"]
         }
@@ -692,7 +745,7 @@ class TestManagedStateOverrides:
 class TestManagedDefaultModelStateOverrides:
     """The managed default_model should be layered into state for each agent."""
 
-    @pytest.mark.parametrize("tool", ["pi", "copilot", "gemini", "opencode", "codex"])
+    @pytest.mark.parametrize("tool", ["pi", "copilot", "gemini", "opencode", "kilo", "codex"])
     def test_emits_a_per_agent_default_model_key(self, tool):
         managed = {"enabled_agents": {tool: {"model_config": {"default_model": "admin-default"}}}}
         assert managed_state_overrides(managed, tool) == {f"{tool}_default_model": "admin-default"}
@@ -739,11 +792,9 @@ class TestManagedUnservableModels:
     def _managed(tool, models):
         return {"enabled_agents": {tool: {"model_config": {"models": models}}}}
 
-    def test_pi_oss_only_is_unservable(self):
-        # Pi has no OSS provider block.
-        assert managed_unservable_models(
-            self._managed("pi", ["system.ai.kimi-k2-7-code"]), "pi"
-        ) == ["system.ai.kimi-k2-7-code"]
+    def test_pi_list_with_only_unrecognized_families_is_unservable(self):
+        models = ["system.ai.llama-4-maverick"]
+        assert managed_unservable_models(self._managed("pi", models), "pi") == models
 
     def test_opencode_gpt_oss_only_is_unservable(self):
         managed = self._managed("opencode", ["system.ai.gpt-oss-120b"])
@@ -752,7 +803,8 @@ class TestManagedUnservableModels:
     @pytest.mark.parametrize(
         ("tool", "models"),
         [
-            ("pi", ["system.ai.kimi-k2-7-code", "system.ai.claude-opus-4-8"]),
+            ("pi", ["system.ai.llama-4-maverick", "system.ai.claude-opus-4-8"]),
+            ("pi", ["system.ai.kimi-k2-7-code"]),
             ("opencode", ["system.ai.gpt-5", "system.ai.claude-opus-4-8"]),
             ("opencode", ["system.ai.gpt-5"]),
         ],
@@ -778,6 +830,18 @@ class TestManagedUnservableModels:
     def test_copilot_list_with_a_claude_model_is_servable(self):
         models = ["system.ai.gemini-3-flash", "system.ai.claude-opus-4-8"]
         assert managed_unservable_models(self._copilot(models), "copilot") == []
+
+    def test_copilot_list_with_only_a_discovered_model_is_servable(self):
+        managed = self._copilot(["system.ai.grok-4-7"])
+        assert managed_unservable_models(managed, "copilot") == ["system.ai.grok-4-7"]
+        state = {"copilot_catalog": {"models": ["system.ai.grok-4-7"]}}
+        assert managed_unservable_models(managed, "copilot", state=state) == []
+
+    def test_copilot_list_with_only_a_discovered_gemini_model_is_servable(self):
+        managed = self._copilot(["system.ai.gemini-3-6-flash"])
+        assert managed_unservable_models(managed, "copilot") == ["system.ai.gemini-3-6-flash"]
+        state = {"copilot_catalog": {"models": ["system.ai.gemini-3-6-flash"]}}
+        assert managed_unservable_models(managed, "copilot", state=state) == []
 
     def test_copilot_model_list_reaches_state_as_its_static_models(self):
         overrides = managed_state_overrides(self._copilot(["system.ai.gpt-5-4"]), "copilot")
@@ -926,3 +990,258 @@ class TestManagedStaticModels:
         state = {"workspace": WORKSPACE}
         resolved = resolve_state(managed, state, "claude")
         assert resolved[MANAGED_OVERLAY_KEY]["claude_static_models"] is None
+
+
+def _static_kilo(sources: list[str], *, legacy: bool = False) -> dict:
+    """A kilo entry as `normalize_managed_config` builds it from the admin's `sources` list."""
+    model_config = {"default_model": "system.ai.claude-sonnet-5-5"}
+    if legacy:
+        model_config["models"] = sources
+    else:
+        model_config["sources"] = sources
+    return {"enabled_agents": {"kilo": {"model_config": model_config}}}
+
+
+KILO_STATIC_LIST = [
+    "system.ai.claude-sonnet-5-5",
+    "system.ai.claude-haiku-5-5",
+    "system.ai.gpt-5-5",
+    "system.ai.gemini-3-1-pro",
+    "system.ai.kimi-k3-1-pro",
+]
+
+
+class TestKiloOpenCodeStaticModelList:
+    """The admin's static list (`sources`/`model_services`) is the model list for Kilo and OpenCode.
+
+    It used to be read only from the legacy `models` key, so the list was silently ignored and every
+    discovered model stayed in the developer's Kilo config.
+    """
+
+    @pytest.mark.parametrize("tool", ["kilo", "opencode"])
+    def test_static_list_buckets_into_the_provider_views(self, tool):
+        managed = {"enabled_agents": {tool: {"model_config": {"sources": list(KILO_STATIC_LIST)}}}}
+        assert managed_state_overrides(managed, tool)["opencode_models"] == {
+            "anthropic": ["system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"],
+            "gemini": ["system.ai.gemini-3-1-pro"],
+            "oss": ["system.ai.kimi-k3-1-pro"],
+            "openai": ["system.ai.gpt-5-5"],
+        }
+
+    def test_model_services_is_read_as_well(self):
+        managed = {
+            "enabled_agents": {
+                "kilo": {"model_config": {"model_services": ["system.ai.claude-sonnet-5-5"]}}
+            }
+        }
+        assert managed_state_overrides(managed, "kilo")["opencode_models"] == {
+            "anthropic": ["system.ai.claude-sonnet-5-5"]
+        }
+
+    def test_legacy_models_key_still_applies(self):
+        managed = _static_kilo(KILO_STATIC_LIST, legacy=True)
+        overrides = managed_state_overrides(managed, "kilo")
+        assert overrides["opencode_models"]["gemini"] == ["system.ai.gemini-3-1-pro"]
+
+    def test_resolved_state_replaces_the_developers_models(self):
+        state = _state(opencode_models={"anthropic": ["system.ai.claude-fable-5-2"]})
+        resolved = resolve_state(_static_kilo(KILO_STATIC_LIST), state, "kilo")
+        assert resolved["opencode_models"] == {
+            "anthropic": ["system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"],
+            "gemini": ["system.ai.gemini-3-1-pro"],
+            "oss": ["system.ai.kimi-k3-1-pro"],
+            "openai": ["system.ai.gpt-5-5"],
+        }
+
+    def test_static_list_with_only_unservable_models_keeps_the_developers_state(self):
+        # Nothing buckets, so no provider view replaces the developer's own models in their state.
+        # The machine-wide allow-list is what hides those models: it is still written from the
+        # manifest, with every Databricks provider emptied (see TestKiloProviderAllowLists).
+        managed = _static_kilo(["mystery-model"])
+        state = _state(opencode_models={"anthropic": ["local-opus"]})
+        assert managed_state_overrides(managed, "kilo") == {
+            "kilo_default_model": "system.ai.claude-sonnet-5-5",
+            "kilo_static_models": ["mystery-model"],
+            "kilo_native_config_manifest": managed,
+        }
+        assert resolve_state(managed, state, "kilo")["opencode_models"] == {
+            "anthropic": ["local-opus"]
+        }
+
+    def test_static_list_supplies_models_so_discovery_can_be_skipped(self):
+        bare = {"enabled_agents": {"kilo": {"model_config": {"sources": KILO_STATIC_LIST}}}}
+        assert managed_supplies_models(bare, "kilo") is True
+        unservable = {"enabled_agents": {"kilo": {"model_config": {"sources": ["mystery-model"]}}}}
+        assert managed_supplies_models(unservable, "kilo") is False
+
+    def test_static_list_is_still_not_read_for_gemini(self):
+        # Gemini and Pi read only the legacy `models` key; the static list covers Kilo and OpenCode.
+        managed = {
+            "enabled_agents": {
+                "gemini": {"model_config": {"sources": ["system.ai.gemini-3-1-pro"]}}
+            }
+        }
+        assert "gemini_models" not in managed_state_overrides(managed, "gemini")
+
+
+class TestKiloProviderAllowLists:
+    def test_every_databricks_provider_gets_its_bucket(self):
+        listed = ["system.ai.amazon-ergo-1-0", "system.ai.grok-4-7", *KILO_STATIC_LIST]
+        assert kilo_provider_allow_lists(_static_kilo(listed)) == {
+            "databricks-anthropic": ["system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"],
+            "databricks-google": ["system.ai.gemini-3-1-pro"],
+            "databricks-oss": ["system.ai.kimi-k3-1-pro", "system.ai.amazon-ergo-1-0"],
+            "databricks-openai": ["system.ai.gpt-5-5"],
+            "databricks-grok": ["system.ai.grok-4-7"],
+        }
+
+    def test_a_provider_the_admin_left_out_gets_an_empty_list(self):
+        allow_lists = kilo_provider_allow_lists(_static_kilo(["system.ai.gpt-5-5"]))
+        assert allow_lists == {
+            "databricks-anthropic": [],
+            "databricks-google": [],
+            "databricks-oss": [],
+            "databricks-openai": ["system.ai.gpt-5-5"],
+            "databricks-grok": [],
+        }
+
+    def test_no_list_means_no_allow_list(self):
+        assert kilo_provider_allow_lists({}) is None
+        assert kilo_provider_allow_lists({"enabled_agents": {"kilo": {}}}) is None
+
+    @pytest.mark.parametrize("unservable", [["mystery-model"], ["system.ai.gpt-oss-120b"]])
+    def test_unservable_only_list_denies_every_databricks_provider(self, unservable):
+        # Fails closed: a non-empty list that no Kilo provider serves hides every Databricks model
+        # rather than dropping the filter. gpt-oss is a real admin choice Kilo has no provider for.
+        assert kilo_provider_allow_lists(_static_kilo(unservable)) == {
+            "databricks-anthropic": [],
+            "databricks-google": [],
+            "databricks-oss": [],
+            "databricks-openai": [],
+            "databricks-grok": [],
+        }
+
+    def test_opencode_entry_does_not_leak_into_kilo_allow_list(self):
+        managed = {"enabled_agents": {"opencode": {"model_config": {"sources": KILO_STATIC_LIST}}}}
+        assert kilo_provider_allow_lists(managed) is None
+
+    def test_opencode_gets_its_own_provider_allow_lists(self):
+        managed = {"enabled_agents": {"opencode": {"model_config": {"sources": KILO_STATIC_LIST}}}}
+        assert opencode_provider_allow_lists(managed) == {
+            "databricks-anthropic": ["system.ai.claude-sonnet-5-5", "system.ai.claude-haiku-5-5"],
+            "databricks-google": ["system.ai.gemini-3-1-pro"],
+            "databricks-oss": ["system.ai.kimi-k3-1-pro"],
+            "databricks-openai": ["system.ai.gpt-5-5"],
+            "databricks-grok": [],
+        }
+        assert opencode_provider_allow_lists(_static_kilo(KILO_STATIC_LIST)) is None
+        assert opencode_provider_allow_lists(
+            {
+                "enabled_agents": {
+                    "opencode": {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}
+                }
+            }
+        ) == {
+            "databricks-anthropic": [],
+            "databricks-google": [],
+            "databricks-oss": [],
+            "databricks-openai": [],
+            "databricks-grok": [],
+        }
+
+
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+@pytest.mark.parametrize("key", ["sources", "models"])
+def test_a_provider_services_list_is_not_sorted_by_model_name(tool, key):
+    """`deepseek.v3.2` names no family ug knows, but the admin allowed it all the same."""
+    service = "main.default.bedrock"
+    managed = {
+        "enabled_agents": {
+            tool: {
+                "model_config": {
+                    "model_provider_service": service,
+                    key: ["deepseek.v3.2", f"{service}.us.anthropic.claude-sonnet-5-5"],
+                }
+            }
+        }
+    }
+    allowed = ["deepseek.v3.2", "us.anthropic.claude-sonnet-5-5"]
+
+    lists = opencode_family_provider_allow_lists(managed, tool)
+
+    assert lists == {
+        "databricks-anthropic": allowed,
+        "databricks-oss": allowed,
+        "databricks-openai": allowed,
+        "databricks-google": allowed,
+        # No provider launch uses it.
+        "databricks-grok": [],
+    }
+    assert managed_unservable_models(managed, tool) == []
+    # The launch reads the same list from state.
+    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"] == [
+        "deepseek.v3.2",
+        f"{service}.us.anthropic.claude-sonnet-5-5",
+    ]
+
+
+@pytest.mark.parametrize("key", ["sources", "models"])
+def test_pi_keeps_the_admins_list_for_a_provider_service(key):
+    """Pi has no machine-wide allow-list, so the launch is what holds it to the admin's models."""
+    managed = {
+        "enabled_agents": {
+            "pi": {
+                "model_config": {
+                    "model_provider_service": "main.default.bedrock",
+                    key: ["deepseek.v3.2"],
+                }
+            }
+        }
+    }
+
+    assert managed_unservable_models(managed, "pi") == []
+    assert managed_state_overrides(managed, "pi")["pi_static_models"] == ["deepseek.v3.2"]
+
+
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+def test_a_provider_services_list_of_only_unknown_models_is_kept(tool):
+    service = "main.default.bedrock"
+    managed = {
+        "enabled_agents": {
+            tool: {
+                "model_config": {"model_provider_service": service, "sources": ["deepseek.v3.2"]}
+            }
+        }
+    }
+
+    lists = opencode_family_provider_allow_lists(managed, tool)
+
+    assert lists == {
+        "databricks-anthropic": ["deepseek.v3.2"],
+        "databricks-google": ["deepseek.v3.2"],
+        "databricks-oss": ["deepseek.v3.2"],
+        "databricks-openai": ["deepseek.v3.2"],
+        "databricks-grok": [],
+    }
+    assert managed_unservable_models(managed, tool) == []
+    assert managed_state_overrides(managed, tool)[f"{tool}_static_models"] == ["deepseek.v3.2"]
+
+
+@pytest.mark.parametrize("sources", [["deepseek.v3.2"], []])
+@pytest.mark.parametrize("tool", ["opencode", "kilo"])
+def test_a_provider_services_whole_service_entry_lists_no_model_it_allows(tool, sources):
+    service = "main.default.bedrock"
+    managed = {
+        "enabled_agents": {
+            tool: {
+                "model_config": {
+                    "model_provider_service": service,
+                    "sources": [f"{service}.*", *sources],
+                }
+            }
+        }
+    }
+
+    # A list of ids can't name every model of the service, so the providers that serve it get none,
+    # and the others stay closed.
+    assert opencode_family_provider_allow_lists(managed, tool) == {"databricks-grok": []}

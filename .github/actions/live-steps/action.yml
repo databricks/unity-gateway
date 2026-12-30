@@ -70,6 +70,7 @@ runs:
         CLAUDE_CODE_OAUTH_TOKEN: ''
         CODEX_ACCESS_TOKEN: ''
         COPILOT_SEAT_GITHUB_TOKEN: ''
+        COPILOT_APP_LOGIN: ''
         UG_CUJ1_WORKSPACE: ''
         UG_CUJ_SP_CLIENT_ID: ''
         UG_CUJ_SP_CLIENT_SECRET: ''
@@ -83,7 +84,7 @@ runs:
         UG_COWORK_PAT: ''
       run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV" # zizmor: ignore[github-env] numeric runner clock, not PR input
     - name: Download the quarantine list
-      continue-on-error: true
+      continue-on-error: ${{ inputs.ids_file == '' }}
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
       with:
         name: quarantine-list
@@ -103,6 +104,9 @@ runs:
           antigravity) args=(--antigravity-build "$ANTIGRAVITY_BUILD") ;;
           vscode) args=(--copilot-version "$COPILOT_VERSION" --vscode-version "$VSCODE_VERSION") ;;
         esac
+        if [[ "${DESKTOP_APP:-}" == true ]]; then
+          args+=(--desktop-app)
+        fi
         if [[ -n "$DEPENDENCY" ]]; then
           args+=(--dependency "$DEPENDENCY")
         fi

@@ -27,6 +27,7 @@ from ucode import config_io
 from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
+    ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
     UG_HEADERS_ENV_VAR,
 )
@@ -67,6 +68,8 @@ def write_routing_file(state: dict, available_models: list[str]) -> None:
     if not path or not first_prompt_routing_enabled(agent=AGENT_CODEX):
         return
     environment = resolve_environment(agent=AGENT_CODEX)
+    if environment.get(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR) == "0":
+        environment.pop(ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR)
     routing = {
         "version": ROUTING_FILE_VERSION,
         # This interpreter, not `ug` on PATH, so the command runs the ug that launched Codex,
@@ -95,6 +98,7 @@ def route(
     token: Callable[[], str | None],
     available_models: list[str],
     provider: str | None = None,
+    bundled_catalog: bool = True,
 ) -> str | None:
     """The Codex model for ``prompt``, or None to keep the thread's model.
 
@@ -134,7 +138,7 @@ def route(
     if decision is None:
         _log(f"[ROUTE] selection failed; keeping current model: {reason}")
         return None
-    model = codex_routing.codex_model_id(decision.model)
+    model = codex_routing.codex_model_id(decision.model, bundled_catalog=bundled_catalog)
     _log(f"[ROUTE] selected {model!r}; rationale={decision.rationale!r}")
     return model
 

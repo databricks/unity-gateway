@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import tempfile
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,7 +17,7 @@ from tests.integration.utils.evidence import (
     completed_task_models,
 )
 
-from .base import BaseCujTest, bearer
+from .base import BaseCujTest
 from .helpers.constants import (
     CLAUDE,
     CLAUDE_HAIKU_MODEL,
@@ -45,10 +43,8 @@ from .helpers.session import (
     MACHINE_WIDE_LEAK,
     UserSession,
     dirty_runner_message,
-    record_machine_wide_leak,
 )
 from .helpers.shared_ug import shared_ug_install
-from .helpers.tui_request_recorder import TuiRequestRecorder
 from .helpers.workspace import Workspace, scrubbed_api_error
 
 CUJ_NAME = "CUJ 11 · Opt-in agent config"
@@ -190,67 +186,15 @@ def _env(session: UserSession, **updates: str):
 
 class TestCujOptInConfig(BaseCujTest):
     WORKSPACE_URL = WORKSPACE_URL
+    INCLUDE_OPT_IN = True
 
-    @pytest.fixture(scope="class")
+    @pytest.fixture(scope="class", autouse=True)
     @classmethod
-    def cuj(cls, request, tmp_path_factory):
-        """Same guards and teardown as conftest's `cuj`, reading the opt-in config with include_opt_in.
-
-        conftest's fixture requires exactly one default-listed config, which this workspace
-        never returns, so it cannot set up this CUJ.
-        """
-        assert os.name == "posix", "Full TUI CUJs require a disposable POSIX runner"
-        assert not WORKSPACE_POLICY_PATH.exists(), (
-            f"Existing workspace policy {WORKSPACE_POLICY_PATH}; use a clean disposable runner."
-        )
+    def clean_machine_files(cls, request, cuj):
+        # conftest's guard covers MANAGED_PATHS; these files are CUJ11's own state.
         assert not _existing_machine_files(), dirty_runner_message(
             request.config.stash.get(MACHINE_WIDE_LEAK, None)
         )
-        for tool in ("ug", CLAUDE, CODEX, "databricks"):
-            assert shutil.which(tool), f"Install the required CLI before running this CUJ: {tool}"
-
-        class_bearer = bearer(cls.workspace)
-        run_directory = tmp_path_factory.mktemp(cls.__name__)
-        artifacts = run_directory / "artifacts"
-        print(f"CUJ artifacts: {artifacts}")
-        with tempfile.TemporaryDirectory(prefix="ug-cuj-", dir="/tmp") as temporary:
-            workspace = Workspace(cls.workspace)
-            recorder = TuiRequestRecorder(workspace.url)
-            ug = shutil.which("ug")
-            assert ug, "Install ug before running this CUJ."
-            session = UserSession(Path(temporary), Path(ug), artifacts, class_bearer)
-            failure = None
-            try:
-                with recorder:
-                    try:
-                        configs = _list_configs(workspace.client, include_opt_in=True)
-                        assert len(configs) == 1, (
-                            f"Expected one opt-in config, found {len(configs)}"
-                        )
-                        published = Workspace.policy(configs[0])
-                        try:
-                            yield session, workspace, recorder
-                        finally:
-                            try:
-                                current = _list_configs(workspace.client, include_opt_in=True)
-                                assert [Workspace.policy(config) for config in current] == [
-                                    published
-                                ], "Published workspace configuration changed during the CUJ"
-                            finally:
-                                try:
-                                    session.revert_machine_wide(
-                                        "cleanup-revert",
-                                        "CUJ11 teardown left machine-wide agent settings",
-                                    )
-                                finally:
-                                    record_machine_wide_leak(request)
-                    except DatabricksError as error:
-                        raise scrubbed_api_error(error) from None
-            except BaseException as error:
-                failure = error
-                raise
-            finally:
-                recorder.record_evidence(session, failure)
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -322,7 +266,10 @@ class TestCujOptInConfig(BaseCujTest):
         assert len(configs) == 1, f"Expected one opt-in config, found {len(configs)}"
         _validate_opt_in_config(Workspace.policy(configs[0]))
 
-    def test_unforced_user_configure_and_claude_launch_ignore_opt_in_config(self, cuj):
+    @pytest.fixture(scope="class")
+    @classmethod
+    def user_configure(cls, cuj):
+        """Unforced user configure that every launch test requests, so each runs alone."""
         session, _, recorder = cuj
         # No default-listed config: unforced configure without --agents opens the interactive
         # agent picker, which aborts on a non-terminal stdin.
@@ -337,9 +284,16 @@ class TestCujOptInConfig(BaseCujTest):
                 "--disable-databricks-ai-tools",
             ],
         )
+
+    def test_unforced_user_configure_ignores_opt_in_config(self, cuj, user_configure):
+        session, _, _ = cuj
         assert not _existing_machine_files(), _existing_machine_files()
         assert not _user_cache_config(session), "Unforced configure cached an opt-in config"
+        settings = session.home / ".claude" / "ucode-settings.json"
+        assert settings.is_file(), "Unforced user configure did not write ucode-settings.json"
 
+    def test_unforced_claude_launch_ignores_opt_in_config(self, cuj, user_configure):
+        session, _, recorder = cuj
         task = claude_file_task(session)
         result, checkpoint = self._claude_turn(session, recorder, task)
         assert NO_CONFIG_NOTICE in _output(result), _output(result)
@@ -347,13 +301,12 @@ class TestCujOptInConfig(BaseCujTest):
         _assert_claude_task_not_default(recorder, checkpoint, task)
         assert not _existing_machine_files(), _existing_machine_files()
         settings = session.home / ".claude" / "ucode-settings.json"
-        if settings.is_file():
-            env = json.loads(settings.read_text(encoding="utf-8")).get("env") or {}
-            assert canonical_model(env.get("ANTHROPIC_MODEL", "")) != canonical_model(
-                OPT_IN_CLAUDE_DEFAULT_MODEL
-            ), env
+        env = json.loads(settings.read_text(encoding="utf-8")).get("env") or {}
+        assert canonical_model(env.get("ANTHROPIC_MODEL", "")) != canonical_model(
+            OPT_IN_CLAUDE_DEFAULT_MODEL
+        ), env
 
-    def test_unforced_codex_launch_ignores_opt_in_config(self, cuj):
+    def test_unforced_codex_launch_ignores_opt_in_config(self, cuj, user_configure):
         session, _, recorder = cuj
         task = FileTask(session)
         result, _ = self._codex_turn(session, recorder, task)
@@ -366,7 +319,7 @@ class TestCujOptInConfig(BaseCujTest):
         assert canonical_model(OPT_IN_CODEX_DEFAULT_MODEL) not in observed, observed
         assert not _existing_machine_files(), _existing_machine_files()
 
-    def test_forced_claude_launch_applies_config_to_this_run_only(self, cuj):
+    def test_forced_claude_launch_applies_config_to_this_run_only(self, cuj, user_configure):
         session, _, recorder = cuj
         task = claude_file_task(session)
         result, checkpoint = self._claude_turn(session, recorder, task, "--force-agent-config")
@@ -376,7 +329,7 @@ class TestCujOptInConfig(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, OPT_IN_CLAUDE_DEFAULT_MODEL)
         assert not _existing_machine_files(), _existing_machine_files()
 
-    def test_forced_codex_launch_applies_config_to_this_run_only(self, cuj):
+    def test_forced_codex_launch_applies_config_to_this_run_only(self, cuj, user_configure):
         session, _, recorder = cuj
         task = FileTask(session)
         result, checkpoint = self._codex_turn(session, recorder, task, "--force-agent-config")
@@ -386,7 +339,7 @@ class TestCujOptInConfig(BaseCujTest):
         assert_inference_evidence(recorder, checkpoint, CODEX, task, OPT_IN_CODEX_DEFAULT_MODEL)
         assert not _existing_machine_files(), _existing_machine_files()
 
-    def test_env_var_forces_the_same_run(self, cuj):
+    def test_env_var_forces_the_same_run(self, cuj, user_configure):
         session, _, recorder = cuj
         task = claude_file_task(session)
         with _env(session, UG_FORCE_AGENT_CONFIG="1"):
@@ -395,7 +348,7 @@ class TestCujOptInConfig(BaseCujTest):
         assert OPT_IN_CLAUDE_DEFAULT_MODEL in _headless_models(result), _headless_models(result)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, OPT_IN_CLAUDE_DEFAULT_MODEL)
 
-    def test_dropping_the_flag_rolls_back_in_the_same_session(self, cuj):
+    def test_dropping_the_flag_rolls_back_in_the_same_session(self, cuj, user_configure):
         session, _, recorder = cuj
         task = claude_file_task(session)
         result, checkpoint = self._claude_turn(session, recorder, task)
@@ -440,7 +393,7 @@ class TestCujOptInConfig(BaseCujTest):
         ), codex
 
     def test_unforced_launch_after_admin_install_still_applies_machine_config(
-        self, cuj, forced_global_configure
+        self, cuj, user_configure, forced_global_configure
     ):
         session, _, recorder = cuj
         task = claude_file_task(session)

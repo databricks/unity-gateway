@@ -1,12 +1,44 @@
-"""Usage and routing emit durations on both success and failure."""
+"""Configure, usage and routing emit durations on both success and failure."""
 
 from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
 
-from ucode import cli, metrics
+from ucode import cli, entrypoint, metrics
 from ucode.smart_routing import routing
+
+
+@pytest.mark.parametrize(("command", "expected_rows"), [("configure", 1), ("usage", 0)])
+def test_configure_duration_spans_runtime_and_marks_waits(
+    metrics_recorder, monkeypatch, command, expected_rows
+):
+    metrics_recorder.started = 2.0
+    monkeypatch.setattr(metrics.time, "perf_counter", lambda: 12.0)
+    captured = []
+    monkeypatch.setattr(
+        metrics_recorder, "flush", lambda: captured.extend(list(metrics_recorder.pending))
+    )
+    metrics.set_command(command)
+    metrics.mark_login()
+    metrics.mark_interactive_wait()
+    metrics.finish()
+    rows = [row for row in captured if row[1] == metrics.UG_CONFIGURE_DURATION_MS]
+    assert [(value, labels) for _, _, value, labels in rows] == [
+        (10000, {"command": command, "interactive_login": True, "interactive_wait": True})
+    ] * expected_rows
+
+
+def test_failed_configure_records_duration_from_entrypoint(metrics_recorder, monkeypatch):
+    monkeypatch.setenv("UG_ENABLE_METRICS_EXPORT", "1")
+    monkeypatch.setattr(entrypoint.sys, "argv", ["ug", "configure", "--global", "--user"])
+    captured = []
+    monkeypatch.setattr(metrics.Recorder, "flush", lambda self: captured.extend(self.pending))
+    with pytest.raises(SystemExit) as exited:
+        entrypoint.main()
+    assert exited.value.code == 1
+    [labels] = [a for _, n, _, a in captured if n == metrics.UG_CONFIGURE_DURATION_MS]
+    assert labels == {"command": "configure", "interactive_login": False, "interactive_wait": False}
 
 
 def test_usage_duration_includes_output_and_preserves_all_label(metrics_recorder, monkeypatch):

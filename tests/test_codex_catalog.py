@@ -10,7 +10,7 @@ import pytest
 
 from ucode import databricks as db_mod
 from ucode.agents import codex_catalog as catalog
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
+from ucode.constants import CODEX_HOSTED_MODELS
 
 
 @pytest.fixture
@@ -100,6 +100,75 @@ def test_provider_labels_keep_dotted_versions_and_full_slugs(bundled):
     )
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "us.openai.gpt-5.6-sol",
+        "eu.openai.gpt-5.6-sol",
+        "global.openai.gpt-5.6-sol",
+        "apac.openai.gpt-5.6-sol",
+        "au.openai.gpt-5.6-sol",
+        "jp.openai.gpt-5.6-sol",
+        "US.OPENAI.gpt-5.6-sol",
+        "us.openai.gpt-5-6-sol",
+        "eu.openai.gpt-5-6-sol",
+        "global.openai.gpt-5-6-sol",
+        "openai.gpt-5.6-sol",
+        "main.team.provider.gpt-5.6-sol",
+        "main.team.provider.gpt-5-6-sol",
+        "main.team.provider.us.openai.gpt-5.6-sol",
+    ],
+)
+def test_provider_qualified_gpt_uses_native_metadata(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["context_window"] == bundled[1]["context_window"]
+    assert model["supported_reasoning_levels"] == bundled[1]["supported_reasoning_levels"]
+    assert model["base_instructions"] == bundled[1]["base_instructions"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["main.team.gpt-5-6-sol", "main.team.gpt-5.6-sol", "main.openai.gpt-5.6-sol"],
+)
+def test_gpt_named_custom_service_does_not_infer_destination(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["default_reasoning_level"] == "medium"
+
+
+def test_dotted_provider_route_gets_native_metadata_and_its_own_label(bundled):
+    name = "us.openai.gpt-5.6-sol"
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["display_name"] == "GPT 5.6 Sol"
+    assert model["context_window"] == bundled[1]["context_window"]
+    assert model["supported_reasoning_levels"] == bundled[1]["supported_reasoning_levels"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["openai/gpt-5.6-sol", "eu/gpt-5.6-sol", "system.ai.gpt-5.6-sol"],
+)
+def test_slash_qualified_and_system_names_keep_native_labels(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+
+    assert model["slug"] == name
+    assert model["display_name"] == bundled[1]["display_name"]
+    assert model["context_window"] == bundled[1]["context_window"]
+
+
+def test_dotted_provider_route_labels_collide_into_full_slugs(bundled):
+    names = ["us.openai.gpt-5.6-sol", "main.other.openai.gpt-5.6-sol"]
+    models = catalog.build_codex_catalog(bundled, names)["models"]
+
+    assert [(m["slug"], m["display_name"]) for m in models] == list(zip(names, names, strict=True))
+
+
 def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
     names = ["system.ai.gpt-6-astra", "system.ai.gpt-5-2", "gpt-5.2"]
     models = catalog.build_codex_catalog(bundled, names)["models"]
@@ -108,7 +177,18 @@ def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
     assert "gpt-5.6-sol" not in {m["slug"] for m in models}
 
 
-@pytest.mark.parametrize("name", ["gpt-99", "system.ai.gpt-99", "databricks-gpt-99", "eu/gpt-99"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gpt-99",
+        "system.ai.gpt-99",
+        "databricks-gpt-99",
+        "eu/gpt-99",
+        "us.openai.gpt-99",
+        "openai.gpt-99",
+        "main.team.provider.us.openai.gpt-99",
+    ],
+)
 def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     warnings = []
 
@@ -119,7 +199,7 @@ def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     assert model["base_instructions"] == bundled[0]["base_instructions"]
     assert model["tool_mode"] is None
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == 32768
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
     assert model["default_reasoning_level"] == "medium"
     assert model["supported_reasoning_levels"] == [
         {"effort": "low", "description": "Low reasoning"},
@@ -395,19 +475,31 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
     assert bundled == original
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "unknown-deployment", "eu/unknown-deployment"])
-def test_destination_identity_overrides_misleading_gpt_service_name(bundled, target):
+@pytest.mark.parametrize(
+    "target,expected_default",
+    [("gpt-4o", "none"), ("unknown-deployment", "medium"), ("eu/unknown-deployment", "medium")],
+)
+def test_destination_identity_overrides_misleading_gpt_service_name(
+    bundled, target, expected_default
+):
     name = "main.team.gpt-6-astra"
     model = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"][0]
 
     assert model["slug"] == name
-    assert model["default_reasoning_level"] == "none"
-    assert model["context_window"] == 32768
+    assert model["default_reasoning_level"] == expected_default
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
 @pytest.mark.parametrize(
     "target",
-    ["system.ai.databricks-gpt-6-astra", "databricks-gpt-6-astra", "eu/gpt-6-astra"],
+    [
+        "system.ai.databricks-gpt-6-astra",
+        "databricks-gpt-6-astra",
+        "eu/gpt-6-astra",
+        "us.openai.gpt-6-astra",
+        "openai.gpt-6-astra",
+        "main.team.provider.us.openai.gpt-6-astra",
+    ],
 )
 def test_destination_model_resource_uses_native_metadata(bundled, target):
     name = "main.team.opaque"
@@ -419,7 +511,17 @@ def test_destination_model_resource_uses_native_metadata(bundled, target):
     assert models[0]["context_window"] == bundled[2]["context_window"]
 
 
-@pytest.mark.parametrize("target", ["gpt-6-astra", "eu/gpt-6-astra", "openai/gpt-6-astra"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "gpt-6-astra",
+        "eu/gpt-6-astra",
+        "openai/gpt-6-astra",
+        "us.openai.gpt-6-astra",
+        "openai.gpt-6-astra",
+        "main.team.provider.us.openai.gpt-6-astra",
+    ],
+)
 def test_multiple_destinations_with_same_model_use_native_metadata(monkeypatch, bundled, target):
     service = {
         "config": {
@@ -472,7 +574,9 @@ def test_provider_prefixed_gpt_fallback_preserves_service_identity(bundled, nati
     assert model["slug"] == name
     expected_efforts = ["high"] if native_available else ["low", "medium", "high"]
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
-    assert model["context_window"] == (bundled[1]["context_window"] if native_available else 32768)
+    assert model["context_window"] == (
+        bundled[1]["context_window"] if native_available else catalog._DEFAULT_CONTEXT_WINDOW
+    )
 
 
 def test_mixed_destinations_use_only_shared_capabilities(bundled):
@@ -543,6 +647,7 @@ def test_mixed_destinations_use_only_shared_capabilities(bundled):
         (["gpt-6-astra", "gpt-5.6-sol"], "high", ["high"]),
         (["gpt-99", "gpt-98"], "medium", ["low", "medium", "high"]),
         (["gpt-99", "system.ai.kimi-k3"], "low", ["low", "high"]),
+        (["gpt-6-astra", "eu/unknown-deployment"], "high", ["high"]),
         (
             ["system.ai.databricks-kimi-k3", "system.ai.databricks-kimi-k3-1-pro"],
             "max",
@@ -583,11 +688,14 @@ def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o", "eu/unknown-deployment"])
-def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, target):
+@pytest.mark.parametrize(
+    "targets",
+    [["gpt-6-astra", "gpt-4o"], ["gpt-6-astra", "eu/gpt-4o"], ["gpt-4o", "eu/unknown-deployment"]],
+)
+def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, targets):
     with pytest.raises(RuntimeError, match="no reasoning effort supported by every destination"):
         catalog.build_codex_catalog(
-            bundled, ["main.team.opaque"], model_ids={"main.team.opaque": ["gpt-6-astra", target]}
+            bundled, ["main.team.opaque"], model_ids={"main.team.opaque": targets}
         )
 
 
@@ -719,7 +827,7 @@ def test_unresolved_destinations_warn_without_guessing_metadata(
         get_token=lambda: "token",
     )
 
-    assert result["models"][0]["default_reasoning_level"] == "none"
+    assert result["models"][0]["default_reasoning_level"] == "medium"
     assert len(warnings) == 1
     assert "Could not resolve Codex metadata" in warnings[0]
     assert (reason or "backing model identities") in warnings[0]
@@ -804,10 +912,12 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert first["future_field"] == bundled[0]["future_field"]
     assert first["tool_mode"] is None
     assert first["input_modalities"] == ["text"]
-    assert first["context_window"] == first["max_context_window"] == 32768
-    assert first["default_reasoning_level"] == "none"
-    assert first["supported_reasoning_levels"] == [
-        {"effort": "none", "description": "Default model behavior"}
+    assert first["context_window"] == first["max_context_window"] == 200_000
+    assert first["default_reasoning_level"] == "medium"
+    assert [level["effort"] for level in first["supported_reasoning_levels"]] == [
+        "low",
+        "medium",
+        "high",
     ]
     assert first["default_reasoning_summary"] == "none"
     assert first["supports_search_tool"] is False
@@ -851,14 +961,47 @@ def test_known_hosted_capabilities(bundled, name, modalities, efforts):
     assert model["default_reasoning_level"] == efforts[-1]
 
 
-def test_hosted_modalities_and_efforts_share_exact_keys():
-    assert set(catalog._HOSTED_MODALITIES) == set(CODEX_HOSTED_MODEL_EFFORTS)
+_GEMINI_4_BASE = ["low", "medium", "high"]
+_GEMINI_4_DEEP = [*_GEMINI_4_BASE, "xhigh"]
+
+
+@pytest.mark.parametrize(
+    "name,efforts,default,window",
+    [
+        *[
+            (f"{prefix}gemini-4-{model}", efforts, default, 1048576)
+            for model, efforts, default in (
+                ("argon", _GEMINI_4_BASE, "medium"),
+                ("carbon", _GEMINI_4_BASE, "medium"),
+                ("hydrogen", _GEMINI_4_DEEP, "high"),
+                ("neon", _GEMINI_4_DEEP, "medium"),
+            )
+            for prefix in ("", "system.ai.", "system.ai.databricks-")
+        ],
+        ("system.ai.databricks-gemini-4-neon-fast", _GEMINI_4_DEEP, "medium", 1048576),
+        *[
+            (f"{prefix}gemini-3-5-flash", ["minimal", "low", "medium", "high"], "low", 1048576)
+            for prefix in ("", "system.ai.", "system.ai.databricks-")
+        ],
+    ],
+)
+def test_gemini_hosted_profiles(bundled, name, efforts, default, window):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+    assert model["input_modalities"] == ["text", "image"]
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == efforts
+    assert model["context_window"] == model["max_context_window"] == window
+    assert model["default_reasoning_level"] == default
+
+
+def test_hosted_profile_defaults_are_supported_efforts():
+    assert all(p.default_effort in p.efforts for p in CODEX_HOSTED_MODELS.values())
 
 
 @pytest.mark.parametrize(
     "name",
     [
         "custom.schema.kimi-k3",
+        "main.team.gemini-4-neon",
         "kimi-k3.prod.custom",
         "eu/kimi-k3",
         "system.ai.kimi-k30",
@@ -867,13 +1010,42 @@ def test_hosted_modalities_and_efforts_share_exact_keys():
 def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == 32768
-    assert model["default_reasoning_level"] == "none"
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["default_reasoning_level"] == "medium"
 
 
-def test_native_non_gpt_metadata_takes_precedence(bundled):
-    native = {**bundled[0], "slug": "kimi-k3", "context_window": 123456}
-    model = catalog.build_codex_catalog([*bundled, native], ["system.ai.kimi-k3"])["models"][0]
+@pytest.mark.parametrize(
+    "name,targets",
+    [
+        ("main.team.custom", None),
+        ("system.ai.kimi-k3", None),
+        ("main.team.opaque", ["gpt-6-astra", "eu/unknown-deployment"]),
+    ],
+)
+@pytest.mark.parametrize("baseline_limit", [2_000_000, 250_000])
+def test_fallback_caps_inherited_compaction_limit_at_its_window(
+    bundled, name, targets, baseline_limit
+):
+    bundled[0]["auto_compact_token_limit"] = baseline_limit
+    model_ids = {name: targets} if targets else None
+    model = catalog.build_codex_catalog(bundled, [name], model_ids=model_ids)["models"][0]
+    assert model["auto_compact_token_limit"] == min(baseline_limit, model["context_window"])
+
+
+def test_fallback_clears_baseline_comp_hash_while_native_gpt_keeps_its_own(bundled):
+    bundled[0]["comp_hash"] = "2911"
+    bundled[2]["comp_hash"] = "3000"
+    fallback, native = catalog.build_codex_catalog(bundled, ["main.team.custom", "gpt-6-astra"])[
+        "models"
+    ][:2]
+    assert fallback["comp_hash"] is None
+    assert native["comp_hash"] == "3000"
+
+
+@pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon"])
+def test_native_non_gpt_metadata_takes_precedence(bundled, name):
+    native = {**bundled[0], "slug": name, "context_window": 123456}
+    model = catalog.build_codex_catalog([*bundled, native], [f"system.ai.{name}"])["models"][0]
     assert model["context_window"] == 123456
 
 
@@ -923,7 +1095,16 @@ def test_extract_and_validate_with_same_binary_in_isolation(monkeypatch, bundled
     assert not homes[0].exists()
 
 
-def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
+@pytest.mark.parametrize(
+    "provider_route",
+    [
+        "main.team.provider.us.openai.gpt-5.6-sol",
+        "us.openai.gpt-5.6-sol",
+        "openai.gpt-5.6-sol",
+        "eu/gpt-5.6-sol",
+    ],
+)
+def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled, provider_route):
     original = copy.deepcopy(bundled)
     monkeypatch.setattr(
         catalog,
@@ -932,11 +1113,24 @@ def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
     )
 
     result = catalog.prepare_codex_catalog(
-        "codex", ["system.ai.gpt-6-astra", "system.ai.glm-5-3-flash"], include_bundled=True
+        "codex",
+        [
+            "system.ai.gpt-6-astra",
+            "system.ai.databricks-gpt-5-6-sol",
+            "databricks-gpt-5-6-sol",
+            "system.ai.glm-5-3-flash",
+            provider_route,
+        ],
+        include_bundled=True,
     )["models"]
 
     assert result[: len(bundled)] == original
-    assert [m["slug"] for m in result[len(bundled) :]] == ["system.ai.glm-5-3-flash"]
+    assert [m["slug"] for m in result[len(bundled) :]] == [
+        "system.ai.glm-5-3-flash",
+        provider_route,
+    ]
+    assert result[-1]["context_window"] == bundled[1]["context_window"]
+    assert result[-1]["supported_reasoning_levels"] == bundled[1]["supported_reasoning_levels"]
     assert result[-1]["visibility"] == "list"
     assert result[-1]["priority"] > max(m["priority"] for m in bundled)
     assert bundled == original
@@ -1105,14 +1299,14 @@ def test_invalid_bundled_catalog_blocks_without_validation(monkeypatch, stdout):
 
 @pytest.mark.parametrize("fail_validation", [False, True])
 @pytest.mark.parametrize(
-    "error",
+    ("error", "reason"),
     [
-        FileNotFoundError(),
-        subprocess.TimeoutExpired("codex", 30),
-        subprocess.CalledProcessError(1, "codex"),
+        (FileNotFoundError(), "Codex is not installed"),
+        (subprocess.TimeoutExpired("codex", 30), "Upgrade the active Codex"),
+        (subprocess.CalledProcessError(1, "codex"), "Upgrade the active Codex"),
     ],
 )
-def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validation, error):
+def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validation, error, reason):
     calls = []
 
     def run(argv, **kwargs):
@@ -1122,9 +1316,34 @@ def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validati
         raise error
 
     monkeypatch.setattr(catalog.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="Upgrade the active Codex"):
+    # A missing binary is only "not installed" when PATH can't resolve it either.
+    monkeypatch.setattr(catalog.shutil, "which", lambda _binary: None)
+    with pytest.raises(RuntimeError, match=reason) as raised:
         catalog.prepare_codex_catalog("codex", ["kimi-k3"])
+    # A missing binary is its own error type, so configure can degrade on it alone, and its
+    # message names the next step.
+    assert isinstance(raised.value, catalog.CodexNotInstalledError) is isinstance(
+        error, FileNotFoundError
+    )
+    if isinstance(error, FileNotFoundError):
+        assert "Install Codex (or put it on PATH) and retry `ug configure`." in str(raised.value)
     assert len(calls) == (2 if fail_validation else 1)
+
+
+def test_a_binary_that_resolves_but_fails_to_launch_is_not_reported_missing(monkeypatch):
+    # A shim whose shebang names a missing absolute interpreter raises ENOENT even though
+    # PATH resolves the binary: that is a real catalog failure, never the degrade-on-missing
+    # case.
+    def launch_fails(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(catalog.subprocess, "run", launch_fails)
+    monkeypatch.setattr(catalog.shutil, "which", lambda _binary: "/usr/bin/codex")
+
+    with pytest.raises(RuntimeError, match="Upgrade the active Codex") as raised:
+        catalog.prepare_codex_catalog("codex", ["kimi-k3"])
+
+    assert not isinstance(raised.value, catalog.CodexNotInstalledError)
 
 
 class TestRunCatalogCommand:

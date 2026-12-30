@@ -391,9 +391,10 @@ and resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 
-As with the CLI's default `subagent_orch_savings_v1_blind_subagent_model` version, enabling routing also turns on Smart Router
+As with the CLI's default `subagent_orch_v0_router_policies_v3` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
-Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
+Agent guidance. Compaction also restores the startup routing note while the combined context fits
+Claude's hook-context limit. The parent delegates substantive work to the workflow's `ug:explorer`,
 `ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a
 routed model, and the role's instructions stay unchanged. The
 hooks read the saved setting on every prompt: turning routing off tells the running session to
@@ -446,7 +447,8 @@ Intel macOS 15.7.9 with Desktop 7.37095.0 / agent 2.1.331 in [run 46897491577](h
 Attribution uses the managed recipe plugin installed by `ug configure --agents claude`.
 Reconfigure without `--user` after updating UG to refresh that plugin, then regenerate
 the Cowork plugin.
-The first inference request carries `smart_router_recipe_name`. Each main turn keeps its
+The first inference request carries `smart_router_recipe_name` on UC model routes; requests on
+legacy `databricks-*` routes omit it, because gateway V2 rejects the field. Each main turn keeps its
 starting state; a new turn uses the latest setting. Children keep their launch state.
 Off is recorded as `DISABLED`; on records the configured recipe. Gateway usage stores
 the resolved name in `session_metadata.smart_router_name`, so `stable` can appear as
@@ -462,14 +464,24 @@ truncated to 160 characters, plus the assignment's hash and length. List and det
 views use that preview. Creating a new session log removes other session logs last
 modified more than 30 days ago.
 
+`/smart-router usage` shows estimated costs and savings, with request and model tables. When
+`SMART_ROUTER_USAGE_BASE_URL` starts with `https://` at configure time, it adds a
+`Full session breakdown (updates within 5m): <base-url>/sessions/<session-id>` line just above the requests table.
+Routed children use the parent model at launch as their baseline; unrouted work uses its
+own rate. Usage persists under `~/.ucode/cowork-savings/` across task restarts. An unreadable
+snapshot is retried; a corrupt snapshot starts usage fresh, so earlier usage is omitted.
+Incomplete usage is priced with a warning that totals may be undercounted. Compaction summary
+requests are not counted: Claude Code delivers their usage only to `session.compact`, which it
+does not pass to user-tier plugins. Prices refresh on
+demand using the shared workspace cache. The command makes no model request.
+
 Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
 for Cowork, including side-panel and fullscreen views. This plugin's local commands
 do not open an MCP App. A connector-backed log viewer would need a separate integration
 and verification that it can read the current task's local history.
 
-Routing failures preserve normal delegation. Classifier requests use the shared
-30-second router deadline; the native hook allows 60 seconds for authentication,
-validation, and selection. Selection failures silently preserve the original
+Routing failures preserve normal delegation. Classifier requests and the spawn share the
+10-second routing budget, which covers authentication, validation, and selection. Selection failures silently preserve the original
 delegation. Hook stderr records safe timeout, HTTP status and connectivity diagnostics,
 and the exception type of unexpected hook failures,
 without tokens or backend response bodies. Startup validates the configured

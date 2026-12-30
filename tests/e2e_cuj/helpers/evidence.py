@@ -66,7 +66,6 @@ def record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, rep
     exchanges = []
     for request in recorder.requests_after(checkpoint):
         if request.path.startswith("/api/2.1/unity-catalog/model-services/") or request.path in (
-            "/api/ai-gateway/v2/endpoint-rates:batchGet",
             "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates",
         ):
             response = recorder.recorded_response(request)
@@ -103,6 +102,32 @@ def record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, rep
     )
 
 
+def recorded_routes(recorder, requests):
+    """Each routes:select request in ``requests``, paired with its recorded response."""
+    return tuple(
+        (request, recorder.response_for(request))
+        for request in requests
+        if request.path == ROUTING_PATH
+    )
+
+
+def assert_prompt_routes(routes, prompt):
+    """Assert the turn routed its own prompt and the router answered each of those selects.
+
+    A delegating turn also routes its subagents with their own briefs, so only the selects
+    that carry the user's prompt are checked.
+    """
+    prompt_routes = [
+        (request, response)
+        for request, response in routes
+        if prompt in request.payload.get("task", {}).get("prompt", "")
+    ]
+    assert prompt_routes, "The turn made no routes:select request for its prompt"
+    for _request, response in prompt_routes:
+        assert response.status_code == 200, response
+        assert response.payload["route_selection"], response.payload
+
+
 def canonical_model(value):
     """Only documented gateway aliases, not fuzzy family/date matching."""
     # Claude reports a session-scoped gateway prefix, for example
@@ -135,6 +160,7 @@ def assert_claude_headless_model(result, expected):
     usage = final["modelUsage"]
     assert set(usage) == {expected}, {"expected": expected, "observed": sorted(usage)}
     assert usage[expected]["outputTokens"] > 0, usage
+    return final
 
 
 def _request_contains_task(request, agent, task):
@@ -497,9 +523,27 @@ def task_inference_request(requests, agent, prompt, *, after=0):
     raise AssertionError("No tool-capable inference request contained the exact task prompt")
 
 
-def assert_subagent_routing_evidence(recorder, requests, agent, decisions):
-    """Correlate every decision with its routing responses and served child requests."""
+def same_routed_model(spawned, picked, agent, *, bundled_catalog):
+    """Whether a spawned model matches the router's pick (see `assert_subagent_routing_evidence`)."""
+    if agent == CODEX and not bundled_catalog:
+        return spawned == picked
+    return canonical_model(spawned) == canonical_model(picked)
+
+
+def assert_subagent_routing_evidence(recorder, requests, agent, decisions, *, bundled_catalog):
+    """Correlate every decision with its routing responses and served child requests.
+
+    `bundled_catalog` is the launch's choice: a launch with no model location or provider lists
+    Codex's bundled catalog, which spawns a GPT pick under its slug (`gpt-6.1-terra` for
+    `system.ai.gpt-6-1-terra`), so models compare canonically. A model location or provider lists
+    the router's own ids, so the spawn and its inference must carry the router's id unchanged.
+    Claude's ids always compare canonically.
+    """
     assert agent in {CLAUDE, CODEX}, agent
+
+    def same_model(spawned, picked):
+        return same_routed_model(spawned, picked, agent, bundled_catalog=bundled_catalog)
+
     matched = []
     for decision in decisions:
         routes = []
@@ -514,9 +558,7 @@ def assert_subagent_routing_evidence(recorder, requests, agent, decisions):
             if key == decision["task_sha256" if agent == CODEX else "task_name"]:
                 routes.append(request)
         assert routes, decision
-        assert canonical_model(decision["requested_model"]) == canonical_model(
-            decision["router_model"]
-        ), decision
+        assert same_model(decision["requested_model"], decision["router_model"]), decision
         for route in routes:
             prompt = route.payload["task"]["prompt"]
             assert prompt.strip(), route.payload
@@ -529,8 +571,9 @@ def assert_subagent_routing_evidence(recorder, requests, agent, decisions):
             assert selection["model"] == decision["router_model"], decision
             inference = task_inference_request(requests, agent, prompt, after=route.sequence)
             inference = served_inference_request(recorder, requests, inference, agent)
-            assert canonical_model(inference.payload["model"]) == canonical_model(
-                selection["model"]
+            assert same_model(inference.payload["model"], selection["model"]), (
+                inference.payload["model"],
+                selection["model"],
             )
             matched.append((decision, route, inference))
     return matched

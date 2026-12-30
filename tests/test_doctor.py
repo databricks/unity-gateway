@@ -402,6 +402,15 @@ class TestDoctorFlow:
             doctor()
         prompt.assert_not_called()
 
+    def test_check_detail_is_printed_as_it_is(self, capsys):
+        # The detail is server or exception text, so nothing in it is formatting.
+        detail = "HTTP 400 [invalid_request] [bold]x[/bold] [/x]"
+        check = Check("thing", "ok", detail, None)
+        with self._only([check]):
+            rc = doctor()
+        assert rc == 0
+        assert detail in capsys.readouterr().out
+
 
 class TestLegacyEncodingOutput:
     def test_cp1252_console_renders_ascii_badges_instead_of_raising(self):

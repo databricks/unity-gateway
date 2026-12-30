@@ -576,6 +576,7 @@ def test_windows_app_records_provisioning_before_launch(tmp_path, monkeypatch):
     app = object.__new__(windows_app.WindowsApp)
     app.session = SimpleNamespace(
         home=tmp_path,
+        artifacts=tmp_path,
         env={},
         record=lambda name, value: evidence.update({name: value}),
     )

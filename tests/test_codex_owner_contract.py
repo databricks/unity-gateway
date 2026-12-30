@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import _MEASURED_PRICES, _write_launch_price_cache
-from ucode import skills
+from ucode import cli, skills
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
@@ -194,6 +194,90 @@ def test_claude_context_fits_claude_codes_additional_context_limit(
     assert "## Integrate and verify" in context
     assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
     assert orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT - len(context) >= 200
+
+
+def test_claude_context_over_the_limit_points_to_the_skill_instead_of_being_cut(
+    monkeypatch, tmp_path, caplog
+):
+    # Claude Code would cut an over-limit context to a 2K preview of the workflow's opening.
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V1)
+    skill = tmp_path / "skills" / "smart-router-orchestrator"
+    skill.mkdir(parents=True)
+    oversized = "# Orchestration\n\n" + "Delegate the complete outcome to one owner.\n" * 300
+    (skill / "SKILL.claude.md").write_text(oversized, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        output = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert str(skill / "SKILL.claude.md") in context
+    assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
+    assert "Delegate the complete outcome" not in context
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+
+    # Once the pointer is in the transcript, the next prompt gets a reminder and logs nothing.
+    transcript = tmp_path / "transcript.jsonl"
+    entries = [
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "hook_additional_context",
+                "hookEvent": "UserPromptSubmit",
+                "content": [context],
+            },
+        },
+        {"type": "assistant", "message": {"content": []}},
+    ]
+    parent = None
+    with transcript.open("w", encoding="utf-8") as file:
+        for index, entry in enumerate(entries):
+            file.write(json.dumps({"parentUuid": parent, **entry, "uuid": f"e{index}"}) + "\n")
+            parent = f"e{index}"
+    caplog.clear()
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        reminded = orchestrator.hook_output(
+            {**_prompt_payload(), "transcript_path": str(transcript)}, agent=AGENT_CLAUDE
+        )
+    assert reminded["hookSpecificOutput"]["additionalContext"].startswith(
+        orchestrator.REMINDER_ID_PREFIX
+    )
+    assert not caplog.records
+
+    # An edit that keeps the workflow's length still changes what the root must read.
+    (skill / "SKILL.claude.md").write_text(oversized.replace("Delegate", "Delegatx"), "utf-8")
+    edited = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
+    assert edited["hookSpecificOutput"]["additionalContext"] != context
+
+
+def test_fit_claude_context_swaps_the_workflow_only_over_the_cap(monkeypatch, tmp_path, caplog):
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    workflow = "Delegate the complete outcome to one owner.\n" * 5
+    (skill / "SKILL.claude.md").write_text(workflow, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+    limit = orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    at_cap = workflow + "x" * (limit - len(workflow))
+
+    assert orchestrator.fit_claude_context(at_cap) == at_cap
+    for over in (
+        orchestrator.fit_claude_context(at_cap + "x"),
+        orchestrator.fit_claude_context(at_cap, reserve=1),
+    ):
+        assert workflow not in over
+        assert str(skill / "SKILL.claude.md") in over
+    with caplog.at_level("ERROR", logger=orchestrator.__name__):
+        orchestrator.log_oversized_context(
+            at_cap + "x", orchestrator.fit_claude_context(at_cap + "x")
+        )
+    assert str(limit + 1) in caplog.text
+    # A workflow edited since the context was built is not in it, so nothing is swapped or logged.
+    stale = "y" * (limit + 1)
+    assert orchestrator.fit_claude_context(stale) == stale
+    (skill / "SKILL.claude.md").write_text("", encoding="utf-8")
+    assert orchestrator.fit_claude_context(stale) == stale
 
 
 def test_claude_context_omits_the_skill_frontmatter(monkeypatch):
@@ -405,7 +489,7 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, agent)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     calls: list[tuple[str, list[str]]] = []
 
     def route(_workspace, _token, prompt, models, _provider=None, **_kwargs):
@@ -465,7 +549,7 @@ def test_routing_off_makes_no_router_call(monkeypatch, agent):
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     # A live token and a working router leave the routing-off gate as the only barrier:
     # if it breaks, the router stub fails the test instead of the missing token.
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     monkeypatch.setattr(
         v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
     )
@@ -614,7 +698,7 @@ def test_missing_token_makes_no_router_call_and_does_not_crash(monkeypatch, agen
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, agent)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: None)
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: None)
     monkeypatch.setattr(
         v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
     )
@@ -699,7 +783,7 @@ def test_router_hook_token_refresh_failure_fails_open(monkeypatch):
             ],
         )
         assert (
-            prompt_route._router_hook_token("https://w", None, False, time.monotonic() + 20) is None
+            prompt_route.router_hook_token("https://w", None, False, time.monotonic() + 20) is None
         )
     monkeypatch.setattr(
         prompt_route,
@@ -711,7 +795,7 @@ def test_router_hook_token_refresh_failure_fails_open(monkeypatch):
         ],
     )
     assert (
-        prompt_route._router_hook_token("https://w", None, False, time.monotonic() + 20) == "minted"
+        prompt_route.router_hook_token("https://w", None, False, time.monotonic() + 20) == "minted"
     )
 
 
@@ -744,7 +828,7 @@ def test_abandoned_refresh_kills_its_process_group(monkeypatch):
     start = time.monotonic()
     deadline = time.monotonic() + 0.5
     try:
-        assert prompt_route._router_hook_token("https://w", None, False, deadline) is None
+        assert prompt_route.router_hook_token("https://w", None, False, deadline) is None
         assert time.monotonic() - start < 10
         (child,) = spawned
         # The child is reaped, and its whole process group is empty: no refresh child
@@ -769,7 +853,7 @@ def test_codex_first_prompt_handoff_replaces_the_router_call(monkeypatch):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, AGENT_CODEX)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     monkeypatch.setattr(
         codex_routing,
         "request_routing_decision",
@@ -839,7 +923,7 @@ def test_codex_session_start_sweeps_stale_claims(monkeypatch):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, AGENT_CODEX)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     routed_prompt = {
         "hook_event_name": "UserPromptSubmit",
         "session_id": "s1",
@@ -915,7 +999,7 @@ def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent)
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, agent)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     # Scaled-down budgets keep the test fast; without the cap the router would be
     # handed the whole remaining deadline. The launch carries no started_at here, so
     # prompt_route_decision anchors the deadline at its own call time.
@@ -946,6 +1030,50 @@ def test_prompt_route_bounds_the_router_call_for_both_agents(monkeypatch, agent)
     # A router that returns no pick is a failure, not a verdict: the standing
     # context answers the turn.
     _assert_standing(output, payload, agent=agent)
+
+
+def test_managed_codex_prompt_deadline_includes_hook_setup(monkeypatch):
+    from unittest.mock import Mock
+
+    from ucode import databricks, tls
+    from ucode.smart_routing import codex_admin, prompt_route
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    launch = _routing_launch(AGENT_CODEX)
+    monkeypatch.setenv(
+        codex_admin.LAUNCH_ENV,
+        codex_admin.launch_data(
+            {"workspace": launch["host"]}, launch["models"], prompt_route_launch=True
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["codex_admin", "orchestrate-prompt", "/opt/ug/databricks"])
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps({**_prompt_payload(), "turn_id": "t1"}))
+    )
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda _pid: True)
+    monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
+    monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
+    monkeypatch.setattr(tls, "apply", lambda: None)
+    hook_start = 100.0
+    now = hook_start
+
+    def slow_cli_probe(_path):
+        nonlocal now
+        now += 10.0
+        return None
+
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(databricks, "_read_databricks_cli_version", slow_cli_probe)
+    token = Mock(return_value=None)
+    monkeypatch.setattr(prompt_route, "router_hook_token", token)
+
+    codex_admin.main()
+
+    token.assert_called_once_with(
+        launch["host"], None, False, prompt_route._routing_deadline(hook_start)
+    )
 
 
 def test_prompt_without_turn_identity_clears_the_last_turn(monkeypatch):
@@ -979,7 +1107,7 @@ def test_claim_write_failure_fails_closed(monkeypatch, tmp_path):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, AGENT_CLAUDE)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     monkeypatch.setattr(
         v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
     )
@@ -1028,7 +1156,7 @@ def test_raising_router_leaves_a_clean_turn(monkeypatch, agent, capsys):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, agent)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
 
     def down_router(*_args, **_kwargs):
         raise OSError("routes:select unreachable")
@@ -1100,7 +1228,7 @@ def test_hung_refresh_finishes_inside_the_registered_timeout(monkeypatch):
         ],
     )
     start = time.monotonic()
-    token = prompt_route._router_hook_token(
+    token = prompt_route.router_hook_token(
         "https://w", None, False, prompt_route._routing_deadline(start)
     )
     elapsed = time.monotonic() - start
@@ -1119,7 +1247,7 @@ def test_skill_and_caller_prompts_make_no_router_call(monkeypatch, active):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, AGENT_CLAUDE)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     monkeypatch.setattr(orchestrator, active, lambda payload: True)
     calls: list[str] = []
 
@@ -1152,7 +1280,7 @@ def test_routing_budget_runs_from_the_hook_start(monkeypatch):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, AGENT_CLAUDE)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     calls: list[str] = []
 
     def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
@@ -1200,7 +1328,7 @@ def test_raising_route_step_still_clears_the_last_turn(monkeypatch, agent):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, agent)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     monkeypatch.setattr(
         v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("routed")
     )
@@ -1274,7 +1402,7 @@ def test_parent_parses_the_token_despite_child_stderr_noise(monkeypatch):
         ],
     )
     assert (
-        prompt_route._router_hook_token("https://w", None, False, time.monotonic() + 20) == "minted"
+        prompt_route.router_hook_token("https://w", None, False, time.monotonic() + 20) == "minted"
     )
 
 
@@ -1291,7 +1419,7 @@ def test_missing_pricing_context_makes_no_router_call(monkeypatch, agent, missin
         _write_launch_price_cache(monkeypatch)
     else:
         monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     calls: list[str] = []
 
     def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
@@ -1332,7 +1460,7 @@ def test_codex_prompt_model_records_the_root_before_the_gate(monkeypatch):
     _prompt_routing_on(monkeypatch)
     _write_launch_price_cache(monkeypatch)
     monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, raising=False)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     calls: list[str] = []
 
     def route(_workspace, _token, prompt, _models, _provider=None, **_kwargs):
@@ -1383,7 +1511,7 @@ def test_handoff_without_pricing_context_answers_standing(monkeypatch):
 
     _prompt_routing_on(monkeypatch)
     monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, raising=False)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     monkeypatch.setattr(
         prompt_route_module,
         "prompt_route_decision",
@@ -1415,7 +1543,7 @@ def test_expensive_pick_runs_the_turn_native(monkeypatch, agent):
 
     _prompt_routing_on(monkeypatch)
     _priced_root(monkeypatch, agent)
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     # The root's own model as the pick: never cheaper than half of itself.
     pick = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
 
@@ -1498,7 +1626,7 @@ def test_unpriced_pick_answers_standing(monkeypatch, agent):
     }
     pricing.write_price_cache(cache, priced)
     monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
-    monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
 
     def route(_workspace, _token, _prompt, _models, _provider=None, **_kwargs):
         return routing.RoutingDecision(model=_routed_pick(agent)), None
@@ -1536,7 +1664,7 @@ def _stub_router(monkeypatch, agent: str, model: str) -> list[str]:
         calls.append(prompt)
         return routing.RoutingDecision(model=model), None
 
-    monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *args, **_k: "token")
+    monkeypatch.setattr(prompt_route, "router_hook_token", lambda *args, **_k: "token")
     if agent == AGENT_CLAUDE:
         monkeypatch.setattr(v2, "request_claude_routing_decision", route)
     else:
@@ -1972,7 +2100,7 @@ def test_prompt_route_revision_failed_route_answers_standing(monkeypatch, agent,
             monkeypatch.setattr(v2, "request_claude_routing_decision", raising_router)
         else:
             monkeypatch.setattr(codex_routing, "request_routing_decision", raising_router)
-        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *args, **_k: "token")
+        monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *args, **_k: "token")
     else:
         calls = _stub_router(monkeypatch, agent, "system.ai.gpt-6-luna")
     payload = _prompt_event()
@@ -2075,7 +2203,7 @@ def test_legacy_no_selector_v2_orchestrator_session_routes_prompts(monkeypatch, 
     [
         config.SUBAGENT_ORCH_V0,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
-        config.DEFAULT_ENABLED_VERSION,
+        config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
     ],
 )
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -2117,6 +2245,30 @@ def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, age
         assert orchestrator.CONTEXT_ID_PREFIX in additional
         assert orchestrator.PROMPT_DELEGATE_CONTEXT[agent] not in additional
         assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
+
+
+def test_claude_launch_without_route_options_routes_no_prompt_and_pins_nothing(monkeypatch):
+    """A Claude launch without route options routes no prompt and pins no pick.
+
+    The root keeps its standing delivery and gets no instruction of any kind.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    calls = _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    output = orchestrator.hook_output(payload, agent=AGENT_CLAUDE, launch=None)
+    assert calls == []
+    assert not orchestrator._prompt_route_claimed(payload)
+    assert not orchestrator._session_file(payload, "pick").exists()
+    assert output is not None
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    for instruction in (
+        orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE],
+        orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+        *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
+    ):
+        assert instruction not in additional
+    assert orchestrator.CONTEXT_ID_PREFIX in additional
 
 
 def test_routing_off_codex_prompt_gets_no_unrouted_instruction(monkeypatch):
@@ -2269,3 +2421,10 @@ def test_first_prompt_explanation_reaches_codex_owner(monkeypatch, tmp_path):
     assert record["explanation"] == explanation
     assert explanation["summary"] in output["hookSpecificOutput"]["additionalContext"]
     assert record["decision_id"] in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_codex_wait_guidance_caps_time_and_reports_timeout():
+    assert str(cli.CODEX_MAX_WAIT_MS) in SHIPPED_SKILL
+    assert "status line" in SHIPPED_SKILL
+    assert "elapsed" in SHIPPED_SKILL
+    assert "Use the maximum documented wait duration" not in SHIPPED_SKILL

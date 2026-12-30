@@ -42,6 +42,7 @@ from ucode.agents.desktop.claude import (
     configure_claude_desktop as write_claude_desktop_profile,
 )
 from ucode.agents.desktop.cowork import configure_code, configure_cowork, revert_code, revert_cowork
+from ucode.agents.desktop.cursor_ide import revert_cursor_ide
 from ucode.config_io import is_dry_run
 from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
@@ -394,7 +395,12 @@ def revert_claude_desktop_mdm() -> str:
 def revert_desktop() -> str:
     if sys.platform not in ("darwin", "win32", "linux") or is_dry_run():
         return "unchanged"
-    results = [revert_claude_code_plugin(), revert_claude_cowork(), revert_claude_desktop_mdm()]
+    results = [
+        revert_claude_code_plugin(),
+        revert_claude_cowork(),
+        revert_claude_desktop_mdm(),
+        revert_cursor_ide(),
+    ]
     if claude_desktop_directory() is None:
         if "failed" in results:
             return "failed"
@@ -852,9 +858,10 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
     )
     print_note(
         "In the GitHub Copilot app: open it, or quit and reopen it if it's open (a new chat "
-        "doesn't load ug's plugin). It restarts once by itself to load the models; then open the "
-        "model picker -> Model > and choose one marked "
-        "(Databricks). Run `ug status` with the app open to check they arrived."
+        "doesn't load ug's plugin). It then restarts once by itself to load the models (on "
+        "Windows it can't: quit and reopen it yourself once more for their names and icons). "
+        "Then open the model picker -> Model > and choose one marked (Databricks). Run "
+        "`ug status` with the app open to check they arrived."
     )
     if name := _managed_default_display_name(state, catalog, desired):
         print_note(
@@ -1099,7 +1106,8 @@ def _copilot_app_refusal(
 _COPILOT_APP_NOT_REGISTERED = (
     "ug's plugin is installed, but the GitHub Copilot app has no Databricks models yet. Start a "
     "chat in the app (allow unity-gateway if the app asks to run it); the app then restarts once "
-    "to load them. If `ug status` still says not registered, run `ug doctor`."
+    "by itself to load them (on Windows it can't: quit and reopen it yourself once more). If "
+    "`ug status` still says not registered, run `ug doctor`."
 )
 
 

@@ -16,12 +16,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.integration.utils.model_names import PUBLIC_MODEL_FAMILIES
+from tests.validation_trace import ValidationTraceServer
 from ucode import metrics
 from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
+    bare_model_name,
     build_shared_base_urls,
     discover_model_services,
     get_databricks_token,
+    list_model_service_entries,
 )
 from ucode.ui import normalize_workspace_url
 
@@ -141,15 +145,16 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_PROMPT_CACHING_1H",
         "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
+        "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
         "ENABLE_SMART_ROUTING_EFFORT",
-        "ENABLE_SMART_ROUTING_SAVINGS",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
         "ENABLE_SMART_ROUTING_V2",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
+        "ISAAC_REQUEST_TAG_EXTRAS",
         ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
         "ISAAC_SMART_ROUTER_FEEDBACK",
         "OAUTH_TOKEN",
@@ -180,6 +185,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS",
         "UG_CLAUDE_DEFAULT_MODEL",
         "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL",
+        "UG_CLAUDE_RESERVED_HEADERS",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
         "UG_CODEX_CALLER_OWNS_APP_SERVER",
         "UG_CODEX_MODEL_PROVIDER_SERVICE",
@@ -202,6 +208,18 @@ def _isolate_product_selectors(monkeypatch, request):
         # Track absence too: product code can set these without going through monkeypatch.
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_codex_launch_header_variables(monkeypatch):
+    # A Codex launch sets one numbered variable per UG_HEADERS header, so no fixed list names them.
+    prefix = "UG_CODEX_LAUNCH_HEADER_"
+    for name in [name for name in os.environ if name.startswith(prefix)]:
+        monkeypatch.delenv(name)
+    yield
+    # Product code writes directly to os.environ, outside monkeypatch's tracking.
+    for name in [name for name in os.environ if name.startswith(prefix)]:
+        os.environ.pop(name)
 
 
 @pytest.fixture(autouse=True)
@@ -247,18 +265,6 @@ def _isolate_override_resolve(monkeypatch):
     monkeypatch.setattr(managed_config_mod, "_requested_target", None)
     monkeypatch.setattr(managed_config_mod, "_requested_force_agent_config", False)
     monkeypatch.delenv("UG_FORCE_AGENT_CONFIG", raising=False)
-
-
-@pytest.fixture()
-def query_rates_flag_off(monkeypatch):
-    """Model the endpoint-rates query with its server-side flag off: it answers 404."""
-    import ucode.databricks as databricks_mod
-
-    monkeypatch.setattr(
-        databricks_mod,
-        "_http_post_json",
-        lambda *_args, **_kwargs: (None, "HTTP 404 Not Found"),
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -450,7 +456,11 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import claude as claude_mod
     from ucode.agents import codex as codex_mod
     from ucode.agents import copilot as copilot_mod
+    from ucode.agents import gemini as gemini_mod
     from ucode.agents import genie as genie_mod
+    from ucode.agents import kilo as kilo_mod
+    from ucode.agents import opencode as opencode_mod
+    from ucode.agents import pi as pi_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
@@ -497,6 +507,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(session_log_mod, "LOG_DIR", state_dir / "smart-router" / "sessions")
     monkeypatch.setattr(cowork_mod, "_code_config_root", lambda: tmp_path / ".claude")
     monkeypatch.setattr(agents_mod, "_vscode_with_copilot", True)
+    monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
     # Nor may any test touch the developer's shell profiles.
     monkeypatch.setattr(copilot_app_tracing_mod, "_home", lambda: tmp_path / "home")
     monkeypatch.setattr(
@@ -537,6 +548,29 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         lambda insiders: tmp_path / "vscode-user" / ("Code - Insiders" if insiders else "Code"),
     )
     monkeypatch.setattr(desktop_auth_mod, "_AUTH_LOCK_PATH", state_dir / "claude-desktop-auth.lock")
+    # Revert edits these agents' configs and backups, whichever agent a test is about.
+    for module, names in (
+        (
+            kilo_mod,
+            ("KILO_XDG_CONFIG_HOME", "KILO_CONFIG_DIR", "KILO_CONFIG_PATH", "KILO_BACKUP_PATH"),
+        ),
+        (opencode_mod, ("OPENCODE_XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR")),
+        (opencode_mod, ("OPENCODE_CONFIG_PATH", "OPENCODE_BACKUP_PATH")),
+        (gemini_mod, ("GEMINI_ENV_PATH", "GEMINI_BACKUP_PATH")),
+        (pi_mod, ("PI_UCODE_HOME", "PI_CONFIG_DIR", "PI_CONFIG_PATH", "PI_BACKUP_PATH")),
+        (pi_mod, ("PI_SETTINGS_PATH", "PI_SETTINGS_BACKUP_PATH")),
+        (copilot_mod, ("COPILOT_ENV_PATH", "COPILOT_BACKUP_PATH")),
+        (claude_mod, ("CLAUDE_SETTINGS_PATH", "CLAUDE_BACKUP_PATH")),
+        (codex_mod, ("CODEX_CONFIG_PATH", "CODEX_BACKUP_PATH")),
+        (codex_mod, ("LEGACY_CODEX_CONFIG_PATH", "LEGACY_CODEX_BACKUP_PATH")),
+    ):
+        for name in names:
+            path = getattr(module, name)
+            isolated = tmp_path / path.relative_to(Path.home())
+            monkeypatch.setattr(module, name, isolated)
+            for key in ("config_path", "backup_path"):
+                if module.SPEC[key] == path:
+                    monkeypatch.setitem(module.SPEC, key, isolated)
     # Antigravity's customization root is shared with the developer's Antigravity app and CLI.
     agy_dir = tmp_path / ".gemini" / "config"
     for name, path in (
@@ -619,6 +653,14 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
             managed_files_mod.OS.MACOS: tmp_path / "Library" / "kilo" / "kilo.json",
         },
     )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "OPENCODE_SYSTEM_CONFIG_PATHS",
+        {
+            managed_files_mod.OS.LINUX: tmp_path / "etc" / "opencode" / "opencode.json",
+            managed_files_mod.OS.MACOS: tmp_path / "Library" / "opencode" / "opencode.json",
+        },
+    )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
     monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)
@@ -690,8 +732,6 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.delenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", raising=False)
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-    # Savings stays off unless a test explicitly enables it.
-    monkeypatch.delenv("ENABLE_SMART_ROUTING_SAVINGS", raising=False)
     # On Windows, resolve_command swaps a bare program name for whatever `shutil.which`
     # finds on the developer's PATH (e.g. a real `codex.CMD`). Rebind only the compatibility
     # helper's `shutil` so argv stays host-independent; helper tests patch `which` explicitly.
@@ -739,6 +779,8 @@ def e2e_state_for(workspace: str) -> dict:
     ``e2e_state`` fixture query the live catalogs once. Keyed on the workspace only: a bearer
     command mints a fresh token per call, so a token key would miss and fetch a second snapshot.
     A failed fetch raises and is not cached."""
+    from ucode.agents.copilot import build_copilot_catalog
+
     token = get_databricks_token(workspace)
     # UC model services, like `ug configure`: new models answer only to their `system.ai.*` names.
     claude_models, codex_models, gemini_models, _, _ = discover_model_services(workspace, token)
@@ -749,8 +791,21 @@ def e2e_state_for(workspace: str) -> dict:
     if gemini_models:
         opencode_models["gemini"] = gemini_models
 
+    # The models Copilot offers because of their listing, not their name. Test ids are public in CI
+    # logs, so leave out models without a publicly named family.
+    # An empty listing is None, which fails Copilot's cases and no other agent's.
+    entries, _ = list_model_service_entries(workspace, token)
+    copilot_listed_models = None
+    if entries:
+        copilot_listed_models = [
+            model.id
+            for model in build_copilot_catalog(entries)
+            if model.from_listing and bare_model_name(model.id).startswith(PUBLIC_MODEL_FAMILIES)
+        ]
+
     return {
         "workspace": workspace,
+        "copilot_listed_models": copilot_listed_models,
         "claude_models": claude_models,
         "gemini_models": gemini_models,
         "codex_models": codex_models,
@@ -979,10 +1034,17 @@ def stallable_router(metrics_recorder):
     answers at once. A stalled response still completes later, so its attempt and any late
     status annotation are observable. ``stalls["validate_status"]`` lists per-validate-request
     response statuses (200 once the list is exhausted). ``routes:select`` always answers with
-    a selection. Teardown hurries every in-flight response and waits for it, so a stalled
-    probe cannot record into a later test.
+    a selection. ``stalls["diagnostics"]()`` returns bounded server-side milestones.
+    Teardown hurries every in-flight response and waits for it, so a stalled probe cannot
+    record into a later test.
     """
-    stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": []}
+    stalls = {
+        "validations": [],
+        "release": Event(),
+        "hurry": Event(),
+        "validate_status": [],
+        "validation_events": [],
+    }
     requests = []
     completions = []
     validate_completions = []
@@ -991,13 +1053,17 @@ def stallable_router(metrics_recorder):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):
+            validate = self.path.endswith("routes:validate")
+            if validate:
+                self.server.record("headers_received")
             self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(self.path)
-            validate = self.path.endswith("routes:validate")
             done = Event()
             completions.append(done)
             if validate:
                 validate_completions.append(done)
+                stalls["validation_events"].append(("request_received", time.monotonic()))
+                self.server.record("request_received")
             try:
                 stalled = validate and bool(stalls["validations"])
                 pace = stalls["validations"].pop(0) if stalled else 0
@@ -1032,12 +1098,16 @@ def stallable_router(metrics_recorder):
                 else:
                     self.wfile.write(body)
             finally:
+                if validate:
+                    stalls["validation_events"].append(("response_ended", time.monotonic()))
+                    self.server.record("response_ended")
                 done.set()
 
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ValidationTraceServer(("127.0.0.1", 0), Handler)
+    stalls["diagnostics"] = server.diagnostics
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield requests, f"http://127.0.0.1:{server.server_port}", stalls

@@ -28,13 +28,16 @@ from ucode.state import save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 
 from . import opencode_family
-from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
+from .args import LaunchOptions, has_explicit_model_arg
+from .provider_models import ProviderModels
 
 KILO_XDG_CONFIG_HOME = APP_DIR / "kilo-xdg"
 KILO_CONFIG_DIR = KILO_XDG_CONFIG_HOME / "kilo"
 KILO_CONFIG_PATH = KILO_CONFIG_DIR / "kilo.json"
 KILO_BACKUP_PATH = APP_DIR / "kilo-config.backup.json"
 KILO_AUTH_PLUGIN_PATH = KILO_CONFIG_DIR / "plugin" / "ucode-auth.js"
+# Kilo deep-merges this JSON over its config files; it ignores OpenCode's name for it.
+KILO_CONFIG_CONTENT_ENV_VAR = "KILO_CONFIG_CONTENT"
 KILO_NPM_PACKAGE = "@kilocode/cli"
 # Minimum Kilo version based on tests is 7.3.1
 MINIMUM_KILO_VERSION = (7, 3, 1)
@@ -53,7 +56,7 @@ PROVIDER_KEYS: list[list[str]] = opencode_family.provider_keys()
 
 _SETTINGS = opencode_family.FamilySettings(
     display="Kilo",
-    default_model_state_key=None,
+    default_model_state_key="kilo_default_model",
     empty_models_hint=(
         "Run `ug configure --agent kilo` to discover models, then choose a "
         "discovered model id or pass a provider/model selector."
@@ -103,6 +106,8 @@ def render_overlay(
     token: str,
     opencode_base_urls: dict[str, str],
     opencode_models: dict[str, list[str]],
+    *,
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for kilo.json."""
     return opencode_family.render_overlay(
@@ -112,6 +117,7 @@ def render_overlay(
         opencode_models,
         user_agent=ucode_user_agent(ug_version(), f"kilo/{agent_version('kilo')}"),
         limits={"oss": model_token_limits},
+        provider_models=provider_models,
     )
 
 
@@ -119,6 +125,8 @@ def write_tool_config(
     state: dict,
     model: str,
     token: str | None = None,
+    *,
+    provider_models: ProviderModels | None = None,
 ) -> tuple[dict, str]:
     result = opencode_family.write_tool_config(
         _SETTINGS,
@@ -132,6 +140,7 @@ def write_tool_config(
         write_auth_plugin=write_auth_plugin,
         save_state=save_state,
         build_base_urls=build_opencode_base_urls,
+        provider_models=provider_models,
     )
     if explicit_managed_writes():
         # Local import: published_agent_config imports the agents package while it loads.
@@ -142,6 +151,15 @@ def write_tool_config(
 
 
 build_mcp_server_entry = opencode_family.build_mcp_server_entry
+
+
+def prepare_config_revert() -> None:
+    """Leave only the user's own settings for revert to restore; ug's config holds a token."""
+    opencode_family.prepare_config_revert(
+        KILO_CONFIG_PATH,
+        KILO_BACKUP_PATH,
+        KILO_CONFIG_PATH.parent / "plugin" / KILO_AUTH_PLUGIN_PATH.name,
+    )
 
 
 def write_mcp_server_config(name: str, argv: list[str]) -> bool:
@@ -165,11 +183,13 @@ def default_model(state: dict) -> str | None:
     return opencode_family.default_model(_SETTINGS, state)
 
 
-def _configure_launch(state: dict, model: str | None = None) -> str:
-    model = model or default_model(state)
+def _configure_launch(
+    state: dict, model: str | None = None, provider_models: ProviderModels | None = None
+) -> str:
+    model = model or (provider_models.start if provider_models else default_model(state))
     if not model:
         raise RuntimeError("No Kilo model is configured.")
-    _, token = write_tool_config(state, model)
+    _, token = write_tool_config(state, model, provider_models=provider_models)
     return token
 
 
@@ -183,15 +203,16 @@ def build_runtime_env(token: str, state: dict | None = None) -> dict[str, str]:
     # Note: KILO_CONFIG merely MERGES on top of the real config (not exclusive), so
     # it is not used for isolation.
     env["XDG_CONFIG_HOME"] = str(KILO_XDG_CONFIG_HOME)
+    opencode_family.set_launch_header_config(
+        _SETTINGS.display, KILO_CONFIG_PATH, env, KILO_CONFIG_CONTENT_ENV_VAR
+    )
     return env
 
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch Kilo with the selected model and on-demand token refresh."""
-    model = explicit_model_arg_value(tool_args) or options.user_pinned_model
-    if model is not None:
-        model = resolve_explicit_model(model, state)
-    token = _configure_launch(state, model)
+    tool_args, model = opencode_family.launch_model(_SETTINGS, state, tool_args, options)
+    token = _configure_launch(state, model, options.provider_models)
     env = build_runtime_env(token, state)
 
     if model is not None and not has_explicit_model_arg(tool_args):

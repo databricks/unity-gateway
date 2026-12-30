@@ -1,10 +1,15 @@
 import type { AgentInfo, EngineInterface, On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
+import { conversationId, mockStore } from './mock-store.ts';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
-import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
+import { FEEDBACK_OUTDATED_ISAAC_CAUSE, parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 import { offReplies, observationContract } from './observation-contract.ts';
-import { envBool, ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
+import {
+  envBool, ROUTING_CONTROL_KEYS, SAVED_OFF_KEY_PREFIX, SAVED_OFF_READ_WARNING, SAVED_OFF_RESTORE_WARNING,
+  SAVED_OFF_SAVE_WARNING,
+} from '../hooks/constants.ts';
+import { sessionControlsPath } from '../hooks/routing-state.ts';
 import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
@@ -16,9 +21,13 @@ const ROUTED = {
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
-function setup(on: On, { launched = true } = {}) {
-  on('session.id', () => ({ value: 'session-1' }));
+
+function setup(on: On, { launched = true, failReadsInitially = false, savedOff = false } = {}) {
+  let sessionId = conversationId();
+  const firstSessionId = sessionId;
+  on('session.id', () => ({ value: sessionId }));
   on('fs.exists', () => ({ value: false }));
+  const { store, failRead, failWrite } = mockStore(on, savedOff ? {[`${SAVED_OFF_KEY_PREFIX}${sessionId}`]: true} : {}, {read: failReadsInitially});
 
   // A routed launch puts its flags in the environment; session.start reads them back
   // so a reload keeps the toggle the session last applied.
@@ -36,7 +45,10 @@ function setup(on: On, { launched = true } = {}) {
     env[e.name] = e.value;
     return { value: undefined };
   });
-  return { env, writes };
+  return {
+    env, writes, store, sessionId: firstSessionId, resume: (id: string) => { sessionId = id; },
+    failReads: failRead, failWrites: failWrite,
+  };
 }
 
 test('session start moves only the routing flags and forwards the event and result', { options: ROUTED }, async ($, on) => {
@@ -80,6 +92,182 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect((await $.command.run({ command: 'effort', args: 'high' })).text).toBe('native effort high');
   expect(commands).toEqual([{ command: 'model', args: 'sonnet' }, { command: 'effort', args: 'high' }]);
   expect(registered).not.toContain('auto');
+});
+
+test('an unavailable saved choice preserves startup normalization and warns', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on, {failReadsInitially: true});
+  env.ENABLE_SMART_ROUTING_V2 = '1';
+  const logs: string[] = [];
+  on('ui.log', (_, e) => { logs.push(e.text); return {value: undefined}; });
+  on('session.start', () => ({cwd: '/resolved-work'}));
+
+  expect(await $.session.start(start)).toEqual({cwd: '/resolved-work'});
+  expect(env.ENABLE_SMART_ROUTING_V2).toBe('0');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(logs).toContain(SAVED_OFF_READ_WARNING);
+});
+
+test('a failed saved-OFF restore warns, still restores later, and retries on the next start', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on, {savedOff: true});
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  const logs: string[] = [];
+  on('ui.log', (_, e) => { logs.push(e.text); return {value: undefined}; });
+  let exitCode = 1;
+  on('process.run', () => ({value: {exitCode, stdout: '', stderr: 'boom'}}));
+  on('session.start', () => ({cwd: '/resolved-work'}));
+  env.ENABLE_SMART_ROUTING_V2 = '1';
+
+  expect(await $.session.start(start)).toEqual({cwd: '/resolved-work'});
+  expect(logs).toContain(SAVED_OFF_RESTORE_WARNING);
+  // The launch setting is still normalized, exactly as without a saved OFF.
+  expect(env.ENABLE_SMART_ROUTING_V2).toBe('0');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+
+  // A same-id start (a compact) retries the restore instead of giving up.
+  exitCode = 0;
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+});
+
+test('a failed restore of another conversation does not hide a later resume of the last one', { options: ROUTED }, async ($, on) => {
+  const { env, store, resume, sessionId: idB } = setup(on, {savedOff: true});
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  let exitCode = 0;
+  on('process.run', () => ({value: {exitCode, stdout: '', stderr: ''}}));
+  on('session.start', () => ({cwd: '/work'}));
+
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+
+  // In-TUI /resume of A, whose saved OFF fails to apply, keeps the launch setting.
+  Object.assign(env, ROUTED);
+  const idA = conversationId();
+  store[`${SAVED_OFF_KEY_PREFIX}${idA}`] = true;
+  exitCode = 1;
+  resume(idA);
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+
+  // Resuming B is a real resume, not a /compact of B, so its saved OFF applies again.
+  exitCode = 0;
+  resume(idB);
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+});
+
+test('resuming A, then B, then A again restores A\'s saved OFF', { options: ROUTED }, async ($, on) => {
+  const { env, sessionId: idA, resume } = setup(on, {savedOff: true});
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  const runs: string[][] = [];
+  on('process.run', (_, e) => { runs.push([...e.argv]); return {value: {exitCode: 0, stdout: '', stderr: ''}}; });
+  on('session.start', () => ({cwd: '/work'}));
+
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+
+  // B has no saved OFF, so it keeps the process's current routing, as on main.
+  const afterA = runs.length;
+  resume(conversationId());
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(runs.length).toBe(afterA);
+
+  // Routing was turned back on (for example by a skill); an in-process /resume of A restores its saved OFF.
+  Object.assign(env, ROUTED);
+  resume(idA);
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(runs.length).toBeGreaterThan(afterA);
+  expect(runs.at(-1)).toContain('--disable-smart-routing');
+});
+
+test('a failed read of another conversation does not hide a return to the last one', { options: ROUTED }, async ($, on) => {
+  const { env, failReads, resume, sessionId: idA } = setup(on, {savedOff: true});
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  on('process.run', () => ({value: {exitCode: 0, stdout: '', stderr: ''}}));
+  on('session.start', () => ({cwd: '/work'}));
+
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+
+  // Routing was turned back on in-process; B's saved choice cannot be read.
+  Object.assign(env, ROUTED);
+  failReads(true);
+  resume(conversationId());
+  await $.session.start(start);
+
+  // Returning to A is a real resume, not a /compact of A, so its saved OFF applies again.
+  failReads(false);
+  resume(idA);
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+});
+
+for (const action of ['off', 'on']) {
+  test(`a denied store write still applies ${action} and warns that the choice was not saved`, { options: ROUTED }, async ($, on) => {
+    const { env, failWrites } = setup(on);
+    env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+    env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+    const logs: string[] = [];
+    on('ui.log', (_, e) => { logs.push(e.text); return {value: undefined}; });
+    on('process.run', () => ({value: {exitCode: 0, stdout: '', stderr: ''}}));
+    on('session.start', () => ({cwd: '/work'}));
+    await $.session.start(start);
+    if (action === 'on') await $.command.run({ command: 'smart-router', args: 'off' });
+    failWrites(true);
+    logs.length = 0;
+
+    const reply = await $.command.run({ command: 'smart-router', args: action });
+    expect(reply.text).toBe(action === 'off' ? 'Smart Router is off' : 'Smart Router is on');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(action === 'off' ? '0' : '1');
+    expect(logs).toContain(SAVED_OFF_SAVE_WARNING);
+  });
+}
+
+test('an Auto launch ignores a saved OFF', {
+  options: { ...ROUTED, ENABLE_SMART_ROUTER_AUTO_MODE: '1', autoPicker: JSON.stringify({
+    model: 'ug-auto-sonnet', mainModel: 'claude-sonnet-4-6', description: 'Auto', storeKey: 'main-model',
+    models: [{ model: 'claude-sonnet-4-6', label: 'Sonnet', autoModel: 'ug-auto-sonnet' }],
+  }) },
+}, async ($, on) => {
+  const { env } = setup(on, {savedOff: true});
+  env.ENABLE_SMART_ROUTER_AUTO_MODE = '1';
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  const runs: string[][] = [];
+  on('process.run', (_, e) => { runs.push([...e.argv]); return {value: {exitCode: 0, stdout: '', stderr: ''}}; });
+  on('session.start', () => ({cwd: '/work'}));
+  on('command.register', () => ({value: undefined}));
+  on('command.run', () => ({value: {}}));
+  on('session.model', () => ({value: 'ug-auto-sonnet'}));
+
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(runs.filter(argv => argv.includes('--disable-smart-routing'))).toEqual([]);
+});
+
+test('a compact or reload start does not re-apply a saved OFF after routing was turned back on', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on, {savedOff: true});
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  const runs: string[][] = [];
+  on('process.run', (_, e) => { runs.push([...e.argv]); return {value: {exitCode: 0, stdout: '', stderr: ''}}; });
+  on('session.start', () => ({cwd: '/work'}));
+
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(runs).toHaveLength(1);
+
+  // A skill or CLI toggle turns routing back on; the store cannot see it.
+  env.ENABLE_SMART_ROUTING_V2 = ROUTED.ENABLE_SMART_ROUTING_V2;
+  env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY;
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
+  expect(runs).toHaveLength(1);
 });
 
 test('a toggle moves the flags and never the protected body', { options: { ...ROUTED, ENABLE_SMART_ROUTING_EFFORT: '1' } }, async ($, on) => {
@@ -225,6 +413,77 @@ test('the hint row reads ON or OFF from each toggle through the second turn', { 
       await $.turn.complete({ answer: 'done' });
       expect(await hint()).toBe(expected);
     }
+  }
+});
+
+const SESSION_OFF = JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' });
+
+test('under an agent-view launch the hint row follows each session\'s own controls', { options: ROUTED }, async ($, on) => {
+  const { env, resume, sessionId } = setup(on);
+  const { tails } = engine(on, env);
+  env.UCODE_SESSION_CONTROLS_DIR = '/session/sessions';
+  const files: Record<string, string> = {
+    '/session/env.json': '{}',
+    [`/session/sessions/${sessionId}.json`]: SESSION_OFF,
+    '/session/sessions/sibling.json': '{}',
+  };
+  on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }));
+  const hint = () => hintTail($, tails);
+
+  // This session turned routing off; a sibling under the same launch did not.
+  expect(await hint()).toBe('smart router OFF');
+  resume('sibling');
+  expect(await hint()).toBe('smart router ON');
+  // A session with no file of its own follows the launch's defaults.
+  files['/session/env.json'] = SESSION_OFF;
+  resume('fresh-session');
+  expect(await hint()).toBe('smart router OFF');
+  // An id that is not a plain token never leaves the directory; the launch's file answers.
+  files['/session/env.json'] = '{}';
+  resume('../../env');
+  expect(await hint()).toBe('smart router ON');
+});
+
+test('a launch without a controls directory keeps one switch for every session', { options: ROUTED }, async ($, on) => {
+  const { env, resume, sessionId } = setup(on);
+  const { tails } = engine(on, env);
+  const files: Record<string, string> = {
+    '/session/env.json': SESSION_OFF,
+    [`/session/sessions/${sessionId}.json`]: '{}',
+  };
+  const reads: string[] = [];
+  on('fs.read', ($, e) => { reads.push(e.path); return e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }; });
+
+  expect(await hintTail($, tails)).toBe('smart router OFF');
+  resume('sibling');
+  expect(await hintTail($, tails)).toBe('smart router OFF');
+  expect(reads.every(path => path === '/session/env.json')).toBe(true);
+});
+
+test('the toggle names its session to the controls command, so the command writes that session\'s file', { options: ROUTED }, async ($, on) => {
+  const { env, sessionId } = setup(on);
+  mock.clock(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  const children: { argv: readonly string[]; env: Record<string, string> | undefined }[] = [];
+  on('process.run', ($, e) => { children.push({ argv: e.argv, env: e.init?.env }); return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  await $.command.run({ command: 'smart-router', args: 'on' });
+
+  const controls = children.filter(child => child.argv.some(arg => arg.endsWith('smart-routing')));
+  expect(controls.length).toBeGreaterThan(0);
+  expect(controls.every(child => child.env?.CLAUDE_CODE_SESSION_ID === sessionId)).toBe(true);
+});
+
+test('a session id builds a controls path only from a plain token under an absolute directory', () => {
+  expect(sessionControlsPath('/launch/sessions', 'a1b2-C3_d4')).toBe('/launch/sessions/a1b2-C3_d4.json');
+  expect(sessionControlsPath('C:\\launch\\sessions\\', 'abc')).toBe('C:\\launch\\sessions/abc.json');
+  for (const id of ['../escape', 'a/b', 'a\\b', '..', '.hidden', '', 'x'.repeat(101), undefined, 7]) {
+    expect(sessionControlsPath('/launch/sessions', id)).toBeUndefined();
+  }
+  for (const directory of ['', 'relative/sessions', '0', undefined, null]) {
+    expect(sessionControlsPath(directory, 'abc')).toBeUndefined();
   }
 });
 
@@ -538,7 +797,7 @@ test('subagent routing guidance preserves the host description and is absent whe
   expect((await describe()).description).toBe(host);
 });
 
-const NATIVE_OFF = ['/ug/python', '-m', 'ucode.smart_routing.session_env', '--disable-smart-routing'];
+const NATIVE_OFF = ['/ug/python', '-P', '-m', 'ucode.smart_routing.session_env', '--disable-smart-routing'];
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
 // Only the native engine's process, environment and UI boundaries are replaced.
 type FeedbackSessionOptions = {
@@ -555,7 +814,7 @@ function feedbackSession(
   on: On,
   { environment = {}, offExitCode = 0, offStderr = '', offAlreadyChanged = false, offReply, collector = 'ready', onCommit }: FeedbackSessionOptions = {},
 ) {
-  const { env, writes } = setup(on);
+  const { env, writes, sessionId } = setup(on);
   Object.assign(env, {
     ISAAC_SMART_ROUTER_FEEDBACK: '1',
     UCODE_SMART_ROUTER_PYTHON: '/ug/python',
@@ -620,7 +879,7 @@ function feedbackSession(
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  return { env, writes, controls, runs, logs, debugLogs, panes, observations, handoffs, feedbackEnvironments, controlTimeouts,
+  return { sessionId, env, writes, controls, runs, logs, debugLogs, panes, observations, handoffs, feedbackEnvironments, controlTimeouts,
     setOffExitCode: (code: number) => { offExitCode = code; },
     setOffError: (error?: Error) => { offError = error; } };
 }
@@ -667,7 +926,7 @@ test('off uses an observed prompt without inspecting the session', { options: WI
 
 for (const mode of ['direct', 'omni']) {
   test(`off in ${mode} queues evidence without a form`, { options: WITH_ISAAC }, async ($, on) => {
-    const { env, runs, panes, observations, handoffs } = feedbackSession(on, { environment: { ISAAC_LAUNCH_MODE: mode } });
+    const { env, runs, panes, observations, handoffs, sessionId } = feedbackSession(on, { environment: { ISAAC_LAUNCH_MODE: mode } });
     expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
     expect(panes).toEqual([]);
@@ -676,7 +935,7 @@ for (const mode of ['direct', 'omni']) {
     expect(Object.keys(observations[0].payload).sort()).toEqual([...observationContract.fields].sort());
     expect(observations[0].payload.schema_version).toBe(observationContract.schema_version);
     expect(observations[0].payload.trigger).toBe(observationContract.trigger);
-    expect(observations[0].payload.session_id).toBe('session-1');
+    expect(observations[0].payload.session_id).toBe(sessionId);
     expect('message' in observations[0].payload).toBe(false);
     expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
     expect(observations[0].env.UCODE_SESSION_ENV_FILE).toBe('');
@@ -799,7 +1058,6 @@ test('off freezes routing context before clearing the environment', { options: W
   ));
   const { env, observations } = feedbackSession(on, { environment: routingContext });
   await $.command.run({ command: 'smart-router', args: 'off' });
-  expect(env.ENABLE_SMART_ROUTING_SAVINGS).toBe('0');
   expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('0');
   expect(observations).toHaveLength(1);
   expect(observations[0].env).toMatchObject(routingContext);
@@ -985,9 +1243,9 @@ for (const [enabled, skip, disabled] of [
 }
 
 test('an installed skill replaces the orchestrator advice with the routing guidance', { options: RECORDED }, async ($, on) => {
-  setup(on);
+  const { sessionId } = setup(on);
   let installed = false;
-  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: sessionId, transcript: `/projects/p/${sessionId}.jsonl` }) : '{}' }));
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
   const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
@@ -1015,11 +1273,11 @@ test('an unreadable or foreign installed-skill record keeps the orchestrator adv
 });
 
 test('a record reset to not installed restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
-  setup(on);
+  const { sessionId } = setup(on);
   let installed = true;
   on('fs.read', ($, e) => {
     if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
-    return { value: JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+    return { value: JSON.stringify({ installed, session_id: sessionId, transcript: `/projects/p/${sessionId}.jsonl` }) };
   });
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
@@ -1030,10 +1288,10 @@ test('a record reset to not installed restores the orchestrator advice', { optio
 });
 
 test('a step after the record changes refreshes the Agent description', { options: RECORDED }, async ($, on) => {
-  setup(on);
+  const { sessionId } = setup(on);
   let installed = false;
   let invalidations = 0;
-  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1' }) : '{}' }));
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: sessionId }) : '{}' }));
   on('ui.invalidate', { event: 'tool.describe' }, () => { invalidations += 1; return { value: undefined }; });
   on('turn.step', async function* ($, e) {
     return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
@@ -1049,12 +1307,12 @@ test('a step after the record changes refreshes the Agent description', { option
 });
 
 test('a removed installed-skill record restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
-  setup(on);
+  const { sessionId } = setup(on);
   let present = true;
   on('fs.read', ($, e) => {
     if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
     if (!present) throw new Error('no such record');
-    return { value: JSON.stringify({ installed: true, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+    return { value: JSON.stringify({ installed: true, session_id: sessionId, transcript: `/projects/p/${sessionId}.jsonl` }) };
   });
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
@@ -1062,4 +1320,48 @@ test('a removed installed-skill record restores the orchestrator advice', { opti
   expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
   present = false;
   expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+// Isaac's stderr is never shown: a known failure maps to fixed text, and anything else names no cause.
+const openFailure = (cause?: string) => `Could not open the feedback form: could not identify the feedback target${cause ? ` (${cause})` : ''}. Retry /isaac-feedback in the Claude terminal.`;
+const directFailure = (cause?: string) => `Could not prepare feedback: could not identify the feedback target${cause ? ` (${cause})` : ''}. Nothing was uploaded; retry /isaac-feedback.`;
+for (const [index, [stderr, cause]] of ([
+  ['Usage: isaac feedback [OPTIONS]\nError: No such option: --inspect-target', FEEDBACK_OUTDATED_ISAAC_CAUSE],
+  ['\u001b[31mNo such option: --inspect-target\u001b[0m', FEEDBACK_OUTDATED_ISAAC_CAUSE],
+  ['usage: isaac feedback [-h] --inspect-target\nisaac feedback: error: unrecognized arguments: --inspect-target', FEEDBACK_OUTDATED_ISAAC_CAUSE],
+  ['invalid api key sk-ab12cd34', undefined],
+  ['inspection of --inspect-target failed', undefined],
+] as const).entries()) {
+  const openText = openFailure(cause);
+  const directText = directFailure(cause);
+  test(`inspection failure ${index} keeps the form closed and never echoes stderr`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env } = setup(on);
+    env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+    const runs: string[][] = [];
+    on('process.run', ($, e) => {
+      runs.push(e.argv);
+      return { value: { exitCode: e.argv.includes('--inspect-target') ? 1 : 0, stdout: '', stderr } };
+    });
+    on('ui.invalidate', () => ({ value: undefined }));
+    let opened = false;
+    on('ui.open', () => { opened = true; return { value: { isPlaced: true } }; });
+    const result = await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+    expect(result.text).toBe(openText);
+    expect(opened).toBe(false);
+    expect(runs.some(argv => argv.includes('--with-evidence'))).toBe(false);
+
+    const direct = await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The routed answer was wrong' });
+    expect(direct.text).toBe(directText);
+    expect(runs.some(argv => argv.includes('--with-evidence'))).toBe(false);
+  });
+}
+
+// A project package such as `types/` must not shadow the stdlib in UG's Python.
+test('every session-control Python module runs with -P before -m', { options: WITH_ISAAC }, async ($, on) => {
+  const { runs } = feedbackSession(on);
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  const python = runs.filter(argv => argv[0] === '/ug/python');
+  expect([...new Set(python.map(argv => argv[3]))].sort()).toEqual(['ucode.cli', 'ucode.smart_routing.session_env']);
+  for (const argv of python) expect(argv.slice(1, 3)).toEqual(['-P', '-m']);
 });

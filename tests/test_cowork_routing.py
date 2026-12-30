@@ -7,6 +7,8 @@ import json
 import os
 import shlex
 import sys
+import threading
+import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,6 +19,7 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
+from tests.conftest import metric_observations
 from tests.integration.utils.request_recorder import TuiRequestRecorder
 from ucode import claude_answer_delivery, cli, config_io, managed_config, state
 from ucode import databricks as db
@@ -24,9 +27,12 @@ from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import claude_config, cowork, cowork_routing
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.constants import (
+    AGENT_CLAUDE,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+    SMART_ROUTER_USAGE_BASE_URL_ENV_VAR,
 )
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
 from ucode.smart_routing import config as routing_config
 from ucode.smart_routing import orchestrator, route_validation, routing, session_log
 from ucode.workspace import activate_state, selector_headers, workspace_key
@@ -323,6 +329,18 @@ def spawn(**changes):
     return payload
 
 
+def canonical_selection(model, canonical_model):
+    """A routes:select body whose selection carries the router's canonical model id."""
+    return {
+        "route_selection": [
+            {
+                "route_option": {"model": model, "harness": "claude"},
+                "params": {"canonical_model": canonical_model},
+            }
+        ]
+    }
+
+
 def transport(selected=SONNET, *, status=200, body=None):
     requests = []
 
@@ -607,7 +625,8 @@ def test_status_uses_current_candidates_after_enabling(configured, tmp_path, mon
 
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
 @pytest.mark.parametrize("selected", [HAIKU, SONNET])
-def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool):
+@pytest.mark.parametrize("log_held", [False, True])
+def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool, log_held):
     payload = spawn(tool_name=tool)
     payload["display"] = {
         "phase": "selected",
@@ -621,8 +640,15 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
             "rationale": "Clear task target.",
         }
     )
-    with patch.object(routing.urllib.request, "urlopen", opener):
+    log = session_log.session_log_path("cowork", "session")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a") as held, patch.object(routing.urllib.request, "urlopen", opener):
+        # A held session log skips its writes inside the budget; the in-time pick still replies.
+        if log_held:
+            acquire_exclusive_file_lock(held)
+        started = time.monotonic()
         output = cowork_routing.hook_output(payload, configured)
+        assert time.monotonic() - started < cowork_routing.ROUTE_TIMEOUT_SECONDS
 
     assert output["model"] == selected
     assert output["rationale"] == "Clear task target."
@@ -634,9 +660,11 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     assert body["route_options"] == [
         {"model": model, "harness": "claude"} for model in (HAIKU, SONNET)
     ]
-    assert cowork_routing.ROUTE_TIMEOUT_SECONDS - 1 <= options["timeout"]
-    assert options["timeout"] <= cowork_routing.ROUTE_TIMEOUT_SECONDS
+    assert 0 < options["timeout"] <= cowork_routing.ROUTE_TIMEOUT_SECONDS
     assert request.get_header("X-claude-code-session-id") == "session"
+    if log_held:
+        assert session_log.read_decisions("cowork", "session") == []
+        return
     records = session_log.read_decisions("cowork", "session")
     assert len(records) == 1
     assert records[0]["selected_model"] == selected
@@ -647,14 +675,66 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     assert {key: traces[0][key] for key in payload["display"]} == payload["display"]
 
 
-def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
+def test_auth_timeout_reports_the_spawn_budget_before_selection(
+    configured, monkeypatch, metrics_recorder
+):
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.1)
+    release = Event()
+    started = Event()
+
+    def stalled_auth(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        return "token"
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", stalled_auth)
+    try:
+        output = cowork_routing.hook_output(spawn(), configured)
+        assert started.is_set()
+        assert "spawn routing timed out" in output["systemMessage"]
+        assert "model" not in output
+        # The auth exhaustion is this spawn's one routing observation: its timeout.
+        [(_, labels)] = metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
+        assert labels["operation"] == "routing_decision"
+        assert labels["continued_with_fallback"] is True
+        # Auth exhaustion ran no selection, so it publishes the failure but no duration.
+        assert not metric_observations(
+            metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS
+        )
+    finally:
+        release.set()
+
+
+def test_timeout_after_routing_turned_off_reports_nothing(configured, monkeypatch):
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.1)
+    release = Event()
+    controls = cowork_routing._controls_path(configured, spawn())
+
+    def disable_and_stall_auth(*args, **kwargs):
+        # Routing is turned off while the spawn's auth is still running.
+        config_io.atomic_write_json(controls, {cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+        release.wait(5)
+        return "token"
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", disable_and_stall_auth)
+    try:
+        # Like the selection path, a timeout that finds routing off is a quiet skip.
+        assert cowork_routing.hook_output(spawn(), configured) == {}
+    finally:
+        release.set()
+
+
+def test_classifier_slower_than_spawn_budget_falls_back(configured, monkeypatch):
+    # Long enough for the request to reach the recorder on a loaded CI runner; the
+    # classifier still blocks until teardown, so the spawn falls back.
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 1.0)
     release_response = Event()
 
     # Only the external classifier is replaced; use a real delayed HTTP response.
     class Classifier(BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
-            release_response.wait(11)
+            release_response.wait()
             body = json.dumps(
                 {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
             ).encode()
@@ -681,34 +761,79 @@ def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
             state.save_state(saved)
             payload = spawn()
             output = cowork_routing.hook_output(payload, configured)
+            # Release the blocked classifier before the recorder drains, or its exit waits out
+            # the whole drain window for the request still in flight.
+            release_response.set()
             requests = recorder.requests_after(0)
             assert requests
             for request in requests:
-                response = recorder.response_for(request)
                 assert request.path.endswith("/routes:select")
                 assert request.payload["task"]["prompt"] == payload["tool_input"]["prompt"]
                 assert {option["model"] for option in request.payload["route_options"]} == {
                     HAIKU,
                     SONNET,
                 }
-                assert response.status_code == 200
-                assert (
-                    response.payload["route_selection"][0]["route_option"]["model"]
-                    == output["model"]
-                )
     finally:
         release_response.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+    # The spawn drops a classifier response that arrives after its shared budget.
+    assert "model" not in output
+    assert "timed out" in output["systemMessage"]
+    assert not session_log.read_decisions("cowork", "session")
+
+
+def test_classifier_within_spawn_budget_records_the_decision(configured, monkeypatch):
+    # A real HTTP 200 that arrives inside the budget routes the spawn and records the
+    # decision; the recorder confirms the prompt and offered models reached the router.
+    class Classifier(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("routes:validate"):
+                body = json.dumps({"is_supported": True}).encode()
+            else:
+                body = json.dumps(
+                    {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
+                ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Classifier)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    payload = spawn()
+    try:
+        with TuiRequestRecorder(f"http://127.0.0.1:{server.server_port}") as recorder:
+            configured["workspace"] = recorder.url
+            saved = state.load_state()
+            saved["workspace"] = recorder.url
+            state.save_state(saved)
+            output = cowork_routing.hook_output(payload, configured)
+            requests = recorder.requests_after(0)
+            assert requests
+            for request in requests:
+                assert request.path.endswith(("/routes:select", "/routes:validate"))
+                if request.path.endswith("/routes:select"):
+                    assert request.payload["task"]["prompt"] == payload["tool_input"]["prompt"]
+                    assert {option["model"] for option in request.payload["route_options"]} == {
+                        HAIKU,
+                        SONNET,
+                    }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
     assert output["model"] == SONNET
-    decision = session_log.read_decisions("cowork", "session")[0]
-    assert decision["selected_model"] == SONNET
-    assert decision["tool_use_id"] == payload["tool_use_id"]
-    assert (
-        decision["prompt"]["sha256"]
-        == hashlib.sha256(requests[0].payload["task"]["prompt"].encode()).hexdigest()
-    )
+    (record,) = session_log.read_decisions("cowork", "session")
+    assert record["selected_model"] == SONNET
+    assert record["tool_use_id"] == "spawn-1"
 
 
 @pytest.mark.parametrize("agent_type", ["Explore", "Plan", "foreign:custom"])
@@ -1051,16 +1176,138 @@ def test_session_start_retries_a_transient_validation_timeout(
     ]
 
 
+def _spawn_validation_diagnostics(
+    verdict_path, started, returned, workers_checked, cached_at_return, events
+):
+    verdict = config_io.read_json_safe(verdict_path)
+    reasons = {
+        route_validation.TIMED_OUT_FAILURE_REASON: "timeout",
+        route_validation.CHECK_FAILED_REASON: "check_failed",
+        route_validation.UNREACHABLE_FAILURE_REASON: "unreachable",
+        route_validation.UNEXPECTED_RESPONSE_FAILURE_REASON: "unexpected_response",
+    }
+    reason = verdict.get("validation_failure_reason")
+    category = reasons.get(reason, "other") if isinstance(reason, str) else "none"
+    if isinstance(reason, str) and reason.startswith(
+        route_validation.HTTP_ERROR_FAILURE_REASON.split("{status}")[0]
+    ):
+        category = "http_error"
+    if verdict.get("routing_disabled") is False:
+        category = "supported"
+    elif verdict.get("routing_disabled") is True and category == "none":
+        category = "unsupported_or_other"
+
+    # CI identity and runtime versions are in this shard's unit-lifecycle.jsonl artifact.
+    return json.dumps(
+        {
+            "test": "cowork_spawn_validation_timeout",
+            "unavailable": ["job_url", "request_id"],
+            "hook_return_ms": round((returned - started) * 1000),
+            "workers_checked_ms": round((workers_checked - started) * 1000),
+            "cache_at_hook_return": cached_at_return,
+            "verdict_category": category,
+            "validation_events_ms": [
+                [name, round((timestamp - started) * 1000)]
+                for name, timestamp in events[:10]
+                if name in {"request_received", "response_ended"}
+            ],
+        },
+        sort_keys=True,
+    )
+
+
+def _safe_spawn_validation_diagnostics(*args):
+    try:
+        return _spawn_validation_diagnostics(*args)
+    except Exception:
+        return '{"diagnostics": "unavailable"}'
+
+
+def test_spawn_validation_diagnostics_are_bounded_and_private(tmp_path):
+    verdict = tmp_path / "verdict.json"
+    verdict.write_text(
+        json.dumps({"routing_disabled": True, "validation_failure_reason": "secret"})
+    )
+    detail = _spawn_validation_diagnostics(
+        verdict, 10, 10.2, 10.3, False, [("request_received", 10.1), ("secret", 10.2)]
+    )
+    parsed = json.loads(detail)
+    assert parsed["verdict_category"] == "other"
+    assert parsed["cache_at_hook_return"] is False
+    assert parsed["unavailable"] == ["job_url", "request_id"]
+    assert parsed["validation_events_ms"] == [["request_received", 100]]
+    assert "secret" not in detail
+    events = [("request_received", 10.1)] * 11
+    event_detail = json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, False, events))
+    assert len(event_detail["validation_events_ms"]) == 10
+    failed = _safe_spawn_validation_diagnostics(
+        verdict, 10, 10.2, 10.3, False, [("request_received", None)]
+    )
+    assert json.loads(failed) == {"diagnostics": "unavailable"}
+    verdict.write_text(json.dumps({"routing_disabled": False}))
+    assert (
+        json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, True, []))[
+            "verdict_category"
+        ]
+        == "supported"
+    )
+    verdict.write_text(
+        json.dumps(
+            {
+                "routing_disabled": True,
+                "validation_failure_reason": route_validation.TIMED_OUT_FAILURE_REASON,
+            }
+        )
+    )
+    assert (
+        json.loads(_spawn_validation_diagnostics(verdict, 10, 10.2, 10.3, False, []))[
+            "verdict_category"
+        ]
+        == "timeout"
+    )
+
+
 @pytest.mark.real_validation_transport
-def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stallable_router):
+def test_spawn_validation_timeout_is_not_retried(
+    configured, monkeypatch, stallable_router, metrics_recorder
+):
     requests, url, stalls = stallable_router
     # Only SessionStart's hook budget covers a second deadline, so a spawn gives up after one.
     stalls["validations"] = [0.05, 0.05]
     config = _real_transport_config(configured, monkeypatch, url)
-    assert cowork_routing.hook_output(spawn(), config) == {}
+    # The spawn validates with the budget it has left, so a shortened budget stands in here.
+    # The validation outlives that budget, so the spawn reports the timeout and makes no
+    # second validation request.
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
+    existing_threads = set(threading.enumerate())
+    started = time.monotonic()
+    output = cowork_routing.hook_output(spawn(), config)
+    returned = time.monotonic()
     verdict_path = cowork_routing._validation_path(config, spawn())
-    assert config_io.read_json_safe(verdict_path)["routing_disabled"] is True
-    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
+    cached_at_return = verdict_path.exists()
+    assert "timed out" in output["systemMessage"]
+    assert "model" not in output
+    # The deadline worker can outlive the hook; wait for it before checking for a retry.
+    for worker in set(threading.enumerate()) - existing_threads:
+        if worker.name == "ug-route-deadline":
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+    workers_checked = time.monotonic()
+    assert not [
+        labels
+        for _, labels in metric_observations(metrics_recorder, routing.metrics.HTTP_RETRY_COUNT)
+        if labels.get("api_operation") == "routes_validate"
+    ]
+    assert len([path for path in requests if path.endswith("routes:validate")]) <= 1
+    # A check the budget cut short caches no verdict, so no later spawn is disabled by it.
+    assert not verdict_path.exists(), _safe_spawn_validation_diagnostics(
+        verdict_path,
+        started,
+        returned,
+        workers_checked,
+        cached_at_return,
+        stalls["validation_events"],
+    )
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):
@@ -1071,7 +1318,7 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     )
     payload = spawn()
     payload["tool_input"]["prompt"] = assignment
-    opener, _ = transport()
+    opener, _ = transport(body=canonical_selection(SONNET, "claude-sonnet-4-6"))
     with patch.object(routing.urllib.request, "urlopen", opener):
         cowork_routing.hook_output(payload, configured)
     control = {"hook_event_name": "NativeControl", "session_id": "session", "action": "off"}
@@ -1109,7 +1356,8 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert "| Prompt preview |" in detail.output
     assert row["prompt"]["preview"] in detail.output
     assert "Finally, explain" not in detail.output
-    assert "system.ai." not in detail.output
+    # Candidates name their service id even when the selection has a canonical name.
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail.output
     assert "| Rationale |" in detail.output
     empty = runner.invoke(
         cli.app, [*args[:3], "--session", "other-session", "--format", "markdown"]
@@ -1380,8 +1628,8 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
     overview = session_log.render_table([record], markdown=True)
     detail = session_log.render_detail(record, markdown=True)
     assert "| Team Sonnet |" in overview
-    assert "| Selected | Team Sonnet |" in detail
-    assert "- Team Sonnet  (selected)" in detail
+    assert "| Selected Model | Team Sonnet |" in detail
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail
     assert alias not in overview + detail
     assert {option["model"] for option in json.loads(requests[0][0].data)["route_options"]} == {
         SONNET,
@@ -1394,6 +1642,27 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
         glm_result = cowork_routing.hook_output(spawn(), config)
     assert glm_result["model"] == glm_alias
     assert glm_result["display_model"] == "system.ai.glm-5-3-flash"
+
+
+def test_canonical_model_replaces_the_profile_label_in_the_display_and_logs(configured):
+    saved = state.load_state()
+    profile = {
+        "inferenceModels": [{"name": SONNET, "labelOverride": "Team Sonnet"}, {"name": HAIKU}]
+    }
+    config = cowork_routing.configuration(saved, profile)
+    opener, _ = transport(body=canonical_selection(SONNET, "claude-sonnet-4-6"))
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.hook_output(spawn(), config)
+    assert result["model"] == SONNET
+    assert result["display_model"] == "claude-sonnet-4-6"
+    [record] = session_log.read_decisions("cowork", "session")
+    assert record["selected_model"] == SONNET
+    assert record["canonical_model"] == "claude-sonnet-4-6"
+    detail = session_log.render_detail(record, markdown=True)
+    assert "| Selected Model | claude-sonnet-4-6 |" in detail
+    assert "| Model Source | system.ai.claude-sonnet-4-6 |" in detail
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail
+    assert "Team Sonnet" not in session_log.render_table([record], markdown=True)
 
 
 def test_config_routes_non_claude_profile_without_claude_models(configured):
@@ -1553,6 +1822,7 @@ def test_plugin_keeps_connector_hooks(configured, tmp_path):
     assert native["routeCommand"] == cowork_routing.hook_argv(WORKSPACE)
     assert native["logsCommand"] == [
         sys.executable,
+        "-P",
         "-m",
         "ucode.cli",
         "smart-router-logs",
@@ -1574,7 +1844,7 @@ def test_windows_hooks_use_bash_quoting(configured, tmp_path, monkeypatch):
     cowork_routing.write_plugin(tmp_path, configured, None)
     generated = json.loads((tmp_path / "hooks/hooks.json").read_text())
     argv = shlex.split(generated["hooks"]["SessionStart"][0]["hooks"][0]["command"])
-    assert argv[:3] == ["C:/a/_temp/runtime/python.exe", "-m", "ucode.cli"]
+    assert argv[:4] == ["C:/a/_temp/runtime/python.exe", "-P", "-m", "ucode.cli"]
     assert argv[argv.index("--config") + 1] == "${CLAUDE_PLUGIN_ROOT}/cowork-routing.json"
     connector = cowork._connector_hooks(
         {
@@ -1977,6 +2247,44 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
 
 
 @pytest.mark.parametrize(
+    ("base_url", "link"),
+    [
+        (
+            "https://savings.example/",
+            "\n\nFull session breakdown (updates within 5m): https://savings.example/sessions/session",
+        ),
+        ("0", ""),
+        ("http://savings.example", ""),
+    ],
+)
+def test_desktop_usage_adds_the_session_link_only_for_an_https_base(
+    configured, tmp_path, monkeypatch, base_url, link
+):
+    monkeypatch.setenv(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, base_url)
+    saved = {
+        "workspace": WORKSPACE,
+        "profile": "chosen",
+        cowork_routing.ENABLED_STATE_KEY: True,
+    }
+    config = cowork_routing.configuration(
+        saved, {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]}
+    )
+    config_path = tmp_path / "cowork-routing.json"
+    config_path.write_text(json.dumps({**configured, **config}))
+    output = cowork_routing.run_hook(
+        {
+            "hook_event_name": "NativeUsage",
+            "action": "report",
+            "session_id": "session",
+            "snapshot": {"version": 1, "session_id": "session", "entries": []},
+        },
+        config_path,
+        WORKSPACE,
+    )
+    assert output == {"text": cowork_routing.NO_COMPLETED_REQUESTS + link}
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         {"hook_event_name": "UserPromptSubmit", "session_id": "session", "prompt": "Fix it"},
@@ -2015,3 +2323,257 @@ def test_native_route_selects_model_for_orchestrator_roles(configured, role):
     with patch.object(routing.urllib.request, "urlopen", opener):
         output = cowork_routing.hook_output(payload, configured)
     assert output["model"] == SONNET
+
+
+@pytest.mark.parametrize("elapsed", [9, 11])
+def test_cowork_spawn_budget_is_ten_seconds(configured, monkeypatch, elapsed):
+    base = cowork_routing.time.monotonic()
+    clock = [base]
+    fake_clock = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(cowork_routing, "time", fake_clock)
+    monkeypatch.setattr(routing, "time", fake_clock)
+    monkeypatch.setattr(cowork_routing, "_validated", lambda *args: True)
+
+    def auth(*args):
+        clock[0] = base + elapsed
+        return "token"
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", auth)
+    calls = []
+
+    def select(*args, **kwargs):
+        calls.append(kwargs["timeout"])
+        return routing.RoutingDecision(model=SONNET, rationale="pick"), None
+
+    monkeypatch.setattr(routing, "select_route", select)
+    output = cowork_routing.hook_output(spawn(), configured)
+    if elapsed == 9:
+        assert output["model"] == SONNET
+        assert calls and 0 < calls[0] <= 1
+    else:
+        assert not calls
+        assert "timed out" in output["systemMessage"]
+
+
+@pytest.mark.parametrize(
+    ("lands_late", "expected"),
+    [(False, "could not be reached"), (True, "timed out")],
+)
+def test_cowork_reports_a_reason_only_if_it_settles_before_the_deadline(
+    configured, monkeypatch, lands_late, expected
+):
+    base = cowork_routing.time.monotonic()
+    clock = [base]
+    monkeypatch.setattr(cowork_routing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(cowork_routing, "_validated", lambda *args: True)
+    monkeypatch.setattr(routing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def select(*args, **kwargs):
+        if lands_late:
+            clock[0] = base + cowork_routing.ROUTE_TIMEOUT_SECONDS + 1
+        return None, "router request failed: reset"
+
+    monkeypatch.setattr(routing, "select_route", select)
+    output = cowork_routing.hook_output(spawn(), configured)
+    assert expected in output["systemMessage"]
+    assert ("timed out" in output["systemMessage"]) is lands_late
+
+
+def test_configure_surfaces_the_resolver_refusal_once_after_the_plugin_installs(
+    configured, monkeypatch, tmp_path, capsys
+):
+    if os.name == "nt":
+        pytest.skip("This case checks POSIX ownership permissions")
+    from ucode.smart_routing import attachment_context
+
+    def resolver_directory(name, mode):
+        directory = tmp_path / name
+        directory.mkdir(mode=0o700)
+        (directory / "resolver.py").write_text("def routing_context(*args): return None")
+        (directory / "resolver.py").chmod(mode)
+        return directory
+
+    # The configure shell's resolver is trusted and already checked; Desktop's is the default one.
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(resolver_directory("shell", 0o600)))
+    monkeypatch.setattr(
+        attachment_context, "DEFAULT_RESOLVER_DIR", resolver_directory("desktop", 0o666)
+    )
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
+    assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is True
+    account = tmp_path / "account"
+    account.mkdir()
+    monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
+    monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *a: [])
+    installs = []
+    monkeypatch.setattr(cowork, "_install_plugin", lambda *a: installs.append(a))
+
+    # Nothing installs without a Cowork sessions root, so no notice is spent.
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: False)
+    assert not cowork.configure_cowork(state.load_state(), [])
+    assert capsys.readouterr().err == ""
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
+    # A saved opt-out keeps every hook from sending a payload, so it draws no notice either.
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")  # A true value clears it.
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert "not in use" in capsys.readouterr().err
+    assert installs
+    # The surfaces keep separate markers: a trusted shell check does not clear Desktop's,
+    # and Desktop's warning does not mute a later refused shell resolver.
+    assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is True
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert capsys.readouterr().err == ""
+    (tmp_path / "shell" / "resolver.py").chmod(0o666)
+    assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is False
+    assert "chmod go-w" in capsys.readouterr().err
+
+
+def test_compaction_restores_the_startup_routing_note_within_claudes_context_cap(configured):
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    startup = cowork_routing.hook_output(session, configured)["hookSpecificOutput"]
+    assert startup["additionalContext"] == cowork_routing.ROUTING_CONTEXT
+    compacted = cowork_routing.hook_output({**session, "source": "compact"}, configured)
+    text = compacted["hookSpecificOutput"]["additionalContext"]
+    assert "Smart Router Orchestrator is on" in text
+    assert text.endswith(cowork_routing.ROUTING_CONTEXT)
+    assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    prompt = cowork_routing.hook_output(
+        {**session, "hook_event_name": "UserPromptSubmit", "prompt": "Fix it"}, configured
+    )
+    assert cowork_routing.ROUTING_CONTEXT not in prompt["hookSpecificOutput"]["additionalContext"]
+
+
+def _oversized_skill(tmp_path, monkeypatch):
+    skill = tmp_path / "oversized" / "smart-router-orchestrator"
+    (skill / "agents").mkdir(parents=True)
+    oversized = "# Orchestration\n\nSpawn ug-smart-router:worker.\n" + "Delegate it.\n" * 800
+    (skill / "SKILL.claude.md").write_text(oversized, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: skill)
+    return skill
+
+
+def _compacted_context(configured, plugin_root=None):
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    cowork_routing.hook_output(session, configured)
+    compacted = cowork_routing.hook_output(
+        {**session, "source": "compact"}, configured, plugin_root=plugin_root
+    )
+    return compacted["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_over_cap_workflow_reaches_cowork_as_a_pointer_to_its_skill(
+    configured, monkeypatch, tmp_path
+):
+    skill = _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    text = _compacted_context(configured, plugin)
+    assert len(text) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    # The VM loads the plugin's ug:-rewritten copy; it cannot read the host install path.
+    assert "Load the `ug:orchestrator-workflow` skill" in text
+    assert str(skill / "SKILL.claude.md") not in text
+    assert cowork_routing.ORCHESTRATOR_NOTE in text
+    assert orchestrator.CLAUDE_AGENT_DESCRIPTION in text
+    assert "Spawn ug:worker" not in text
+
+
+def test_plugin_ships_the_orchestrator_skill_with_cowork_role_names(
+    configured, monkeypatch, tmp_path
+):
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    shipped = (plugin / "skills/orchestrator-workflow/SKILL.md").read_text(encoding="utf-8")
+    assert "Spawn ug:worker" in shipped
+    assert "ug-smart-router:" not in shipped
+
+
+def _hook_context(payload, plugin):
+    output = cowork_routing.run_hook(payload, plugin / cowork_routing.CONFIG_FILENAME, WORKSPACE)
+    return output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_over_cap_cowork_hook_refreshes_the_stale_plugin_skill_it_points_at(
+    configured, monkeypatch, tmp_path
+):
+    # After an upgrade without a reconfigure, the copy from configure time no longer matches.
+    skill = _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    copy = plugin / "skills/orchestrator-workflow/SKILL.md"
+    copy.write_text("Spawn ug:old.\n", encoding="utf-8")
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    _hook_context(session, plugin)
+    text = _hook_context({**session, "source": "compact"}, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" in text
+    assert str(skill / "SKILL.claude.md") not in text
+    assert "Spawn ug:worker" in copy.read_text(encoding="utf-8")
+
+
+def test_a_missing_plugin_skill_is_written_for_the_next_session(
+    configured, monkeypatch, tmp_path, caplog
+):
+    # Skills are listed at session start, so this session cannot load a copy written now.
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    (copy := plugin / "skills/orchestrator-workflow/SKILL.md").unlink()
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    _hook_context(session, plugin)
+    for _ in range(2):
+        text = _hook_context({**session, "source": "compact"}, plugin)
+        assert "Load the `ug:orchestrator-workflow` skill" not in text
+        assert "Spawn ug:worker" in text
+    assert "Spawn ug:worker" in copy.read_text(encoding="utf-8")
+    _hook_context(following := {**session, "session_id": "following"}, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" in _hook_context(
+        {**following, "source": "compact"}, plugin
+    )
+    # A skill directory that cannot be created logs once per session, not on every prompt.
+    copy.unlink()
+    copy.parent.rmdir()
+    copy.parent.write_text("not a directory", encoding="utf-8")
+    _hook_context(third := {**session, "session_id": "third"}, plugin)
+    with caplog.at_level("ERROR", logger=cowork_routing.__name__):
+        [_hook_context({**third, "source": "compact"}, plugin) for _ in range(2)]
+    assert len([r for r in caplog.records if r.name == cowork_routing.__name__]) == 1
+
+
+def test_an_unwritable_plugin_keeps_pointing_at_its_stale_skill(configured, monkeypatch, tmp_path):
+    # The MDM org plugin is root-owned, so the hook cannot refresh it.
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    copy = plugin / "skills/orchestrator-workflow/SKILL.md"
+    copy.write_text("Spawn ug:old.\n", encoding="utf-8")
+    monkeypatch.setattr(cowork_routing.os, "access", lambda *args: False)
+    text = _compacted_context(configured, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" in text
+    assert copy.read_text(encoding="utf-8") == "Spawn ug:old.\n"
+
+
+def test_a_plugin_without_a_skill_it_cannot_write_gets_the_full_context(
+    configured, monkeypatch, tmp_path, caplog
+):
+    _oversized_skill(tmp_path, monkeypatch)
+    plugin = tmp_path / "plugin"
+    plugin.write_text("not a directory", encoding="utf-8")
+    with caplog.at_level("ERROR", logger=cowork_routing.__name__):
+        text = _compacted_context(configured, plugin)
+    assert "Load the `ug:orchestrator-workflow` skill" not in text
+    assert "Spawn ug:worker" in text
+    assert cowork_routing.ORCHESTRATOR_NOTE in text
+    assert any(r.levelname == "ERROR" and r.name == cowork_routing.__name__ for r in caplog.records)
+
+
+def test_plugin_workflow_skill_cannot_trigger_on_its_own(configured, tmp_path):
+    # Every Cowork session lists plugin skills, including ones with routing off.
+    cowork_routing.write_plugin(tmp_path, configured, None)
+    shipped = (tmp_path / "skills/orchestrator-workflow/SKILL.md").read_text(encoding="utf-8")
+    frontmatter = shipped.split("---\n")[1]
+    assert "user-invocable: false" in frontmatter
+    assert "Use by default" not in frontmatter
+    # Users type /smart-router on|off; no other skill may share that prefix.
+    assert [p.name for p in (tmp_path / "skills").glob("smart-router*")] == ["smart-router"]

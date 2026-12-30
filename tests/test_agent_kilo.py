@@ -8,8 +8,10 @@ from unittest.mock import patch
 
 import pytest
 
+from ucode import managed_files
 from ucode.agents import kilo
 from ucode.agents.args import LaunchOptions
+from ucode.agents.provider_models import ProviderModels
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -527,6 +529,212 @@ class TestKiloLaunchModel:
         popen.assert_not_called()
 
 
+class TestLaunchHeaders:
+    """`ug --header` / UG_HEADERS reach Kilo's model requests through its inline config."""
+
+    @staticmethod
+    def _launch(
+        tmp_path, monkeypatch, gemini_models: tuple[str, ...] = ("gemini-2",)
+    ) -> tuple[dict[str, str], str]:
+        config_file = tmp_path / "kilo.json"
+        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config_file)
+        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "kilo-backup.json")
+        state = {
+            "workspace": WS,
+            "base_urls": {"opencode": _base_urls()},
+            "opencode_models": {"anthropic": ["claude-sonnet"], "gemini": list(gemini_models)},
+            "managed_configs": {},
+        }
+        with (
+            patch("ucode.agents.kilo.get_databricks_token", return_value="tok"),
+            patch("ucode.agents.kilo.agent_version", return_value="7.3.1"),
+            patch("ucode.agents.kilo.save_state"),
+            patch("ucode.agents.kilo.subprocess_cross_os.popen") as popen,
+        ):
+            popen.return_value.wait.return_value = 0
+            with pytest.raises(SystemExit):
+                kilo.launch(state, ["run", "prompt"], options=LaunchOptions())
+        return popen.call_args.kwargs["env"], config_file.read_text(encoding="utf-8")
+
+    def test_launch_adds_ug_headers_to_each_provider_without_writing_the_config(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("KILO_CONFIG_CONTENT", raising=False)
+        monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "x-databricks-traffic-id: testenv://liteswap/a\nuser-agent: mine\nauthorization: x",
+        )
+
+        env, written = self._launch(tmp_path, monkeypatch)
+
+        # The headers ug already sends, on a provider or its models, keep their values.
+        added = {"x-databricks-traffic-id": "testenv://liteswap/a"}
+        assert json.loads(env["KILO_CONFIG_CONTENT"]) == {
+            "provider": {
+                "databricks-anthropic": {"options": {"headers": added}},
+                "databricks-google": {"options": {"headers": added}},
+            }
+        }
+        assert "OPENCODE_CONFIG_CONTENT" not in env
+        assert "testenv://liteswap/a" not in written
+        assert "mine" not in written
+
+    def test_launch_without_ug_headers_leaves_the_environment_alone(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+        monkeypatch.setenv("KILO_CONFIG_CONTENT", '{"theme": "mine"}')
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["KILO_CONFIG_CONTENT"] == '{"theme": "mine"}'
+
+    def test_launch_leaves_the_inline_config_alone_when_it_sets_every_header(
+        self, tmp_path, monkeypatch
+    ):
+        own = json.dumps(
+            {
+                "provider": {
+                    provider: {"options": {"headers": {"x-team": "own"}}}
+                    for provider in ("databricks-anthropic", "databricks-google")
+                }
+            }
+        )
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        monkeypatch.setenv("KILO_CONFIG_CONTENT", own)
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["KILO_CONFIG_CONTENT"] == own
+
+    def test_launch_keeps_the_users_own_inline_config(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng\nX-New: 1")
+        monkeypatch.setenv(
+            "KILO_CONFIG_CONTENT",
+            '{"theme": "mine", "provider": {"databricks-google": '
+            '{"options": {"headers": {"x-team": "own"}}}}}',
+        )
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        inline = json.loads(env["KILO_CONFIG_CONTENT"])
+        assert inline["theme"] == "mine"
+        assert inline["provider"]["databricks-anthropic"]["options"]["headers"] == {
+            "X-Team": "eng",
+            "X-New": "1",
+        }
+        # The user's `x-team` wins over `X-Team` in any case, so only one of them is sent.
+        assert inline["provider"]["databricks-google"]["options"]["headers"] == {
+            "X-New": "1",
+            "x-team": "own",
+        }
+
+    def test_one_models_own_header_leaves_the_launch_value_for_its_siblings(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng\nX-New: 1")
+        monkeypatch.setenv(
+            "KILO_CONFIG_CONTENT",
+            json.dumps(
+                {
+                    "provider": {
+                        "databricks-google": {
+                            "models": {"gemini-2": {"headers": {"x-team": "own"}}}
+                        }
+                    }
+                }
+            ),
+        )
+
+        env, _ = self._launch(tmp_path, monkeypatch, gemini_models=("gemini-2", "gemini-3"))
+
+        google = json.loads(env["KILO_CONFIG_CONTENT"])["provider"]["databricks-google"]
+        assert google["options"]["headers"] == {"X-New": "1"}
+        assert google["models"] == {
+            "gemini-2": {"headers": {"x-team": "own"}},
+            "gemini-3": {"headers": {"X-Team": "eng"}},
+        }
+
+    @pytest.mark.parametrize(
+        ("own", "child_headers", "expected"),
+        [
+            # A nested launch's own `--header` value wins over the one its parent added.
+            (None, "X-Team: child", {"X-Team": "child"}),
+            ('{"theme": "mine"}', "X-Team: child", {"X-Team": "child"}),
+            # Without UG_HEADERS, the parent's headers go and the user's own value is back.
+            (None, None, None),
+            ('{"theme": "mine"}', None, None),
+        ],
+    )
+    def test_a_nested_launch_starts_again_from_the_users_own_inline_config(
+        self, tmp_path, monkeypatch, own, child_headers, expected
+    ):
+        if own is None:
+            monkeypatch.delenv("KILO_CONFIG_CONTENT", raising=False)
+        else:
+            monkeypatch.setenv("KILO_CONFIG_CONTENT", own)
+        monkeypatch.setenv("UG_HEADERS", "X-Team: parent\nX-Parent: 1")
+        parent, _ = self._launch(tmp_path, monkeypatch)
+        # The nested launch runs inside the parent's session, so it inherits its environment.
+        for name, value in parent.items():
+            monkeypatch.setenv(name, value)
+        if child_headers is None:
+            monkeypatch.delenv("UG_HEADERS")
+        else:
+            monkeypatch.setenv("UG_HEADERS", child_headers)
+
+        child, _ = self._launch(tmp_path, monkeypatch)
+
+        if expected is None:
+            assert child.get("KILO_CONFIG_CONTENT") == own
+            assert "UG_SET_KILO_CONFIG_CONTENT" not in child
+            return
+        inline = json.loads(child["KILO_CONFIG_CONTENT"])
+        for provider in ("databricks-anthropic", "databricks-google"):
+            assert inline["provider"][provider]["options"]["headers"] == expected
+        assert inline.get("theme") == (None if own is None else "mine")
+
+    def test_an_inline_config_the_user_changed_since_is_their_own(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("KILO_CONFIG_CONTENT", raising=False)
+        monkeypatch.setenv("UG_HEADERS", "X-Team: parent")
+        parent, _ = self._launch(tmp_path, monkeypatch)
+        for name, value in parent.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("KILO_CONFIG_CONTENT", '{"theme": "later"}')
+        monkeypatch.delenv("UG_HEADERS")
+
+        child, _ = self._launch(tmp_path, monkeypatch)
+
+        assert child["KILO_CONFIG_CONTENT"] == '{"theme": "later"}'
+
+    def test_a_launch_leaves_another_agents_inline_config_and_record_alone(
+        self, tmp_path, monkeypatch
+    ):
+        # OpenCode nested in Kilo must leave Kilo's record for a Kilo launch inside it.
+        opencode_record = json.dumps({"set": '{"opencode": 1}', "user": None})
+        monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+        monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"opencode": 1}')
+        monkeypatch.setenv("UG_SET_OPENCODE_CONFIG_CONTENT", opencode_record)
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["OPENCODE_CONFIG_CONTENT"] == '{"opencode": 1}'
+        assert env["UG_SET_OPENCODE_CONFIG_CONTENT"] == opencode_record
+        assert "UG_SET_KILO_CONFIG_CONTENT" in env
+
+    def test_an_unreadable_inline_config_is_left_alone_with_a_warning(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("UG_HEADERS", "X-Team: secret-value")
+        monkeypatch.setenv("KILO_CONFIG_CONTENT", "{not json")
+
+        env, _ = self._launch(tmp_path, monkeypatch)
+
+        assert env["KILO_CONFIG_CONTENT"] == "{not json"
+        err = capsys.readouterr().err
+        assert "Kilo won't send your `ug --header` / UG_HEADERS headers" in err
+        assert "secret-value" not in err
+
+
 class TestWriteToolConfigStaleProviderCleanup:
     def test_stale_providers_removed_before_merge(self, tmp_path, monkeypatch):
         import ucode.config_io as config_io_mod
@@ -613,3 +821,159 @@ class TestWriteUserMcpServers:
         assert "gone" not in doc["mcp"]
         assert doc["mcp"]["mine"] == {"type": "local"}
         assert doc["mcp"]["svc"]["command"] == ["ug", "mcp-proxy", "u"]
+
+
+SERVICE = "main.default.models"
+
+
+def _provider_models(start: str) -> ProviderModels:
+    return ProviderModels(
+        service=SERVICE,
+        messages=("us.anthropic.claude-sonnet-5-5",),
+        responses=("us.openai.gpt-5.6-terra",),
+        chat=("deepseek.v3.2", "zai.glm-5"),
+        start=start,
+        base_urls={
+            "messages": f"{WS}/ai-gateway/anthropic",
+            "responses": f"{WS}/ai-gateway/openai/v1",
+            "chat": f"{WS}/ai-gateway/openai/v1",
+            "gemini": f"{WS}/ai-gateway/gemini/v1beta",
+        },
+        headers={"Databricks-Model-Provider-Service": SERVICE},
+    )
+
+
+class TestProviderLaunch:
+    """`ug kilo --provider`: Kilo offers only the models of a Model Provider Service."""
+
+    @pytest.fixture
+    def config_file(self, tmp_path, monkeypatch):
+        path = tmp_path / "kilo.json"
+        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", path)
+        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "kilo-backup.json")
+        monkeypatch.setattr(kilo, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(kilo, "agent_version", lambda _binary: "7.3.1")
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
+        return path
+
+    @pytest.fixture
+    def saved(self, monkeypatch):
+        states: list[dict] = []
+        monkeypatch.setattr(kilo, "save_state", states.append)
+        return states
+
+    @staticmethod
+    def state() -> dict:
+        return {
+            "workspace": WS,
+            "base_urls": {"opencode": _base_urls()},
+            "opencode_models": {"anthropic": ["system.ai.claude-sonnet-5-5"]},
+            "managed_configs": {},
+        }
+
+    def launch(self, tool_args: list[str], options: LaunchOptions) -> list[str]:
+        """Launch Kilo and return the arguments it was started with."""
+        # Starting the real Kilo would open its UI and call the gateway.
+        with patch("ucode.agents.kilo.subprocess_cross_os.popen") as popen:
+            popen.return_value.wait.return_value = 0
+            with pytest.raises(SystemExit):
+                kilo.launch(self.state(), tool_args, options=options)
+        return popen.call_args.args[0][1:]
+
+    def test_a_provider_launch_writes_only_the_services_models(self, config_file, saved):
+        # The packages and URLs of each entry are checked in test_opencode_family_overlay.py.
+        self.launch([], LaunchOptions(provider_models=_provider_models("zai.glm-5")))
+
+        config = json.loads(config_file.read_text())
+        assert config["model"] == "databricks-oss/zai.glm-5"
+        assert {name: sorted(block["models"]) for name, block in config["provider"].items()} == {
+            "databricks-anthropic": ["us.anthropic.claude-sonnet-5-5"],
+            "databricks-openai": ["us.openai.gpt-5.6-terra"],
+            "databricks-oss": ["deepseek.v3.2", "zai.glm-5"],
+        }
+        for block in config["provider"].values():
+            assert block["options"]["headers"]["Databricks-Model-Provider-Service"] == SERVICE
+
+    @pytest.mark.parametrize(
+        "requested,tool_args,expected_args",
+        [
+            (None, ["run", "hi"], ["run", "hi"]),
+            (
+                "zai.glm-5",
+                ["run", "hi"],
+                ["run", "hi", "--model", "databricks-oss/zai.glm-5"],
+            ),
+            (
+                "zai.glm-5",
+                ["run", "--model", "zai.glm-5", "hi", "--", "--model", "literal"],
+                ["run", "hi", "--model", "databricks-oss/zai.glm-5", "--", "--model", "literal"],
+            ),
+            (
+                "zai.glm-5",
+                ["run", "-m=zai.glm-5", "hi"],
+                ["run", "hi", "--model", "databricks-oss/zai.glm-5"],
+            ),
+        ],
+    )
+    def test_kilo_gets_the_full_name_of_a_requested_model(
+        self, config_file, saved, requested, tool_args, expected_args
+    ):
+        options = LaunchOptions(
+            user_pinned_model=requested, provider_models=_provider_models("zai.glm-5")
+        )
+
+        assert self.launch(tool_args, options) == expected_args
+
+    def test_a_vertex_launch_starts_on_the_gemini_provider(self, config_file, saved):
+        models = ProviderModels(
+            service=SERVICE,
+            messages=(),
+            responses=(),
+            chat=(),
+            gemini=("gemini-3.8-flash",),
+            start="gemini-3.8-flash",
+            base_urls=_provider_models("zai.glm-5").base_urls,
+            headers={"Databricks-Model-Provider-Service": SERVICE},
+        )
+
+        args = self.launch(["run", "hi"], LaunchOptions(provider_models=models))
+
+        config = json.loads(config_file.read_text())
+        assert config["model"] == "databricks-google/gemini-3.8-flash"
+        assert list(config["provider"]) == ["databricks-google"]
+        assert args == ["run", "hi"]
+
+    def test_the_next_launch_without_a_provider_writes_the_usual_config(self, config_file, saved):
+        self.launch([], LaunchOptions())
+        usual = json.loads(config_file.read_text())
+
+        self.launch([], LaunchOptions(provider_models=_provider_models("deepseek.v3.2")))
+        assert json.loads(config_file.read_text()) != usual
+        assert all(SERVICE not in json.dumps(state) for state in saved)
+        assert saved[-1]["opencode_models"] == self.state()["opencode_models"]
+
+        self.launch([], LaunchOptions())
+        assert json.loads(config_file.read_text()) == usual
+
+    def test_a_machine_wide_allow_list_that_hides_the_model_stops_the_launch(
+        self, config_file, saved
+    ):
+        machine_file = managed_files.kilo_system_config_path()
+        assert machine_file is not None
+        machine_file.parent.mkdir(parents=True)
+        machine_file.write_text(
+            json.dumps({"provider": {"databricks-oss": {"whitelist": ["zai.glm-5"]}}})
+        )
+
+        with pytest.raises(RuntimeError) as error:
+            kilo.launch(
+                self.state(),
+                [],
+                options=LaunchOptions(provider_models=_provider_models("deepseek.v3.2")),
+            )
+        assert "deepseek.v3.2" in str(error.value)
+        assert str(machine_file) in str(error.value)
+        assert not config_file.exists()
+
+        self.launch([], LaunchOptions(provider_models=_provider_models("zai.glm-5")))
+        assert json.loads(config_file.read_text())["model"] == "databricks-oss/zai.glm-5"

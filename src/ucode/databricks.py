@@ -23,8 +23,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
-from concurrent.futures import Future
+from collections.abc import Callable, Collection, Iterable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -52,6 +52,8 @@ from ucode.constants import (
     AGENT_VSCODE,
     API_ANTHROPIC_MESSAGES,
     API_GEMINI_GENERATE_CONTENT,
+    API_MLFLOW_CHAT_COMPLETIONS,
+    API_OPENAI_CHAT_COMPLETIONS,
     API_OPENAI_RESPONSES,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -104,14 +106,17 @@ _TOKEN_CACHE_LOCK_MARKERS = ("cache update", "exit status 45")
 _TOKEN_FETCH_MAX_ATTEMPTS = 4
 # Only explicit credential refusals justify a negative memo; unknown CLI errors
 # can be network, VPN, or service failures that the next call should retry.
-_TOKEN_CREDENTIAL_FAILURE_MARKERS = (
+_TOKEN_EXPIRED_MARKERS = (
     "invalid_grant",
     "invalid refresh token",
     "refresh token is invalid",
     "expired refresh token",
     "refresh token has expired",
+)
+_TOKEN_MISSING_MARKERS = (
     "no cached token",
     "no cached credentials",
+    "cached token has no refresh token",
     "not configured for this host",
 )
 # `get_databricks_token` is called from many places during one launch, and each
@@ -173,6 +178,9 @@ def _anthropic_request_headers(url: str, token: str, headers: dict[str, str]) ->
         "Accept": "application/json",
         **headers,
     }
+
+
+_CODEX_CATALOG_ROUTE_DISABLED = "codex/v1/models is not enabled for this workspace"
 
 
 class CodexMpsModelCatalogUnavailable(RuntimeError):
@@ -352,7 +360,12 @@ def _network_error_reason(error: object) -> str:
     )
 
 
-def http_retry_delay(retry_after: str | None, retry_index: int) -> float:
+def http_retry_delay(
+    retry_after: str | None,
+    retry_index: int,
+    *,
+    retry_after_max_seconds: float = _HTTP_GET_RETRY_MAX_SECONDS,
+) -> float:
     if retry_after is not None:
         try:
             retry_after_seconds = float(retry_after)
@@ -360,7 +373,7 @@ def http_retry_delay(retry_after: str | None, retry_index: int) -> float:
             pass
         else:
             if retry_after_seconds >= 0:
-                return min(retry_after_seconds, _HTTP_GET_RETRY_MAX_SECONDS) + random.uniform(
+                return min(retry_after_seconds, retry_after_max_seconds) + random.uniform(
                     0, _HTTP_GET_RETRY_AFTER_JITTER_SECONDS
                 )
 
@@ -1973,6 +1986,7 @@ class _MemoizedToken:
     # reported it (an untimed caller ran the fetch); the first timed caller that
     # reuses the token reports it and the field is cleared.
     unreported_fetch_ms: float | None = None
+    reason: Literal["expired", "missing"] | None = None
 
 
 _TOKEN_MEMO: dict[tuple[str, str | None], _MemoizedToken] = {}
@@ -2087,7 +2101,11 @@ def _take_unreported_fetch_duration(
 
 
 def _remember_token_failure(
-    key: tuple[str, str | None], error: str, *, _token_epoch: int | None = None
+    key: tuple[str, str | None],
+    error: str,
+    *,
+    reason: Literal["expired", "missing"] | None = None,
+    _token_epoch: int | None = None,
 ) -> None:
     with _TOKEN_MEMO_LOCK:
         if _token_epoch is not None and _token_epoch != _TOKEN_CACHE_EPOCH:
@@ -2097,6 +2115,7 @@ def _remember_token_failure(
             error,
             time.monotonic() + _TOKEN_MEMO_FAILURE_TTL_S,
             time.time() + _TOKEN_MEMO_FAILURE_TTL_S,
+            reason=reason,
         )
 
 
@@ -2205,7 +2224,7 @@ def _get_databricks_token_for_profile(
                     _annotate_fetched_token(memo_key, memoized)
                 return memoized.token
             if not browser_login:
-                raise DatabricksLoginRequiredError(memoized.error)
+                raise DatabricksLoginRequiredError(memoized.error, reason=memoized.reason)
 
     # The second memo check is required after waiting for another caller's
     # fetch. The lock is per workspace/profile, so unrelated profiles proceed.
@@ -2223,7 +2242,7 @@ def _get_databricks_token_for_profile(
                         _annotate_fetched_token(memo_key, memoized)
                     return memoized.token
                 if not browser_login:
-                    raise DatabricksLoginRequiredError(memoized.error)
+                    raise DatabricksLoginRequiredError(memoized.error, reason=memoized.reason)
         token_epoch = _token_cache_epoch()
         return _fetch_databricks_token_for_profile(
             workspace,
@@ -2285,12 +2304,14 @@ def _fetch_databricks_token_for_profile(
     # Treat unknown failures as transient unless the CLI explicitly identifies
     # invalid or missing credentials.
     transient_failure = True
+    reason: Literal["expired", "missing"] | None = None
     fetch_started = time.perf_counter() if record_unreported_duration else None
 
     def _fetch() -> tuple[str, float | None, str]:
         """Return (access_token, lifetime_s, diagnostics). token is '' on failure."""
-        nonlocal transient_failure
+        nonlocal transient_failure, reason
         transient_failure = True
+        reason = None
         try:
             result = run(
                 cmd,
@@ -2307,9 +2328,11 @@ def _fetch_databricks_token_for_profile(
                     return "", None, "Databricks CLI token response is not a JSON object"
                 return payload.get("access_token", ""), _token_lifetime_s(payload), ""
             diagnostics = f"{result.stderr or ''}\n{result.stdout or ''}"
-            transient_failure = not any(
-                marker in diagnostics.lower() for marker in _TOKEN_CREDENTIAL_FAILURE_MARKERS
-            )
+            if any(marker in diagnostics.lower() for marker in _TOKEN_EXPIRED_MARKERS):
+                reason = "expired"
+            elif any(marker in diagnostics.lower() for marker in _TOKEN_MISSING_MARKERS):
+                reason = "missing"
+            transient_failure = reason is None
             return "", None, diagnostics
         except (subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
             _debug("auth token", f"exception: {type(exc).__name__}: {exc}")
@@ -2374,32 +2397,20 @@ def _fetch_databricks_token_for_profile(
         _debug("auth token", "empty on first fetch; CLI has no `auth login --no-browser`")
 
     if not token:
-        error = f"Databricks CLI returned no access token for {workspace}. "
         if transient_failure:
-            error += (
+            raise RuntimeError(
+                f"Databricks CLI returned no access token for {workspace}. "
                 "Retry the request and check network connectivity or Databricks CLI diagnostics."
             )
-        else:
-            error += "Run `databricks auth login` to re-authenticate."
-            profile_name = profile or find_profile_name_for_host(workspace)
-            if profile_name:
-                error += (
-                    " The saved Databricks CLI profile may be stale or invalid. Try:\n"
-                    f"  databricks auth logout --profile {profile_name}\n"
-                    f"  databricks auth login --host {workspace} --profile {profile_name}"
-                )
-        # A forced refresh is a retry after a rejected token; its failure must not
-        # shadow an earlier token that non-forced callers may still be using.
-        if not force_refresh and not transient_failure and allow_reauth:
-            # A skipped re-auth (the speculative non-interactive fetch) must not memoize the
-            # failure: configure's own fetch then never attempts `auth login --no-browser`.
-            _remember_token_failure(memo_key, error, _token_epoch=token_epoch)
-        if transient_failure:
-            raise RuntimeError(error)
-        # The CLI identified a credential failure (`invalid_grant`, no cached credentials,
-        # ...): `databricks auth login` fixes it, so best-effort callers treat it as an
-        # expected miss instead of a hard failure.
-        raise DatabricksLoginRequiredError(error)
+        profile_name = profile or find_profile_name_for_host(workspace)
+        args = ["databricks", "auth", "login", "--host", workspace, *_profile_args(profile_name)]
+        error = cli_login_required_message(
+            workspace, subprocess_cross_os.shell_command(args), reason
+        )
+        # A skipped or forced re-auth must not memoize the failure.
+        if not force_refresh and allow_reauth:
+            _remember_token_failure(memo_key, error, reason=reason, _token_epoch=token_epoch)
+        raise DatabricksLoginRequiredError(error, reason=reason)
     _remember_token(
         memo_key,
         token,
@@ -2557,11 +2568,25 @@ class PermissionDeniedError(RuntimeError):
     denial for a consumer."""
 
 
+def cli_login_required_message(
+    workspace: str, command: str, reason: Literal["expired", "missing"] | None = None
+) -> str:
+    if reason == "expired":
+        prefix = f"Databricks login expired or invalid for {workspace}. Re-authenticate with:"
+    else:
+        prefix = f"No cached Databricks login for {workspace}. Sign in with:"
+    return f"{prefix}\n  {command}"
+
+
 class DatabricksLoginRequiredError(RuntimeError):
     """The Databricks CLI has no usable cached credentials for the workspace, so
     `databricks auth login` fixes it. The token fetch raises this instead of a plain
     RuntimeError when the CLI itself identified the credential failure, so best-effort
     callers can treat it as an expected miss rather than a hard failure."""
+
+    def __init__(self, *args: object, reason: Literal["expired", "missing"] | None = None) -> None:
+        super().__init__(*args)
+        self.reason = reason
 
 
 class AuthTokenError(RuntimeError):
@@ -2702,6 +2727,16 @@ def build_auth_token_argv(
     return argv
 
 
+def is_mcp_proxy_argv(command: object) -> bool:
+    """Whether ``command`` is one ``build_mcp_proxy_argv`` made, not the public `mcp-proxy` tool."""
+    return (
+        isinstance(command, list)
+        and command[1:2] == ["mcp-proxy"]
+        and "--url" in command
+        and "--host" in command
+    )
+
+
 def build_mcp_proxy_argv(
     url: str, workspace: str, profile: str | None = None, *, use_pat: bool = False
 ) -> list[str]:
@@ -2792,6 +2827,18 @@ _GATEWAY_MODEL_LISTING_FALLBACK = "model_services_forbidden_gateway_listing_used
 # support a new family.
 _OSS_MODEL_FAMILIES = ("kimi-", "glm-", "deepseek-")
 
+# Image-generation and embedding models can share a chat family's name (`gemini-3-pro-image`,
+# `gemini-embedding-001`), so family bucketing alone lets them in. They can't drive an agent's
+# tool-calling session. Matched by name, like the families: advertised API types are advisory.
+_NON_AGENT_MODEL_MARKERS = ("-image", "nano-banana", "embedding")
+
+
+def is_agent_model(model_id: str) -> bool:
+    """False for models discovery must not offer to a coding agent: image generation, embeddings."""
+    name = model_id.rsplit(".", 1)[-1].lower()
+    return not any(marker in name for marker in _NON_AGENT_MODEL_MARKERS)
+
+
 # Claude model families ucode buckets, newest tier first. Each maps to a
 # Claude Code family alias (ANTHROPIC_DEFAULT_<FAMILY>_MODEL). Add an entry to
 # support a new family in both discovery paths (`claude-<family>-*` via the
@@ -2844,6 +2891,8 @@ _MODEL_TOKEN_LIMITS: dict[str, dict[str, int]] = {
     # GLM-4.6: 200k context, but the gateway caps output well below the model's
     # native 128k — pin 25k so requests aren't rejected.
     "glm": {"context": 200_000, "output": 25_000},
+    # Limits from Databricks' supported-models page; the gateway rejects a larger output.
+    "qwen35-122b": {"context": 256_000, "output": 25_000},
 }
 
 
@@ -2863,10 +2912,13 @@ class ModelServiceEntry:
     """One Unity Catalog model service and the API types it advertises.
 
     ``api_types`` is advisory: the gateway serves some models on routes they don't list, so callers
-    use it to exclude non-chat models, never to pick a route."""
+    use it to exclude non-chat models. It picks a route only for a model of no known family that the
+    user named (Pi). ``tool_calling`` is whether the listing says the model can call tools, or None
+    when it doesn't say."""
 
     id: str
     api_types: tuple[str, ...] = ()
+    tool_calling: bool | None = None
 
 
 def _model_service_api_types(service: dict, field: str = "supported_api_types") -> tuple[str, ...]:
@@ -2874,6 +2926,12 @@ def _model_service_api_types(service: dict, field: str = "supported_api_types") 
     if not isinstance(api_types, list):
         return ()
     return tuple(t for t in api_types if isinstance(t, str))
+
+
+def _model_service_tool_calling(service: dict) -> bool | None:
+    capabilities = service.get("capabilities")
+    value = capabilities.get("function_calling") if isinstance(capabilities, dict) else None
+    return value if isinstance(value, bool) else None
 
 
 def _model_service_id(service: dict, *, parent_schema: str | None = None) -> str | None:
@@ -3129,7 +3187,9 @@ def list_model_service_entries(
                 model_id = _model_service_id(service, parent_schema=parent_schema)
                 if model_id and model_id not in entries:
                     entries[model_id] = ModelServiceEntry(
-                        model_id, _model_service_api_types(service)
+                        model_id,
+                        _model_service_api_types(service),
+                        _model_service_tool_calling(service),
                     )
         page_token = data.get("next_page_token") or None
         if not page_token:
@@ -3262,7 +3322,9 @@ def _fetch_gateway_model_entries(
         model_id = model_id.strip()
         if model_id.startswith(_MODEL_SERVICE_REQUIRED_PREFIX) and model_id not in entries:
             entries[model_id] = ModelServiceEntry(
-                model_id, _model_service_api_types(model, "api_types")
+                model_id,
+                _model_service_api_types(model, "api_types"),
+                _model_service_tool_calling(model),
             )
     if not entries:
         return [], "Unity Gateway model listing returned no models"
@@ -3369,6 +3431,8 @@ def discover_model_services(
     - ``gemini_models`` is the list of ``system.ai.*gemini-*`` ids, newest first.
     - ``oss_models`` is the list of OSS-model ``system.ai.*`` ids.
 
+    Image-generation and embedding models are left out (see :func:`is_agent_model`).
+
     ``reason`` is None on success, else explains why nothing was found. Family
     bucketing is by name substring because the model-services API does not
     expose per-model API dialects.
@@ -3378,6 +3442,7 @@ def discover_model_services(
     if not ids:
         return {}, [], [], [], reason
 
+    ids = [m for m in ids if is_agent_model(m)]
     claude_models = _newest_claude_model_per_family(ids)
 
     codex_models = sorted([m for m in ids if "gpt-" in m], key=model_version_sort_key)
@@ -3386,7 +3451,7 @@ def discover_model_services(
     oss_models = [m for m in ids if any(family in m for family in _OSS_MODEL_FAMILIES)]
 
     if not (claude_models or codex_models or gemini_models or oss_models):
-        sample = ", ".join(ids[:5])
+        sample = ", ".join(ids[:5]) or "only image or embedding models"
         return (
             {},
             [],
@@ -3554,26 +3619,24 @@ def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict],
 
 
 # Per-token rates from the gateway's pay-per-token endpoint-rates API (see ``fetch_endpoint_rates``).
-_LEGACY_ENDPOINT_RATES_API_PATH = "/api/ai-gateway/v2/endpoint-rates:batchGet"
 _ENDPOINT_RATES_QUERY_API_PATH = "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
 # The query endpoint accepts at most this many `model_sources` per request.
 _ENDPOINT_RATES_QUERY_MAX_SOURCES = 200
-_SYSTEM_AI_MODEL_PREFIX = "system.ai."
 _ENDPOINT_RATES_SHAPE_REASON = "endpoint-rates returned an unexpected response shape"
 
 
-def _identified_rate_entries(payload: object, list_key: str, id_key: str) -> list[dict] | None:
+def _identified_rate_entries(payload: object) -> list[dict] | None:
     """The validated entries of an endpoint-rates response, or None when the shape is wrong.
 
     An unidentifiable entry cannot establish which cached prices should be removed.
     """
     if not isinstance(payload, dict):
         return None
-    entries = payload.get(list_key, [])
+    entries = payload.get("endpoint_rates", [])
     if not isinstance(entries, list) or any(
         not isinstance(entry, dict)
-        or not isinstance(entry.get(id_key), str)
-        or not entry[id_key].strip()
+        or not isinstance(entry.get("model_source"), str)
+        or not entry["model_source"].strip()
         for entry in entries
     ):
         return None
@@ -3581,18 +3644,15 @@ def _identified_rate_entries(payload: object, list_key: str, id_key: str) -> lis
 
 
 def fetch_endpoint_rates(
-    workspace: str, token: str, model_services: list[str], timeout: float = 30
+    workspace: str,
+    token: str,
+    model_services: list[str],
+    timeout: float = 30,
 ) -> tuple[list[dict], str | None]:
-    """Batch-fetch per-token rates for model services, MPS sources, and ``system.ai`` services.
+    """Fetch per-token rates for the requested model sources.
 
-    Tries the ``queryEndpointRates`` POST first with every requested name; while its server-side
-    flag is off it answers 404/NOT_FOUND, and the read falls back to the ``batchGet`` GET within
-    the same time budget. The GET accepts only ``system.ai`` names, and answers empty when none
-    remain, so flag-off callers keep their pre-query behavior. Returns ``(rates, reason)`` with
-    each entry carrying ``model_service`` — set from the queried ``model_source`` on the new
-    endpoint — so callers key prices by one field regardless of which endpoint answered. Models
-    the caller can't see are absent rather than errors. ``reason`` is non-None on failure so
-    callers omit the estimate, not fail.
+    Each rate carries ``model_service``, set from the queried ``model_source``.
+    Models the caller cannot see are absent; failures return a non-None reason.
     """
     names = sorted({name for name in model_services if name.strip()})
     if not names:
@@ -3609,38 +3669,11 @@ def fetch_endpoint_rates(
         sources = names[start : start + _ENDPOINT_RATES_QUERY_MAX_SOURCES]
         payload, reason = _http_post_json(url, token, {"model_sources": sources}, timeout=remaining)
         if reason is not None:
-            # The query endpoint answers 404/NOT_FOUND until its server-side flag ramps.
-            if not _is_not_found_reason(reason):
-                return [], reason
-            # The fallback shares the one time budget; a slow flag-off answer leaves less for it.
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return [], "endpoint rates lookup timed out"
-            return _fetch_hosted_endpoint_rates(origin, token, names, timeout=remaining)
-        entries = _identified_rate_entries(payload, "endpoint_rates", "model_source")
+            return [], reason
+        entries = _identified_rate_entries(payload)
         if entries is None:
             return [], _ENDPOINT_RATES_SHAPE_REASON
         rates.extend({**entry, "model_service": entry["model_source"]} for entry in entries)
-    return rates, None
-
-
-def _fetch_hosted_endpoint_rates(
-    origin: str, token: str, names: list[str], *, timeout: float
-) -> tuple[list[dict], str | None]:
-    """Fetch rates through the legacy ``batchGet`` GET, which accepts only ``system.ai`` names."""
-    hosted = [name for name in names if name.startswith(_SYSTEM_AI_MODEL_PREFIX)]
-    if not hosted:
-        # The legacy GET cannot price the remaining names; that is an empty result, not a
-        # failure, so callers keep treating a flag-off fallback as answered.
-        return [], None
-    query = urlencode([("databricks_hosted_model_services", name) for name in hosted])
-    url = f"{origin}{_LEGACY_ENDPOINT_RATES_API_PATH}?{query}"
-    payload, reason = _http_get_json(url, token, timeout=timeout)
-    if reason is not None:
-        return [], reason
-    rates = _identified_rate_entries(payload, "model_service_rates", "model_service")
-    if rates is None:
-        return [], _ENDPOINT_RATES_SHAPE_REASON
     return rates, None
 
 
@@ -3980,6 +4013,17 @@ def build_skills_mcp_url(workspace: str, locations: list[str]) -> str:
     return base + "?" + urlencode([("schema", loc) for loc in locations])
 
 
+# The provider types whose every API an agent can call: Anthropic Messages, OpenAI Responses and
+# Chat Completions.
+_MULTI_API_PROVIDER_TYPES = (
+    "anthropic",
+    "amazon_bedrock",
+    "bedrock_mantle",
+    "openai",
+    "azure_openai",
+    "microsoft_foundry",
+)
+GEMINI_ENTERPRISE_PROVIDER_TYPE = "gemini_enterprise"
 # MPS routes preserve each tool's native API; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
     "claude": ("anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"),
@@ -3991,16 +4035,14 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "bedrock_mantle",
         "custom",
     ),
-    "gemini": ("gemini_enterprise",),
-    "antigravity": ("gemini_enterprise",),
-    "copilot": (
-        "anthropic",
-        "amazon_bedrock",
-        "bedrock_mantle",
-        "openai",
-        "azure_openai",
-        "microsoft_foundry",
-        "github_copilot",
+    "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
+    # Antigravity speaks the Gemini API and Chat Completions; see `agents/antigravity.py`.
+    "antigravity": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE, "custom"),
+    "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
+    # These agents speak every API their providers serve, and call a Vertex service's Gemini models
+    # on generateContent; see `agents/provider_models.py`.
+    **dict.fromkeys(
+        ("opencode", "kilo", "pi"), (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE)
     ),
 }
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
@@ -4609,6 +4651,10 @@ def _provider_service_unusable_reason(tool: str, service: dict, service_name: st
     return None
 
 
+# The API types that serve Chat Completions; `agents/provider_models.py` reads them too.
+CHAT_COMPLETIONS_API_TYPES = (API_OPENAI_CHAT_COMPLETIONS, API_MLFLOW_CHAT_COMPLETIONS)
+
+
 def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
     """Return declared targets compatible with the tool's provider API."""
     targets = service.get("targets") or []
@@ -4617,8 +4663,16 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
         api_type = API_ANTHROPIC_MESSAGES if tool == "claude" else API_OPENAI_RESPONSES
         target_api_types = service.get("target_api_types") or {}
         return [target for target in targets if api_type in (target_api_types.get(target) or ())]
-    if tool in ("copilot", "vscode") and service.get("provider_type") in BEDROCK_PROVIDER_TYPES:
-        return [target for target in targets if _bedrock_target_family(target) is not None]
+    if tool == "antigravity" and service.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:
+        # Outside Gemini Enterprise, Antigravity CLI speaks only Chat Completions. A target that
+        # declares no APIs is kept for the model's own check to decide.
+        target_api_types = service.get("target_api_types") or {}
+        return [
+            target
+            for target in targets
+            if not target_api_types.get(target)
+            or set(target_api_types[target]) & set(CHAT_COMPLETIONS_API_TYPES)
+        ]
     return targets
 
 
@@ -4674,11 +4728,13 @@ _BEDROCK_CLAUDE_FAMILIES = ("opus", "sonnet", "haiku")
 _BEDROCK_REGION_RANK = {"global": 5, "us": 4, "eu": 3, "apac": 2, "": 1}
 
 
-def _bedrock_target_family(model_id: str) -> str | None:
+def _bedrock_target_family(
+    model_id: str, families: tuple[str, ...] = _BEDROCK_CLAUDE_FAMILIES
+) -> str | None:
     lowered = model_id.lower()
     if "claude" not in lowered:
         return None
-    return next((fam for fam in _BEDROCK_CLAUDE_FAMILIES if fam in lowered), None)
+    return next((fam for fam in families if fam in lowered), None)
 
 
 def _bedrock_region_rank(model_id: str) -> int:
@@ -4694,8 +4750,11 @@ def _bedrock_sort_key(model_id: str) -> tuple:
     return (version, _bedrock_region_rank(model_id))
 
 
-def map_claude_family_models(targets: list[str]) -> dict[str, str]:
-    """Map a service's Claude targets to ``{family: model_id}`` for opus/sonnet/haiku.
+def map_claude_family_models(
+    targets: list[str], families: tuple[str, ...] = _BEDROCK_CLAUDE_FAMILIES
+) -> dict[str, str]:
+    """Map a service's Claude targets to ``{family: model_id}`` for ``families``, by default
+    opus/sonnet/haiku.
 
     Chooses the highest-versioned id per family and, on a version tie, the broadest-routing region
     profile (Bedrock targets carry a region prefix; canonical Anthropic ids rank equal, so version
@@ -4705,7 +4764,7 @@ def map_claude_family_models(targets: list[str]) -> dict[str, str]:
     best_key: dict[str, tuple] = {}
     result: dict[str, str] = {}
     for model_id in targets:
-        family = _bedrock_target_family(model_id)
+        family = _bedrock_target_family(model_id, families)
         if not family:
             continue
         key = _bedrock_sort_key(model_id)
@@ -5313,6 +5372,32 @@ def model_version_sort_key(name: str) -> tuple:
     return (0, prefix, tuple(-v for v in padded), suffix)
 
 
+# Groups: major, minor, and what follows them and an optional release date.
+_CLAUDE_VERSION = re.compile(
+    rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-(\d+)(?:-(\d{{1,2}})(?=-|$))?(?:-\d{{8}})?(-.+)?"
+)
+
+
+def older_claude_models(
+    newest: Collection[str], listed: Iterable[str], *, oldest: tuple[int, int]
+) -> list[str]:
+    """The listed Claude models beyond each family's ``newest``, from version ``oldest`` on.
+
+    For agents that pick a model by its name, so they can offer more than one per family."""
+
+    def supported(model: str) -> bool:
+        match = _CLAUDE_VERSION.fullmatch(bare_model_name(model))
+        if match is None or (int(match[1]), int(match[2] or 0)) < oldest:
+            return False
+        # Databricks' own names can end in more, such as `claude-fable-5-1-pre-efs-zdr`. A custom
+        # service's can't: `claude-opus-4-5-distill` may not be a Claude model.
+        return match[3] is None or model.startswith(_MODEL_SERVICE_REQUIRED_PREFIX)
+
+    return sorted(
+        (m for m in listed if m not in newest and supported(m)), key=model_version_sort_key
+    )
+
+
 def discover_endpoints_with_api_type(
     workspace: str,
     token: str,
@@ -5372,9 +5457,13 @@ def _fetch_endpoints_with_api_type(workspace: str, token: str, api_type: str) ->
 def discover_gemini_models(workspace: str, token: str) -> tuple[list[str], str | None]:
     # Order newest model version first so `default_model()` (which picks the
     # first entry) launches e.g. gemini-3.5-flash rather than gemini-2.5-flash.
-    return discover_endpoints_with_api_type(
+    listed, reason = discover_endpoints_with_api_type(
         workspace, token, API_GEMINI_GENERATE_CONTENT, sort_key=model_version_sort_key
     )
+    models = [m for m in listed if is_agent_model(m)]
+    if listed and not models:
+        return [], "the workspace's Gemini endpoints are all image or embedding models"
+    return models, reason
 
 
 def discover_codex_models(workspace: str, token: str) -> tuple[list[str], str | None]:
@@ -5643,7 +5732,7 @@ def _fetch_codex_model_catalog(
     )
     if reason:
         message = f"Could not discover Codex models for {identifier}: {reason}"
-        if "codex/v1/models is not enabled for this workspace" in reason.lower():
+        if _CODEX_CATALOG_ROUTE_DISABLED in reason.lower():
             raise CodexMpsModelCatalogUnavailable(message)
         raise RuntimeError(message)
     if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
@@ -5663,7 +5752,10 @@ def _anthropic_listing(workspace: str, token: str, **source: str) -> tuple[list[
 
 
 def _codex_listing(
-    workspace: str, token: str, source: CodexCatalogSource, identifier: str
+    workspace: str,
+    token: str,
+    source: CodexCatalogSource,
+    identifier: str,
 ) -> tuple[list[str], str | None]:
     """The Codex-catalog models for ``identifier``, and why listing failed. An empty listing is
     not a failure.
@@ -5732,15 +5824,62 @@ def list_codex_schema_models(
     return _codex_listing(workspace, token, CodexCatalogSource.PARENT_SCHEMA, schema)
 
 
+_ProviderListing = tuple[list[str], str | None]
+
+# Agents whose providers speak both the Anthropic and the OpenAI APIs, so they list every model
+# of a Bedrock service rather than one API's.
+EVERY_API_PROVIDER_LISTING_TOOLS = frozenset({"copilot", "vscode", "opencode", "kilo", "pi"})
+
+
+def _unmeasured(listing: Callable[[], _ProviderListing]) -> _ProviderListing:
+    with metrics.without_measurement():
+        return listing()
+
+
 def list_provider_service_models(
-    workspace: str, token: str, service_name: str, provider_type: str
+    workspace: str,
+    token: str,
+    service_name: str,
+    provider_type: str,
+    *,
+    every_api: bool = False,
 ) -> tuple[list[str], str | None]:
     """The models the gateway lists for Model Provider Service ``service_name``, and why listing
     failed. An empty listing is not a failure.
 
-    Anthropic-API providers use the Anthropic catalog; other providers use the Codex catalog.
+    Anthropic-API providers use the Anthropic catalog; other providers use the Codex catalog. A
+    Bedrock service's Anthropic catalog has only its Claude models, and its Codex catalog the
+    others, so ``every_api``, for an agent that speaks both APIs, lists both. If one of them
+    fails, its reason comes back with the other's models, so callers can warn that some are
+    missing. A workspace without the Codex catalog route has no others to list, unless there's
+    no Claude model either.
     """
 
+    if every_api and provider_type in BEDROCK_PROVIDER_TYPES:
+        listings: list[Callable[[], _ProviderListing]] = [
+            functools.partial(list_anthropic_provider_models, workspace, token, service_name),
+            functools.partial(list_codex_provider_models, workspace, token, service_name),
+        ]
+        # Each listing runs in a copy of this context, so request headers carry over, detached
+        # from the caller's measurement so the two don't relabel it at once.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [
+                pool.submit(contextvars.copy_context().run, _unmeasured, listing)
+                for listing in listings
+            ]
+            # Context.run's result type doesn't reach the Future, so restore it here.
+            (claude, claude_reason), (others, others_reason) = [
+                cast("_ProviderListing", job.result()) for job in jobs
+            ]
+        if claude and others_reason and _CODEX_CATALOG_ROUTE_DISABLED in others_reason.lower():
+            # A workspace without the Codex catalog route has no other models to list.
+            others_reason = None
+        reasons = [
+            f"{api} listing: {reason}"
+            for api, reason in (("Claude", claude_reason), ("other models'", others_reason))
+            if reason is not None
+        ]
+        return [*claude, *others], "; ".join(reasons) or None
     if provider_type in ANTHROPIC_API_PROVIDER_TYPES:
         return list_anthropic_provider_models(workspace, token, service_name)
     return list_codex_provider_models(workspace, token, service_name)
@@ -5765,12 +5904,12 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
     # - openai-completions       appends `/chat/completions`
     #
     # So the baseUrls below stop just before the suffix Pi will tack on.
-    # Compat flags applied per-provider in agents/pi.py; required for `oss`
-    # only (MLflow rejects `store` and `tools[].function.strict`).
+    # Compat flags are applied per provider in agents/pi.py.
     return {
         "claude": build_tool_base_url("claude", workspace),
         "openai": build_tool_base_url("codex", workspace),
         "gemini": build_tool_base_url("gemini", workspace) + "/v1beta",
+        "chat": f"{workspace}/ai-gateway/mlflow/v1",
     }
 
 

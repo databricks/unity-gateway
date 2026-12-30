@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -79,7 +80,7 @@ def test_e2e_groups_follow_ci_ymls_launch_lanes(test_id, group):
             "codex": "@openai/codex",
             "gemini": "@google/gemini-cli",
             "opencode": "opencode-ai@1",
-            "copilot": "@github/copilot@1.0.91",
+            "copilot": "@github/copilot@1.0.106",
             "pi": "@earendil-works/pi-coding-agent",
             "gateway": "",
         }[group]
@@ -162,6 +163,36 @@ def test_route_integration_respects_windows_deselection_and_desktop_modules():
     assert legs == {"codex-desktop-macos": ["macos-latest"]}
 
 
+def test_copilot_app_quarantine_routes_to_both_desktop_legs(tmp_path):
+    test_id = (
+        "tests/integration/test_ug_copilot_app.py::"
+        "test_ug_configure_copilot_app_adds_databricks_models"
+    )
+    missing_id = "tests/integration/test_ug_copilot_app.py::test_missing"
+    cli_id = "tests/integration/test_ug_copilot_headless.py::test_ug_copilot_headless_completes_file_task"
+    entries, plan, _ = _run_plan(tmp_path, [_entry(test_id), _entry(missing_id), _entry(cli_id)])
+    summary = json.loads((plan / "plan.json").read_text())
+    assert summary["integration"] == {"copilot-app": [test_id], "copilot": [cli_id]}
+    assert summary["unrouted"] == [missing_id]
+    all_legs = json.loads(entries["integration_matrix"])
+    matrix = [leg for leg in all_legs if leg["lane"] == "copilot-app"]
+    cli_legs = [leg for leg in all_legs if leg["lane"] == "copilot"]
+    assert cli_legs and all(not leg["desktop_app"] for leg in cli_legs)
+    assert all(leg["desktop_app"] for leg in matrix)
+    assert {(leg["lane"], leg["os"], leg["app_asset"]) for leg in matrix} == {
+        ("copilot-app", "macos-latest", "GitHub-Copilot-darwin-arm64.zip"),
+        ("copilot-app", "windows-latest", "GitHub-Copilot-windows-x64-setup.exe"),
+    }
+    for leg in matrix:
+        assert (plan / leg["ids_file"]).read_text() == f"{test_id}\n"
+
+
+def test_copilot_app_assets_mirror_integration_yml_legs():
+    lane = next(item for item in flaky_plan.LIVE_LANES if item["id"] == "copilot-app")
+    legs = _integration_job_legs(_integration_yml_jobs()["copilot-app"])
+    assert lane["app_asset"] == {leg["os"]: leg["app_asset"] for leg in legs}
+
+
 def test_route_integration_headless_node_runs_in_the_headless_lane():
     node = f"tests/integration/{HEADLESS_TEST_NODES['claude']}"
     module, tail = HEADLESS_TEST_NODES["claude"].split("::", 1)
@@ -209,7 +240,7 @@ def test_collect_markers_keeps_the_rest_of_the_suite_when_one_module_fails(tmp_p
     assert "marker collection failed" in capsys.readouterr().err
 
 
-def test_main_collects_markers_and_writes_integration_and_cuj_id_files(tmp_path, monkeypatch):
+def test_main_collects_markers_and_writes_integration_and_cuj_id_files(tmp_path):
     """The one end-to-end case against the real suites: the planner collects markers
     exactly the way the lanes collect, and routes two known ids to the lanes that run
     them today. Every other planner test skips collection."""
@@ -217,9 +248,7 @@ def test_main_collects_markers_and_writes_integration_and_cuj_id_files(tmp_path,
         "tests/integration/test_installation.py::test_ug_installed_wheel_exposes_help_and_version"
     )
     cuj_id = "tests/e2e_cuj/test_cuj3_mcp.py::TestMcpRegistration::test_mcp_list_reports_managed_fixture_servers"
-    entries, plan_dir, _stdout = _run_plan(
-        tmp_path, [_entry(installation_id), _entry(cuj_id)], monkeypatch
-    )
+    entries, plan_dir, _stdout = _run_plan(tmp_path, [_entry(installation_id), _entry(cuj_id)])
     assert (plan_dir / "installation-ids.txt").read_text() == f"{installation_id}\n"
     assert (plan_dir / "installation-windows-ids.txt").read_text() == f"{installation_id}\n"
     assert entries["installation_count"] == "1"
@@ -310,23 +339,26 @@ def test_cowork_legs_empty_when_nothing_is_quarantined():
 # --- The planner's outputs and id files ------------------------------------------------------
 
 
-def _run_plan(tmp_path, tests, monkeypatch):
+def _parse_outputs(output):
+    return dict(re.findall(r"(?ms)^([a-z0-9_]+)<<EOF\n(.*?)\nEOF$", output.read_text()))
+
+
+def _run_plan(tmp_path, tests):
     listing = tmp_path / "quarantine.json"
     listing.write_text(json.dumps({"tests": tests}))
     output = tmp_path / "github-output"
     output.write_text("")
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     plan_dir = tmp_path / "plan"
     result = subprocess.run(
         [sys.executable, "scripts/flaky_plan.py", str(listing), "--plan-dir", str(plan_dir)],
-        capture_output=True, text=True, cwd=REPO_ROOT, check=False,
+        capture_output=True, text=True, cwd=REPO_ROOT, check=False, timeout=120,
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
-    entries = dict(re.findall(r"(?ms)^([a-z0-9_]+)<<EOF\n(.*?)\nEOF$", output.read_text()))
-    return entries, plan_dir, result.stdout
+    return _parse_outputs(output), plan_dir, result.stdout
 
 
-def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
+def test_main_writes_lane_outputs_and_id_files(tmp_path):
     entries, plan_dir, stdout = _run_plan(
         tmp_path,
         [
@@ -335,7 +367,6 @@ def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
             _entry("cowork::macos::databricks-gpt::file"),
             _entry("cowork::staging::anthropic::mcp"),
         ],
-        monkeypatch,
     )
     assert json.loads(entries["unit_matrix"]) == ["ubuntu-latest", "windows-latest"]
     assert entries["unit_count"] == "1"
@@ -356,8 +387,8 @@ def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
     assert "unrouted=0" in stdout
 
 
-def test_main_with_an_empty_list_skips_every_lane(tmp_path, monkeypatch):
-    entries, plan_dir, _stdout = _run_plan(tmp_path, [], monkeypatch)
+def test_main_with_an_empty_list_skips_every_lane(tmp_path):
+    entries, plan_dir, _stdout = _run_plan(tmp_path, [])
     for name in (
         "unit",
         "e2e",
@@ -511,6 +542,7 @@ _LANE_JOBS = {
     "antigravity": [("antigravity", "", False)],
     "opencode": [("opencode", "", False)],
     "copilot": [("copilot", "", False)],
+    "copilot-app": [("copilot-app", "", False)],
     "vscode": [("vscode", "", False)],
     "managed-claude": [("managed", "claude", False)],
     "managed-codex": [("managed", "codex", False)],
@@ -614,6 +646,17 @@ def _job_env(job: str, key: str) -> str:
     return match.group(1)
 
 
+def test_ci_and_flaky_pi_lanes_retain_all_pi_diagnostics():
+    for workflow, job_name in (
+        ("ci.yml", "e2e-shards"),
+        ("scheduled-flaky-tests.yml", "flaky-e2e"),
+    ):
+        job = _workflow_jobs(workflow)[job_name]
+        upload = job.split("- name: Upload Pi launch diagnostics", 1)[1].split("\n      - ", 1)[0]
+        assert "path: ${{ runner.temp }}/pi-launch-diagnostics*.jsonl" in upload
+        assert "always() && matrix.group == 'pi'" in upload
+
+
 def test_codex_desktop_app_pins_mirror_integration_yml():
     """Recovery must drive the same ChatGPT build the integration lanes pin, or a bump
     there silently moves the quarantined desktop ids onto a different app."""
@@ -637,6 +680,9 @@ def test_claude_mod_legs_mirror_ci_yml():
     ci = _workflow_jobs("ci.yml")["claude-mod"]
     flaky = _workflow_jobs("scheduled-flaky-tests.yml")["flaky-claude-mod"]
     assert _matrix_include(flaky) == _matrix_include(ci)
+    for job, name in ((ci, "Validate and test"), (flaky, "quarantined native Claude tests")):
+        native_step = job.split(name, 1)[1].split("\n      - ", 1)[0]
+        assert "MANAGED_POLICY: ${{ matrix.managed-policy }}" in native_step
 
 
 def test_e2e_classes_mirror_ci_yml_e2e_shards():

@@ -118,7 +118,13 @@ exercise.
   models after a reconfigure (blocking Linux lane; the Windows leg runs in the
   scheduled advisory workflow). The VS Code
   lane follows rules 1-12 with its window in place of a TUI: visible clicks and keys, no seeded
-  settings or VS Code state, no driver extension or internal commands. Do not add other
+  settings or VS Code state, no driver extension or internal commands. Also in scope: one
+  GitHub Copilot desktop app journey on macOS and Windows (non-blocking lanes, the latest app
+  release): onboarding through the app's own buttons, configure and ug's app restart (on Windows,
+  a manual reopen), a Claude chat and a GPT chat on Databricks rows, and revert with the app open. It drives the window through the
+  OS accessibility API (AX on macOS, UI Automation on Windows) and real key presses; its fixture
+  restores only a dedicated test GitHub account's sign-in (the app's Keychain item or Windows
+  credential, and its account row), never onboarding or model state. Do not add other
   MCP/skills functionality,
   tracing, or the broad configure-option matrix without a new scope request.
   Existing `mcp --help` checks cover dispatch only.

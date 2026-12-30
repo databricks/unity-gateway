@@ -1,5 +1,5 @@
 import {expect, test} from 'claude-code/testing';
-import {boundedRouteRead, GATE_WAIT_MS, PendingCaptures, PROTECTED_CONFLICT, RequestGate, ROUTE_READ_DEADLINE_MS, RouteSettingsCache} from '../hooks/request_gate.ts';
+import {boundedRouteRead, GATE_PROTECTED_WAIT_MS, GATE_WAIT_MS, PendingCaptures, PROTECTED_CONFLICT, RequestGate, ROUTE_READ_DEADLINE_MS, RouteSettingsCache} from '../hooks/request_gate.ts';
 
 function timers() {
   const pending = new Set<{ms: number; fire: () => void}>();
@@ -66,11 +66,11 @@ test('nonwaiting acquisition returns without disturbing the holder', async () =>
   next.release();
 });
 
-test('protected deadline rejects a blocked acquisition', async () => {
+for (const external of [false, true]) test(`${external ? 'caller' : 'gate'} deadline rejects a blocked acquisition`, async () => {
   const gate = new RequestGate(), clock = timers(), deadline = new AbortController();
   const holder = (await gate.enter('uc', clock))!;
-  const waiting = gate.enter('legacy', {...clock, deadline: deadline.signal}).catch(error => error);
-  deadline.abort();
+  const waiting = gate.enter('legacy', {...clock, deadline: external ? deadline.signal : undefined}).catch(error => error);
+  if (external) deadline.abort(); else {clock.fire(GATE_WAIT_MS); await Promise.resolve(); clock.fire(GATE_PROTECTED_WAIT_MS);}
   expect(await waiting).toBe(PROTECTED_CONFLICT);
   holder.release();
 });
@@ -163,12 +163,15 @@ test('only a uniquely matching capture releases a holder', () => {
   const captures = new PendingCaptures<string>(); let released = 0;
   const first = captures.hold('child', 'model', () => {released++;});
   const second = captures.hold('child', 'model', () => {released++;});
+  expect(captures.has('child')).toBe(true); expect(captures.has('other')).toBe(false);
   captures.releaseMatching('child', model => model === 'model');
   expect(released).toBe(0);
   first();
   captures.releaseMatching('child', model => model === 'model');
   expect(released).toBe(2);
-  second(); captures.clear();
+  second();
+  const third = captures.hold('child', 'model', () => {released++;});
+  captures.clear(); expect(captures.has('child')).toBe(false); expect(released).toBe(3); third(); expect(released).toBe(3);
 });
 
 
@@ -189,7 +192,7 @@ test('rejected and synchronously thrown reads can be retried', async () => {
   expect((await cache.read('async', rejected).catch(error => error)).message).toBe('denied');
   expect(await cache.read('async', rejected)).toEqual({ok: true});
   const thrown = () => {if (++syncCalls === 1) throw new Error('sync'); return Promise.resolve({ok: true});};
-  try {cache.read('sync', thrown);} catch (error) {expect((error as Error).message).toBe('sync');}
+  expect(() => cache.read('sync', thrown)).toThrow('sync');
   expect(await cache.read('sync', thrown)).toEqual({ok: true});
   expect(asyncCalls).toBe(2); expect(syncCalls).toBe(2);
 });
@@ -205,10 +208,31 @@ test('later contention does not rearm a consumed degradation notice', async () =
   const gate = new RequestGate(), clock = timers();
   const first = (await gate.enter('first', clock))!; first.ready();
   const waiting = gate.enter('second', clock); clock.fire(GATE_WAIT_MS);
-  const second = (await waiting)!; expect(second.notice).toBe(true); second.ready();
+  const second = (await waiting)!; expect(second.notice).toBe(true); first.release();
+  let shared = false; const same = gate.enter('second', clock).then(lease => {shared = true; return lease!;});
+  await Promise.resolve(); expect(shared).toBe(false); second.ready();
+  const peer = await same; expect(peer.notice).toBe(false); peer.ready(); peer.release();
   const third = (await gate.enter('third', clock))!;
   const next = gate.enter('fourth', clock); clock.fire(GATE_WAIT_MS);
   await Promise.resolve(); await Promise.resolve(); third.ready();
   const fourth = (await next)!; expect(fourth.notice).toBe(false);
   fourth.release(); third.release(); second.release(); first.release();
+});
+
+
+test('clearing releases remaining holders after a failure', () => {
+  const captures = new PendingCaptures<string>(); let released = 0;
+  captures.hold('first', 'one', () => {throw new Error('denied');});
+  captures.hold('second', 'two', () => {released++;});
+  expect(captures.clear()).toBe(true); expect(released).toBe(1);
+  captures.releaseMatching('second', () => true); expect(released).toBe(1); expect(captures.clear()).toBe(false);
+});
+
+
+test('a throwing release does not leave a stale capture match', () => {
+  const captures = new PendingCaptures<string>(); let released = 0;
+  const first = captures.hold('child', 'model', () => {throw new Error('denied');});
+  expect(() => first()).toThrow('denied');
+  captures.hold('child', 'model', () => {released++;});
+  captures.releaseMatching('child', () => true); expect(released).toBe(1);
 });
