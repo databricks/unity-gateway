@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import NamedTuple
+from typing import NamedTuple, NoReturn
 from urllib.parse import urlparse
 
 from rich.markup import escape
@@ -4099,8 +4099,34 @@ def _launch_relayed(
 
 # Sent to ug when its terminal closes or it's asked to stop; Claude must get them instead.
 _TERMINATION_SIGNALS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGHUP)
-# The terminal sends Ctrl+C to Claude's process group itself, as it did to an exec'd Claude.
-_INTERRUPT_REACHES_CLAUDE = os.name != "nt"
+# Windows has no process groups to tell a console's Ctrl+C from one sent to ug alone.
+_FORWARD_INTERRUPTS = os.name != "nt"
+
+
+def _interrupt_from_terminal() -> bool:
+    """Whether ug's terminal sent Claude this SIGINT too: ug, and so Claude, which shares its
+    process group, is in the terminal's foreground group."""
+    try:
+        terminal = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
+    except OSError:  # no controlling terminal
+        return False
+    try:
+        return os.tcgetpgrp(terminal) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(terminal)
+
+
+def _exit_like_claude(returncode: int) -> NoReturn:
+    """Exit with Claude's status, and die of the signal that ended Claude, as an exec'd Claude
+    would have, so callers see the same status."""
+    if returncode < 0 and os.name != "nt":
+        signum = -returncode
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        returncode = 128 + signum  # a signal that doesn't end a process by default
+    raise SystemExit(returncode)
 
 
 def _launch_direct(
@@ -4125,21 +4151,22 @@ def _launch_direct(
         returncode = _spawn_and_wait(
             launch.argv,
             forwarded_signals=_TERMINATION_SIGNALS,
-            interrupt_reaches_child=_INTERRUPT_REACHES_CLAUDE,
+            forward_interrupts=_FORWARD_INTERRUPTS,
         )
-    raise SystemExit(returncode)
+    _exit_like_claude(returncode)
 
 
 def _spawn_and_wait(
     argv: list[str],
     *,
     forwarded_signals: Sequence[int] = (),
-    interrupt_reaches_child: bool = False,
+    forward_interrupts: bool = False,
 ) -> int:
     """Run Claude as ug's child and return its exit status.
 
     ``forwarded_signals`` go to Claude rather than ending ug, so ug outlives Claude and its
-    cleanup runs. With ``interrupt_reaches_child``, ug neither resends Ctrl+C nor stops on it."""
+    cleanup runs. With ``forward_interrupts``, so does a SIGINT, unless the terminal sent Claude
+    the same Ctrl+C."""
     spawned = []
     pending: list[int] = []
 
@@ -4150,9 +4177,13 @@ def _spawn_and_wait(
             pending.append(signum)
 
     handlers: dict[int, Callable[[int, object], None]] = dict.fromkeys(forwarded_signals, forward)
-    if interrupt_reaches_child:
+    if forward_interrupts:
         # A Python handler, unlike SIG_IGN, isn't inherited: Claude still gets the default.
-        handlers[signal.SIGINT] = lambda _signum, _frame: None
+        def interrupt(signum: int, frame: object) -> None:
+            if not _interrupt_from_terminal():
+                forward(signum, frame)
+
+        handlers[signal.SIGINT] = interrupt
     previous = {signum: signal.signal(signum, handler) for signum, handler in handlers.items()}
     try:
         metrics.agent_handoff()

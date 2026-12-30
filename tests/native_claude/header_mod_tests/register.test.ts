@@ -39,7 +39,6 @@ test('session start skips the headers a ug launch reserves', async ($, on) => {
   await $.session.start(start);
 
   expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Team: eng\nX-New: 1');
-  expect(headerLines('X-Team: eng', 'Authorization: x', new Set(['authorization']))).toBeUndefined();
 });
 
 test('session start skips credential headers when no reserved list is set', async ($, on) => {

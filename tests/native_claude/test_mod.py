@@ -431,6 +431,8 @@ def test_launch_headers_reach_the_gateway_without_the_header_mod(
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
     monkeypatch.setattr(claude, "_managed_env_sets_custom_headers", lambda: False)
     monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+    # A host that ran `ug configure` has the current mod, which would send the headers instead.
+    monkeypatch.setattr(claude, "header_mod_active", lambda **_kwargs: False)
     monkeypatch.setenv(
         "UG_HEADERS", f"{_LAUNCH_CREDENTIAL_HEADERS}\nX-Ug-Launch-Marker: native-no-mod"
     )

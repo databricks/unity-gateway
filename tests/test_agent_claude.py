@@ -6735,14 +6735,14 @@ class TestLaunchUgHeaders:
         monkeypatch.setenv("UG_HEADERS", "X-Token: secret-value")
         launched: list[tuple[list[str], int, str, tuple]] = []
 
-        def record(argv: list[str], *, forwarded_signals=(), interrupt_reaches_child=False) -> int:
+        def record(argv: list[str], *, forwarded_signals=(), forward_interrupts=False) -> int:
             path = Path(argv[argv.index("--settings") + 1])
             launched.append(
                 (
                     argv,
                     path.stat().st_mode & 0o777,
                     path.read_text(),
-                    (forwarded_signals, interrupt_reaches_child),
+                    (forwarded_signals, forward_interrupts),
                 )
             )
             return 3
@@ -6759,7 +6759,7 @@ class TestLaunchUgHeaders:
         assert not [arg for arg in argv if "secret-value" in arg]
         assert "X-Token: secret-value" in json.loads(settings)["env"]["ANTHROPIC_CUSTOM_HEADERS"]
         assert not Path(argv[argv.index("--settings") + 1]).parent.exists()
-        assert forwarded == (claude._TERMINATION_SIGNALS, claude._INTERRUPT_REACHES_CLAUDE)
+        assert forwarded == (claude._TERMINATION_SIGNALS, claude._FORWARD_INTERRUPTS)
         if os.name != "nt":
             assert mode == 0o600
 
@@ -6783,10 +6783,16 @@ class TestLaunchUgHeaders:
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group interrupts")
     @pytest.mark.parametrize(
-        ("interrupt_reaches_child", "resent"), [(True, 0), (False, 1)], ids=["direct", "relayed"]
+        ("forward_interrupts", "from_terminal", "resent"),
+        [(True, True, 0), (True, False, 1), (False, False, 1)],
+        ids=["terminal-ctrl-c", "sent-to-ug-alone", "relayed"],
     )
-    def test_ctrl_c_reaches_spawned_claude_once(self, interrupt_reaches_child, resent):
-        # The child stands in for the terminal's Ctrl+C to ug and counts what ug sends on.
+    def test_an_interrupt_reaches_spawned_claude_once(
+        self, monkeypatch, forward_interrupts, from_terminal, resent
+    ):
+        # The child stands in for whoever interrupts ug and counts what ug sends on; a
+        # terminal's Ctrl+C would have reached it directly.
+        monkeypatch.setattr(claude, "_interrupt_from_terminal", lambda: from_terminal)
         child = (
             "import os, signal, sys, time\n"
             "received = []\n"
@@ -6800,11 +6806,60 @@ class TestLaunchUgHeaders:
         before = signal.getsignal(signal.SIGINT)
 
         returncode = claude._spawn_and_wait(
-            [sys.executable, "-c", child], interrupt_reaches_child=interrupt_reaches_child
+            [sys.executable, "-c", child], forward_interrupts=forward_interrupts
         )
 
         assert returncode == resent
         assert signal.getsignal(signal.SIGINT) is before
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX controlling terminals")
+    @pytest.mark.parametrize("with_terminal", [True, False], ids=["foreground", "no-terminal"])
+    def test_an_interrupt_is_from_the_terminal_only_in_its_foreground(self, with_terminal):
+        import pty
+
+        controller, terminal = pty.openpty()
+        # A new session has no controlling terminal until its leader opens one.
+        child = (
+            "import os, sys\n"
+            "from ucode.agents import claude\n"
+            "if sys.argv[1]:\n"
+            "    os.close(os.open(sys.argv[1], os.O_RDWR))\n"
+            "    try:\n"
+            "        import fcntl, termios\n"
+            "        fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+            "    except (AttributeError, OSError):\n"
+            "        pass\n"
+            "print(claude._interrupt_from_terminal())\n"
+        )
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", child, os.ttyname(terminal) if with_terminal else ""],
+                stdin=terminal if with_terminal else subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                start_new_session=True,
+                timeout=60,
+                check=True,
+            )
+        finally:
+            os.close(terminal)
+            os.close(controller)
+
+        assert result.stdout.strip() == str(with_terminal)
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX signal deaths")
+    def test_ug_dies_of_the_signal_that_ended_claude(self):
+        child = "from ucode.agents import claude\nclaude._exit_like_claude(-15)\n"
+
+        result = subprocess.run([sys.executable, "-c", child], timeout=60, check=False)
+
+        assert result.returncode == -signal.SIGTERM
+
+    def test_ug_exits_with_claudes_status(self):
+        with pytest.raises(SystemExit) as exit_info:
+            claude._exit_like_claude(3)
+
+        assert exit_info.value.code == 3
 
     def test_a_current_header_mod_sends_them_so_the_launch_still_execs(self, monkeypatch):
         monkeypatch.setenv("UG_HEADERS", "X-Trace: by-mod")

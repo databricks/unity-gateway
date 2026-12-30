@@ -524,7 +524,9 @@ UG_HEADERS="X-Team: eng" ug codex
 Databricks requests only: Claude Code's, Codex's, OpenCode's, Kilo's, GitHub Copilot CLI's and
 Antigravity CLI's gateway requests, and ug's own requests (workspace APIs, MCP proxy, web search,
 smart routing). A header already sent keeps its value. No config file changes: at most, Claude Code
-reads them from a private launch file that ug deletes when Claude exits.
+reads them from a launch file only you can read, which ug deletes when Claude exits. A ug that is
+killed, or whose console is closed on Windows, can't delete it, and the file stays in a temporary
+directory.
 
 `UG_HEADERS` is inherited by every child process, including an agent started from another agent's
 session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` and the gateway
