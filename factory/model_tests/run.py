@@ -83,6 +83,14 @@ SAFETY_BLOCK = re.compile(
 )
 QUESTION = "What is the capital of Australia? Reply with the city name."
 TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
+# For agents ug can add an MCP server to, tool_call also sends tools of our own, with schema shapes
+# gateways have refused: one with no arguments, and an optional argument that may be null.
+TOOL_SERVER = HERE / "tool_server.py"
+TOOL_TASK = (
+    f"{TASK} Then call the `get_word` tool, which takes no arguments, and pass the word it returns "
+    "to the `record_result` tool as `word`, with `note` set to null."
+)
+TOOLS_UNUSED = "The agent fixed calc.py but made no valid get_word and record_result calls."
 # The opt-in `deferred_tool` check: an agent that loads some tools only on request, through tool
 # search, must find one and use it. Claude Code defers NotebookEdit.
 DEFERRED_TOOL = "deferred_tool"
@@ -1328,7 +1336,12 @@ class Runner:
                     else " The gateway refused a small direct request too."
                 )
             return
-        problems = [self._check("tool_call", TASK, model, row)]
+        task = TOOL_TASK if self.spec.get("tool_server") else TASK
+        problems = [self._check("tool_call", task, model, row)]
+        if not self.spec.get("tool_server"):
+            problems.append(
+                f"tool_call sent no MCP tools: ug can't add an MCP server to {self.harness}."
+            )
         if self.deferred_tool:
             problems.append(self._check(DEFERRED_TOOL, DEFERRED_TASK, model, row))
         unverified = "right_model is unverified: CI has no gateway usage records."
@@ -1418,7 +1431,13 @@ class Runner:
                 (work / name).write_text(content, encoding="utf-8")
             if check == DEFERRED_TOOL:
                 (work / "notebook.ipynb").write_text(NOTEBOOK, encoding="utf-8")
-            code, output, kind = self._launch(check, prompt, model, row, home, work)
+            server = None
+            if check == "tool_call" and self.spec.get("tool_server"):
+                # Outside the work folder, so the agent's edits there can't reach the log.
+                server = (f"word-{uuid.uuid4().hex[:8]}", root / "tool-calls.jsonl")
+            code, output, kind = self._launch(check, prompt, model, row, home, work, server)
+            used = used_test_tools(*server) if server else None
+            calc_fixed = bool(server) and kind == "wrong result" and fixed(work)
             names = {*row["reported_models"], *self.reported_models(home)}
             row["reported_models"] = sorted(names)
             searched = check == DEFERRED_TOOL and used_tool_search(home)
@@ -1430,6 +1449,7 @@ class Runner:
             "seconds": round(time.time() - started, 1),
             "exit_code": code,
             **({"tool_search": searched} if check == DEFERRED_TOOL else {}),
+            **({"test_tools": used} if used else {}),
         }
         if kind:
             if kind in {*UNTESTED, NOT_OFFERED}:
@@ -1442,10 +1462,26 @@ class Runner:
             error = output if refused else excerpt(output, self.spec["errors"])
             cleaned = self.clean(error)
             attempt["error"] = cleaned[:900] if refused else cleaned[-900:]
+            if calc_fixed and used and not all(used.values()):
+                attempt["error"] = TOOLS_UNUSED
         return attempt
 
+    def add_tool_server(self, home: Path, case_id: str, work: Path, word: str, log: Path) -> str:
+        """Add the test MCP server to the agent's config as ug writes it; return what went wrong."""
+        serve = [sys.executable, "-I", str(TOOL_SERVER), "serve", "--word", word, "--log", str(log)]
+        argv = [sys.executable, str(TOOL_SERVER), "register", self.harness, "--", *serve]
+        code, out, err = run_command(argv, self.environment(home, case_id, "setup"), work, 120)
+        return self.clean(f"Couldn't add the test MCP server: {err or out}")[-900:] if code else ""
+
     def _launch(
-        self, check: str, prompt: str, model: str, row: dict, home: Path, work: Path
+        self,
+        check: str,
+        prompt: str,
+        model: str,
+        row: dict,
+        home: Path,
+        work: Path,
+        server: tuple[str, Path] | None = None,
     ) -> tuple[int, str, str]:
         setup = ["ug", "configure", "--agents", self.harness, "--workspace", self.gateway.workspace]
         setup += ["--skip-validate", "--skip-upgrade", "--disable-databricks-ai-tools"]
@@ -1459,6 +1495,8 @@ class Runner:
                 kind = managed
             elif kind in ("wrong result", "rejection"):
                 kind = "install"
+        elif server and (problem := self.add_tool_server(home, row["case_id"], work, *server)):
+            return 1, problem, "install"
         else:
             service = row.get("provider_service")
             values = {
@@ -1487,7 +1525,9 @@ class Runner:
                 kind = blocked_kind(code, out, err, self.spec)
             else:
                 judges = {
-                    "tool_call": lambda: fixed(work),
+                    "tool_call": lambda: (
+                        fixed(work) and (not server or all(used_test_tools(*server).values()))
+                    ),
                     DEFERRED_TOOL: lambda: notebook_edited(work),
                 }
                 judge = judges.get(check, lambda: answered(out, self.spec["answers"]))
@@ -1500,6 +1540,29 @@ class Runner:
             if error := self.gateway.login_error():
                 return code, error, "login"
         return code, output, kind
+
+
+def used_test_tools(word: str, log: Path) -> dict[str, bool]:
+    """Whether the test server logged a valid get_word call, and a valid record_result call with the
+    word get_word returns. The agent's final text proves neither."""
+    calls = []
+    if log.exists():
+        for line in log.read_text(encoding="utf-8").splitlines():
+            try:
+                call = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(call, dict) and call.get("valid"):
+                calls.append(call)
+    return {
+        "get_word": any(call.get("tool") == "get_word" for call in calls),
+        "record_result": any(
+            call.get("tool") == "record_result"
+            and isinstance(call.get("arguments"), dict)
+            and call["arguments"].get("word") == word
+            for call in calls
+        ),
+    }
 
 
 def installed_version(harness: str) -> str:

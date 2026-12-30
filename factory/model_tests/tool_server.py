@@ -1,0 +1,151 @@
+"""A stdio MCP server whose tools the `tool_call` check has the agent use, and its registration.
+
+Its tools have schema shapes that gateways have refused when translating a request: a tool with
+no arguments, and an optional argument written as ``anyOf`` string or null. The server logs each
+call, with whether its arguments fit the schema, so the runner judges the calls themselves and not
+the agent's final text.
+
+`serve` uses only the standard library. `register` adds the server to an agent's own MCP config
+through ug's writer for that agent, so it needs ucode.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import sys
+from pathlib import Path
+
+NAME = "model_test"
+WORD_TOOL = "get_word"
+RECORD_TOOL = "record_result"
+PROTOCOL_VERSION = "2025-06-18"
+READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
+TOOLS = [
+    {
+        "name": WORD_TOOL,
+        "description": "Return the word to record. Takes no arguments.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": READ_ONLY,
+    },
+    {
+        "name": RECORD_TOOL,
+        "description": "Record the word from get_word, with an optional note.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "word": {"type": "string", "description": "The word get_word returned."},
+                "note": {
+                    "anyOf": [{"type": "string"}, {"type": "null"}],
+                    "default": None,
+                    "description": "An optional note, or null.",
+                },
+            },
+            "required": ["word"],
+            "additionalProperties": False,
+        },
+        "annotations": READ_ONLY,
+    },
+]
+
+
+def arguments_problem(tool: str, arguments: object) -> str:
+    """Why a call's arguments don't fit the tool's schema, or an empty string if they do."""
+    # Some agents send no arguments at all for a tool that takes none.
+    if tool == WORD_TOOL:
+        return "" if arguments in (None, {}) else "get_word takes no arguments."
+    if not isinstance(arguments, dict):
+        return "The arguments must be an object."
+    if extra := sorted(set(arguments) - {"word", "note"}):
+        return f"Unknown arguments: {', '.join(extra)}."
+    if not isinstance(arguments.get("word"), str):
+        return "`word` must be a string."
+    if not isinstance(arguments.get("note"), (str, type(None))):
+        return "`note` must be a string or null."
+    return ""
+
+
+def call(params: dict, word: str, log: Path) -> dict:
+    tool = params.get("name")
+    arguments = params.get("arguments")
+    if tool not in (WORD_TOOL, RECORD_TOOL):
+        problem = f"Unknown tool: {tool}."
+    else:
+        problem = arguments_problem(tool, arguments)
+    with log.open("a", encoding="utf-8") as file:
+        entry = {"tool": tool, "arguments": arguments, "valid": not problem}
+        file.write(json.dumps(entry) + "\n")
+    if problem:
+        return {"content": [{"type": "text", "text": problem}], "isError": True}
+    text = word if tool == WORD_TOOL else "Recorded."
+    return {"content": [{"type": "text", "text": text}], "isError": False}
+
+
+def reply(message: dict, word: str, log: Path) -> dict | None:
+    """The JSON-RPC response to one message, or None for a notification."""
+    if "id" not in message:
+        return None
+    method, params = message.get("method"), message.get("params") or {}
+    if method == "initialize":
+        result = {
+            "protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": NAME, "version": "1"},
+        }
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        result = call(params, word, log)
+    elif method == "ping":
+        result = {}
+    else:
+        error = {"code": -32601, "message": f"Method not found: {method}"}
+        return {"jsonrpc": "2.0", "id": message["id"], "error": error}
+    return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+
+def serve(word: str, log: Path) -> None:
+    for line in sys.stdin:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(message, dict) and (response := reply(message, word, log)):
+            sys.stdout.write(json.dumps(response) + "\n")
+            sys.stdout.flush()
+
+
+def register(harness: str, argv: list[str]) -> None:
+    """Add the server to the harness's user MCP config, as ug's own MCP setup writes it."""
+    if harness == "claude":
+        from ucode.agents import claude
+
+        claude.add_claude_mcp_server(NAME, argv)
+    elif harness == "codex":
+        from ucode.mcp import add_codex_mcp_server
+
+        add_codex_mcp_server(NAME, argv)
+    else:
+        importlib.import_module(f"ucode.agents.{harness}").write_mcp_server_config(NAME, argv)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    serving = commands.add_parser("serve")
+    serving.add_argument("--word", required=True)
+    serving.add_argument("--log", type=Path, required=True)
+    adding = commands.add_parser("register")
+    adding.add_argument("harness")
+    adding.add_argument("server", nargs=argparse.REMAINDER)
+    options = parser.parse_args()
+    if options.command == "serve":
+        serve(options.word, options.log)
+    else:
+        server = options.server[1:] if options.server[:1] == ["--"] else options.server
+        register(options.harness, server)
+
+
+if __name__ == "__main__":
+    main()
