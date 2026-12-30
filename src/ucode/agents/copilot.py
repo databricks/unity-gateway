@@ -64,6 +64,7 @@ from ucode.constants import (
     AI_GATEWAY_REQUEST_TAGS_HEADER,
     API_ANTHROPIC_MESSAGES,
     API_CODEX_RESPONSES,
+    API_GEMINI_GENERATE_CONTENT,
     API_MLFLOW_CHAT_COMPLETIONS,
     API_MLFLOW_RESPONSES,
     API_OPENAI_CHAT_COMPLETIONS,
@@ -77,6 +78,7 @@ from ucode.databricks import (
     ANTHROPIC_PROVIDER_TYPE,
     BEDROCK_PROVIDER_TYPES,
     EVERY_API_PROVIDER_LISTING_TOOLS,
+    GEMINI_ENTERPRISE_PROVIDER_TYPE,
     MICROSOFT_FOUNDRY_PROVIDER_TYPE,
     AnthropicModelCatalog,
     ModelServiceEntry,
@@ -85,6 +87,7 @@ from ucode.databricks import (
     build_tool_base_url,
     get_model_provider_service,
     get_model_service,
+    is_agent_model,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
     list_provider_service_models,
@@ -222,6 +225,12 @@ _CLAUDE_ON_ANTHROPIC_PROVIDER_TYPES = (MICROSOFT_FOUNDRY_PROVIDER_TYPE, *BEDROCK
 # A Model Provider Service target that declares its APIs is usable only if one is a chat API.
 _CHAT_API_TYPES = frozenset(route for routes in _WIRE_ROUTES.values() for route in routes)
 
+# The gateway answers Chat Completions for these provider types' targets by translating to the API
+# they declare, so Copilot uses Chat Completions for the targets that declare it.
+_CHAT_TRANSLATED_API_TYPES = {
+    GEMINI_ENTERPRISE_PROVIDER_TYPE: frozenset({API_GEMINI_GENERATE_CONTENT}),
+}
+
 
 def copilot_exclusion_reason(model: str, api_types: Iterable[str] = ()) -> str | None:
     """Why ``model`` can't be offered in Copilot, or None when it can."""
@@ -248,10 +257,12 @@ def classify_model(
     ``api_types`` its advertised routes. With it, ``model`` is a Model Provider Service target and
     ``api_types`` its declared APIs: the Anthropic provider type serves only Claude, and other types
     put every model that isn't GPT 5+ or o-series on Chat Completions, except Foundry's and
-    Bedrock's Claude models, which use Anthropic. ``listed`` is whether a listing shows Copilot can use ``model`` on
-    Chat Completions; it decides only for a model whose name doesn't. ``anthropic_route`` is whether
-    a listing shows the gateway serves ``model`` on the Anthropic route, the only one on which
-    Copilot can use Gemini models."""
+    Bedrock's Claude models, which use Anthropic. A Gemini Enterprise target uses Chat Completions,
+    which the gateway translates to the Gemini API the target declares. ``listed`` is whether a
+    listing shows Copilot can use ``model`` on Chat Completions; it decides only for a model whose
+    name doesn't. ``anthropic_route`` is whether a listing shows the gateway serves ``model`` on the
+    Anthropic route, the only one on which Copilot can use a Databricks model service's Gemini
+    models."""
     declared = tuple(api_types)
     tail = bare_model_name(model)
     if provider_type is None:
@@ -259,6 +270,13 @@ def classify_model(
             return None, "it is a gateway alias, not a model"
         if tail in _UNSUPPORTED_MODELS:
             return None, _UNSUPPORTED_MODELS[tail]
+    elif (translated := _CHAT_TRANSLATED_API_TYPES.get(provider_type or "")) is not None:
+        if declared and translated.isdisjoint(declared):
+            return None, f"Copilot can't use it on this service (it serves {', '.join(declared)})"
+        # A listing declares no APIs, so only the name rules out image and embedding models.
+        if not is_agent_model(model):
+            return None, "it isn't a chat model"
+        return WIRE_COMPLETIONS, None
     elif declared and _CHAT_API_TYPES.isdisjoint(declared):
         return None, f"it isn't a chat model (it serves {', '.join(declared)})"
     wire = _wire_from_name(tail)

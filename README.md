@@ -213,7 +213,9 @@ a new session a new one that ug passes to Copilot as `--session-id`. A session p
 
 `ug copilot --provider <catalog>.<schema>.<name>` routes the session through a Model Provider
 Service instead, and `/model` lists that service's models: Claude models of an Anthropic service,
-and the chat models of an OpenAI, Azure OpenAI, Microsoft Foundry or Bedrock service. For a service that
+and the chat models of an OpenAI, Azure OpenAI, Microsoft Foundry or Bedrock service. Copilot reaches
+a Gemini Enterprise service's Gemini API models on Chat Completions, which the gateway translates
+to the Gemini API. For a service that
 allows every model, `/model` lists the models the gateway reports for it, which the provider
 account may not serve; name the one to start on with `--model`. Services that relay a Claude subscription work only with Claude Code. Interactive
 `ug configure` offers the matching services under **External Models**, and a managed workspace
