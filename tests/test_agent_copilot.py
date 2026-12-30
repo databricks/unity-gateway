@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -18,12 +19,14 @@ import pytest
 
 from tests import test_e2e
 from ucode import background_service, custom_oauth
+from ucode import databricks as db_mod
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
     AnthropicModelCatalog,
     ModelServiceEntry,
 )
 from ucode.telemetry import client_platform
+from ucode.workspace_key import workspace_key
 
 WS = "https://example.databricks.com"
 PROXY = "http://127.0.0.1:4321"
@@ -208,6 +211,184 @@ class TestBuildCopilotCatalog:
             if expected[entry["wireModel"]] == "anthropic":
                 assert entry["modelId"].startswith("claude-")
                 assert entry["maxPromptTokens"] == 872_000
+
+    def test_a_managed_bedrock_wildcard_keeps_its_open_models(self, monkeypatch):
+        # Expanded ids must take the service's provider type, as `--provider` does, or the generic
+        # rules drop DeepSeek, gpt-oss and Gemma. `ug status`, `ug doctor` and a launch that falls
+        # back to the last expansion read the list in a later process, so configure saves the type.
+        bedrock = "main.default.bedrock"
+        targets = {
+            "anthropic.claude-opus-5-5": "anthropic",
+            "openai.gpt-5.5": "responses",
+            "deepseek.v3.2": "completions",
+            "openai.gpt-oss-120b-1:0": "completions",
+            "google.gemma-3-27b-it": "completions",
+        }
+        service = {
+            "name": f"model-provider-services/{bedrock}",
+            "config": {
+                "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK",
+                "allow_all_targets": True,
+            },
+        }
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kw: (service, None))
+        monkeypatch.setattr(
+            model_sources, "list_provider_service_models", lambda *a, **k: (list(targets), None)
+        )
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        models, _ = model_sources.resolve_model_sources([f"{bedrock}.*"], "copilot", WS, "token")
+
+        configured = copilot.remember_provider_types(
+            {"workspace": WS, "copilot_static_models": models}
+        )
+
+        # A later process: nothing fetched, and no fetch possible.
+        db_mod.clear_model_services_cache()
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kw: (None, "no network in this test")
+        )
+        state = json.loads(json.dumps(configured))
+        assert {model.id: model.wire for model in copilot.copilot_catalog(state)} == {
+            f"{bedrock}.{target}": wire for target, wire in targets.items()
+        }
+        assert copilot.unservable_static_models(state) == []
+        # Without the saved type, the generic rules still drop the open models.
+        del state[copilot.PROVIDER_TYPES_STATE_KEY]
+        assert f"{bedrock}.deepseek.v3.2" not in {m.id for m in copilot.copilot_catalog(state)}
+
+    def test_saved_provider_types_survive_a_failed_fetch_and_follow_the_list(
+        self, monkeypatch, tmp_path
+    ):
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+        bedrock, foundry = "main.default.bedrock", "main.default.foundry"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot, "get_model_provider_service", lambda *a, **k: (None, "unreachable")
+        )
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2", "system.ai.gpt-5.5"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": {bedrock: "amazon_bedrock", foundry: "foundry"},
+            },
+        }
+
+        kept = copilot.write_tool_config(state, None)
+
+        assert copilot.saved_provider_types(kept) == {bedrock: "amazon_bedrock"}
+        assert "deepseek" in copilot.launch_model(kept, copilot.copilot_catalog(kept)).id
+        cleared = copilot.write_tool_config({**kept, "copilot_static_models": []}, None)
+        assert copilot.PROVIDER_TYPES_STATE_KEY not in cleared
+
+    def test_configure_fetches_a_new_service_type_before_it_picks_the_model(
+        self, monkeypatch, tmp_path
+    ):
+        # The model is resolved from the catalog, which classifies provider targets by the saved
+        # types, so a service the list newly names must be fetched first.
+        env_path = isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+        bedrock = "main.default.bedrock"
+        model = f"{bedrock}.deepseek.v3.2"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot,
+            "get_model_provider_service",
+            lambda *a, **k: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        # Without a type, the catalog drops DeepSeek.
+        state = {"workspace": WS, "copilot_static_models": [model]}
+
+        configured = copilot.write_tool_config(state, model)
+
+        assert copilot.saved_provider_types(configured) == {bedrock: "amazon_bedrock"}
+        assert copilot.parse_dotenv(env_path)["COPILOT_MODEL"] == f"databricks-completions/{model}"
+
+    def test_a_launch_with_every_type_saved_makes_no_request(self, monkeypatch, tmp_path):
+        # Every launch writes the config; it mustn't sign in or wait on the network for types
+        # configure already saved.
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+
+        def no_request(*a, **k):
+            raise AssertionError("fetched a saved type")
+
+        monkeypatch.setattr(copilot, "launch_token", no_request)
+        monkeypatch.setattr(copilot, "get_model_provider_service", no_request)
+        bedrock = "main.default.bedrock"
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {"workspace": WS, "types": {bedrock: "anthropic"}},
+        }
+
+        launched = copilot.write_tool_config(state, None)
+
+        assert copilot.saved_provider_types(launched) == {bedrock: "anthropic"}
+
+    def test_provider_types_saved_for_another_workspace_are_ignored(self, monkeypatch):
+        # A workspace switch keeps this state, and the new workspace's same-named service can be
+        # of another type; its fetch failing must not leave the old type in use.
+        bedrock = "main.default.bedrock"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot, "get_model_provider_service", lambda *a, **k: (None, "unreachable")
+        )
+        state = {
+            "workspace": "https://other.example.com",
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": {bedrock: "amazon_bedrock"},
+            },
+        }
+
+        assert copilot.saved_provider_types(state) == {}
+        assert copilot.PROVIDER_TYPES_STATE_KEY not in copilot.remember_provider_types(state)
+        # Another workspace on the same host has its own services too.
+        same_host = {
+            **state,
+            "workspace": WS,
+            "workspace_id": "111",
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": workspace_key(WS, "111"),
+                "types": {bedrock: "amazon_bedrock"},
+            },
+        }
+        assert copilot.saved_provider_types(same_host) == {bedrock: "amazon_bedrock"}
+        assert copilot.saved_provider_types({**same_host, "workspace_id": "222"}) == {}
+
+    @pytest.mark.parametrize(
+        "failure", ["raises", "network error: timed out", "HTTP 404 Not Found"]
+    )
+    def test_new_services_are_fetched_together_and_one_failure_spares_the_others(
+        self, monkeypatch, failure
+    ):
+        # Each fetch can wait out its timeout, so they run at once rather than one after another.
+        failing, *fetched = [f"main.default.bedrock{n}" for n in range(3)]
+        together = threading.Barrier(3, timeout=5)
+
+        def fetch(service, *a, **k):
+            together.wait()
+            if service != failing:
+                return {"provider_type": "amazon_bedrock"}, None
+            if failure == "raises":
+                raise OSError("timed out")
+            return None, failure
+
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(copilot, "get_model_provider_service", fetch)
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [
+                f"{service}.deepseek.v3.2" for service in [failing, *fetched]
+            ],
+        }
+
+        saved = copilot.saved_provider_types(copilot.remember_provider_types(state))
+
+        assert saved == dict.fromkeys(fetched, "amazon_bedrock")
 
     def test_orders_claude_by_family_newest_first_then_gpt(self):
         models = catalog(
