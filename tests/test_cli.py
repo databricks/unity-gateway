@@ -2865,8 +2865,9 @@ class TestSubcommandRouting:
             assert bool(mock_route.called) is routed
         elif routed:
             assert len(refresh_room) == 1
-            # Windows' coarse monotonic clock can read zero elapsed, leaving float noise above 5.
-            assert 4 < refresh_room[0] <= 5 + 1e-9
+            # A coarse (Windows) monotonic clock can read zero elapsed; rounding at boot-scale
+            # monotonic values then lands just above 5.
+            assert 4 < refresh_room[0] <= 5 + 1e-6
             assert mock_route.call_args.kwargs["token"] == "fresh-token"
         else:
             assert refresh_room == []
