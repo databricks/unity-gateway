@@ -42,6 +42,7 @@ ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
 ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS_ENV_VAR = "ENABLE_SMART_ROUTER_CODEX_ROOT_NATIVE_TOOLS"
 # Default off: a launcher sets it so a pinned Claude model keeps the recipe and subagent routing
 # under a first-prompt preset, instead of turning routing off.
+# Kept out of SMART_ROUTING_ENV_KEYS: Isaac sets it at launch, and presets don't own it.
 ENABLE_SMART_ROUTING_PINNED_MODEL_ENV_VAR = "ENABLE_SMART_ROUTING_PINNED_MODEL"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
