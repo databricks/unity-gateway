@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from ucode import managed_config
+from ucode.managed_config import FetchedManagedConfig
 from ucode.telemetry import agent_version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -333,6 +335,106 @@ def test_the_excerpt_is_the_agents_error_message(event):
 
     assert run.excerpt(output, ERRORS) == "API Error: 400 bad field"
     assert run.classify(1, output, ERRORS) == "rejection"
+
+
+@pytest.mark.parametrize(
+    ("harness", "final"),
+    [
+        (
+            "codex",
+            {
+                "type": "turn.failed",
+                "error": {
+                    "message": "We’re currently experiencing high demand, which may cause "
+                    "temporary errors."
+                },
+            },
+        ),
+        (
+            "codex",
+            {
+                "type": "error",
+                "message": "Selected model is at capacity. Please try a different model.",
+            },
+        ),
+        (
+            "claude",
+            {
+                "type": "result",
+                "is_error": True,
+                "result": 'API Error: {"type":"error","error":{"type":"overloaded_error",'
+                '"message":"Overloaded"}}',
+            },
+        ),
+        ("copilot", {"type": "session.error", "data": {"message": "Overloaded"}}),
+        ("opencode", {"type": "error", "error": {"data": {"message": "Overloaded"}}}),
+        ("kilo", {"type": "error", "error": {"data": {"message": "Overloaded"}}}),
+        (
+            "pi",
+            {
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "stopReason": "error",
+                    "errorMessage": "The model is overloaded. Please try again later.",
+                },
+            },
+        ),
+        (
+            "antigravity",
+            {"status": "ERROR", "error": "The model is overloaded. Please try again later."},
+        ),
+    ],
+)
+def test_an_overloaded_model_is_a_server_error_whatever_else_failed(harness, final):
+    # An MCP server's sign-in failure earlier in the output carries its own 4xx; the agent's
+    # final error, the one it gave up on, decides.
+    output = "\n".join(
+        [
+            "ERROR rmcp::transport::worker: worker quit with fatal: HTTP 401 Unauthorized",
+            'WARN codex_mcp_startup: MCP server unavailable reason="authentication required"',
+            json.dumps(
+                {
+                    "type": "error",
+                    "message": "Reconnecting... 1/5 (We’re currently experiencing high demand, "
+                    "which may cause temporary errors.)",
+                }
+            ),
+            json.dumps(final),
+        ]
+    )
+
+    assert run.classify(1, output, SPECS[harness]["errors"]) == "server error"
+
+
+def test_an_overloaded_retry_before_a_real_rejection_is_still_a_rejection():
+    retry = {
+        "type": "error",
+        "message": "Reconnecting... 1/5 (We’re currently experiencing high demand)",
+    }
+    final = {
+        "type": "turn.failed",
+        "error": {"message": "BAD_REQUEST: The responses API is not enabled"},
+    }
+    output = f"{json.dumps(retry)}\n{json.dumps(final)}"
+
+    assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # The runner puts stderr first, so a plain error there comes before stdout's events.
+        "ERROR: HTTP 400 BAD_REQUEST: The responses API is not enabled\n"
+        + json.dumps(
+            {"type": "error", "message": "Reconnecting... 1/5 (experiencing high demand)"}
+        ),
+        json.dumps({"type": "error", "message": "Reconnecting... 1/5 (experiencing high demand)"})
+        + "\nERROR: HTTP 400 BAD_REQUEST: The responses API is not enabled",
+    ],
+)
+def test_a_retry_for_high_demand_is_not_the_error_the_agent_ended_on(output):
+    assert run.classify(1, output, SPECS["codex"]["errors"]) == "rejection"
 
 
 def test_a_warning_about_another_budget_does_not_hide_the_real_error():
@@ -672,6 +774,163 @@ def launch_result(
         run.Gateway, "request", lambda self, path, body=None: gateway_reply if body else login_reply
     )
     return stub_runner(tmp_path, harness).case("gpt-6-1-sol"), launches
+
+
+REAL_MANAGED_MODELS = run.managed_models
+
+
+@pytest.fixture(autouse=True)
+def no_managed_config(monkeypatch):
+    """Most workspaces here have no managed coding-agent config, and none is read over the network."""
+    monkeypatch.setattr(run, "managed_models", lambda workspace, token, harness: None)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR Your workspace's managed config doesn't enable OpenCode. Enabled: Claude Code,\n"
+        "Codex. Run `ug agents add opencode` to use it self-managed.",
+    ],
+)
+def test_a_launch_the_managed_config_stops_is_not_run_and_not_retried(monkeypatch, tmp_path, error):
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "NOT RUN"
+    assert row["reason"] == "prompt: not tested, the workspace's managed config doesn't allow it."
+    assert [(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]] == [
+        ("untested", "managed config")
+    ]
+    assert len(launches) == 1
+    assert run.untestable(row)
+
+
+def test_a_launch_ug_cannot_list_the_managed_sources_for_is_not_run_and_not_the_admins_choice(
+    monkeypatch, tmp_path
+):
+    error = (
+        "! Could not expand managed model source main.team.service.* (HTTP 503);\n"
+        "check service access and compatible models, then retry.\nERROR Could not expand managed\n"
+        "model sources (main.team.service.*); refusing to fall back to workspace discovery."
+    )
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "NOT RUN"
+    assert (
+        row["reason"] == "prompt: not tested, ug couldn't list the managed config's model sources."
+    )
+    assert {(t["outcome"], t["kind"]) for t in row["tries"]["prompt"]} == {
+        ("untested", "managed listing")
+    }
+    assert len(launches) == run.ATTEMPTS
+    assert run.untestable(row)
+
+
+def test_a_setup_ug_cannot_list_the_managed_sources_for_is_not_run(monkeypatch, tmp_path):
+    def command(argv, *_args):
+        if argv[1] == "configure":
+            return (
+                1,
+                "",
+                (
+                    "ERROR None of the coding agents enabled by your workspace configuration are "
+                    "available on this workspace. Claude Code: Could not expand managed model "
+                    "sources (main.team.service.*: HTTP 403 Forbidden). Check service access and "
+                    "compatible models, then retry."
+                ),
+            )
+        raise AssertionError("the agent was launched")
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    row = stub_runner(tmp_path, "claude").case("gpt-6-1-sol")
+
+    assert row["status"] == "NOT RUN"
+    assert {t["kind"] for t in row["tries"]["prompt"]} == {"managed listing"}
+
+
+def test_a_warning_about_one_managed_source_does_not_hide_a_real_failure(monkeypatch, tmp_path):
+    error = (
+        "! Could not expand managed model source main.team.service.*; using the list from the last "
+        'configure.\nError: 400 {"message": "bad field"}'
+    )
+    row, launches = launch_result(monkeypatch, tmp_path, "opencode", (1, "", error))
+
+    assert row["status"] == "FAIL"
+    assert len(launches) == run.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(RuntimeError("network error"), id="raises"),
+        pytest.param(FetchedManagedConfig(None, None), id="no config"),
+        pytest.param(FetchedManagedConfig(None, "HTTP 503"), id="failed read"),
+        pytest.param(
+            FetchedManagedConfig({"enabled_agents": {"copilot": {}}}, None), id="no model list"
+        ),
+    ],
+)
+def test_a_refusal_stays_not_supported_unless_the_managed_config_lists_other_models(
+    monkeypatch, tmp_path, read
+):
+    def get_managed_config(workspace, token):
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+    monkeypatch.setattr(run, "managed_models", REAL_MANAGED_MODELS)
+    monkeypatch.setattr(managed_config, "get_managed_config", get_managed_config)
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", OFFER_REFUSALS["copilot"]))
+
+    assert row["status"] == "NOT SUPPORTED"
+
+
+def test_a_model_left_out_of_the_managed_list_is_found_as_ug_reads_the_config(
+    monkeypatch, tmp_path
+):
+    manifest = {
+        "enabled_agents": {
+            "copilot": {"model_config": {"sources": ["system.ai.claude-sonnet-5-5"]}}
+        }
+    }
+    monkeypatch.setattr(run, "managed_models", REAL_MANAGED_MODELS)
+    monkeypatch.setattr(
+        managed_config,
+        "get_managed_config",
+        lambda workspace, token: FetchedManagedConfig(manifest, None),
+    )
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", OFFER_REFUSALS["copilot"]))
+
+    assert row["status"] == "NOT RUN"
+    assert [t["kind"] for t in row["tries"]["prompt"]] == ["managed config"]
+
+
+@pytest.mark.parametrize(
+    ("allowed", "status", "kind"),
+    [
+        (["system.ai.claude-sonnet-5-5", "main.team.service.*"], "NOT RUN", "managed config"),
+        (["system.ai.gpt-6-1-sol"], "NOT SUPPORTED", "not offered"),
+        (["system.ai.*"], "NOT SUPPORTED", "not offered"),
+        (None, "NOT SUPPORTED", "not offered"),
+    ],
+)
+def test_a_refusal_is_not_run_only_when_the_managed_config_left_the_model_out(
+    monkeypatch, tmp_path, allowed, status, kind
+):
+    read = []
+
+    def models(workspace, token, harness):
+        read.append(harness)
+        return allowed
+
+    monkeypatch.setattr(run, "managed_models", models)
+    refusal = OFFER_REFUSALS["copilot"]
+    row, _ = launch_result(monkeypatch, tmp_path, "copilot", (1, "", refusal))
+
+    assert row["status"] == status
+    assert [t["kind"] for t in row["tries"]["prompt"]] == [kind]
+    assert read == ["copilot"]
 
 
 @pytest.mark.parametrize("harness", OFFER_REFUSALS)
