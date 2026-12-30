@@ -2299,6 +2299,92 @@ class TestListGatewayProviderApiTypes:
         assert found["allow_all_targets"] is True
         assert found[db_mod.GATEWAY_TARGET_API_TYPES] == {}
 
+    def test_a_failed_listing_says_so_when_it_is_why_the_service_is_unusable(self, monkeypatch):
+        service = {
+            "name": "main.s.openai",
+            "provider_type": "openai",
+            "targets": ["gpt-5.6-luna"],
+            "target_api_types": {"gpt-5.6-luna": ("openai/v1/responses",)},
+        }
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda ws, tok, **kw: ([service], None)
+        )
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: (None, "HTTP 503 Service Unavailable"),
+        )
+
+        found, error = db_mod.resolve_provider_service("antigravity", "main.s.openai", WS, "tok")
+
+        assert found is None
+        assert "exposes no compatible models" in error
+        assert error.endswith(
+            " (Unity Gateway's model listing failed: HTTP 503 Service Unavailable; retry may help.)"
+        )
+
+    def test_a_failed_listing_is_not_named_when_the_service_is_usable_as_declared(
+        self, monkeypatch
+    ):
+        service = {
+            "name": "main.s.openai",
+            "provider_type": "openai",
+            "targets": ["gpt-5.6-luna"],
+            "target_api_types": {"gpt-5.6-luna": ("openai/v1/chat/completions",)},
+        }
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda ws, tok, **kw: ([service], None)
+        )
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: (None, "HTTP 503 Service Unavailable"),
+        )
+
+        found, error = db_mod.resolve_provider_service("antigravity", "main.s.openai", WS, "tok")
+
+        assert found is not None
+        assert error is None
+
+    @pytest.mark.parametrize(
+        "service",
+        [
+            {
+                "name": "main.s.copilot",
+                "provider_type": "github_copilot",
+                "targets": [],
+                "allow_all_targets": True,
+            },
+            {
+                "name": "main.s.relay",
+                "provider_type": "openai",
+                "relayed": True,
+                "targets": [],
+                "allow_all_targets": True,
+            },
+        ],
+        ids=["unroutable_provider_type", "relayed_subscription"],
+    )
+    def test_antigravity_does_not_ask_the_gateway_about_a_service_it_refuses(
+        self, monkeypatch, service
+    ):
+        calls: list = []
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda ws, tok, **kw: ([service], None)
+        )
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: calls.append(url) or (None, "HTTP 503"),
+        )
+
+        _, error = db_mod.resolve_provider_service("antigravity", service["name"], WS, "tok")
+        choices, _ = db_mod.tool_provider_service_choices("antigravity", WS, "tok")
+
+        assert error is not None
+        assert choices == []
+        assert calls == []
+
     def test_a_failed_listing_is_reported_once_as_recovered(self, monkeypatch, metrics_recorder):
         def fake_urlopen(request, timeout=None):
             raise TestHttpGetJsonRetries._http_error(503, "Service Unavailable")

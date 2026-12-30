@@ -697,7 +697,11 @@ class TestGatewayListedChatCompletions:
         with pytest.raises(RuntimeError) as failed:
             _provider_launch_wire(monkeypatch, GPT_OPENAI_SERVICE, "gpt-5.6-luna")
 
-        assert str(listed.value) == str(failed.value)
+        # A failed listing names itself in the refusal; the refusal is otherwise the same.
+        assert str(failed.value) == (
+            f"{listed.value} (Unity Gateway's model listing failed: "
+            "HTTP 503 Service Unavailable; retry may help.)"
+        )
         # The tools rule still applies to a GPT 5.6 model the listing leaves off Chat Completions.
         assert antigravity.chat_tools_exclusion("gpt-5.6-luna") is not None
 

@@ -4873,10 +4873,16 @@ def resolve_provider_service(
             suffix = f" Available for {tool}: {', '.join(usable)}." if usable else ""
             detail = f" ({get_reason})" if get_reason and "404" not in get_reason else ""
             return None, f"Model provider service '{service_name}' was not found.{detail}{suffix}"
+    listing_reason = None
     if _reads_gateway_listing(tool, match):
-        match, _ = with_gateway_api_types(match, workspace, token)
+        match, listing_reason = with_gateway_api_types(match, workspace, token)
     unusable = _provider_service_unusable_reason(tool, match, service_name)
     if unusable is not None:
+        # A failed listing may be why no model is usable here; don't let that read as none existing.
+        if listing_reason is not None:
+            unusable += (
+                f" (Unity Gateway's model listing failed: {listing_reason}; retry may help.)"
+            )
         return None, unusable
     return match, None
 
