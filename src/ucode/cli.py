@@ -5208,6 +5208,7 @@ def _should_launch_smart_routing(
     *,
     explicit_prompt: bool,
     model: str | None,
+    provider: str | None = None,
 ) -> bool:
     if tool == AGENT_CODEX:
         # Clients choose their own thread models, regardless of app-server defaults.
@@ -5217,9 +5218,14 @@ def _should_launch_smart_routing(
     else:
         pinned = model is not None or has_explicit_model_arg(tool_args)
     # Subagent-only routing keeps a pinned root model; first-prompt routing would replace it.
-    # Behind the switch, a pinned Claude launch routes subagent-only instead of not at all.
+    # Behind the switch, a pinned Claude launch routes subagent-only instead of not at all. A
+    # provider's model reaches launch_claude as the start model, not a pin, so it stays off.
     if pinned and smart_routing_v2.first_prompt_routing_enabled(agent=tool):
-        if tool != AGENT_CLAUDE or not smart_routing_config.pinned_model_routing_enabled():
+        if (
+            tool != AGENT_CLAUDE
+            or provider is not None
+            or not smart_routing_config.pinned_model_routing_enabled()
+        ):
             return False
     return _smart_routing_launch_shape(tool, tool_args, explicit_prompt)
 
@@ -5269,7 +5275,7 @@ def _routes_launch(
         and _smart_routing_supported(tool, provider)
         # Route a supported interactive launch shape.
         and _should_launch_smart_routing(
-            tool, tool_args, explicit_prompt=explicit_prompt, model=model
+            tool, tool_args, explicit_prompt=explicit_prompt, model=model, provider=provider
         )
     )
 

@@ -1331,17 +1331,20 @@ class TestSubcommandRouting:
         assert options.launch_smart_routing is expected
 
     @pytest.mark.parametrize(
-        ("tool", "tool_args", "model", "expected"),
+        ("tool", "tool_args", "model", "provider", "expected"),
         [
-            ("claude", ["--model", "fixed"], None, True),
-            ("claude", ["-p", "hi", "-m", "fixed"], None, True),
-            ("claude", [], "fixed", True),
+            ("claude", ["--model", "fixed"], None, None, True),
+            ("claude", ["-p", "hi", "-m", "fixed"], None, None, True),
+            ("claude", [], "fixed", None, True),
             # Codex first-prompt routing has no subagent-only fallback, so it stays off.
-            ("codex", [], "fixed", False),
+            ("codex", [], "fixed", None, False),
+            # A provider's pinned model is the start model, not a launch pin, so the first-prompt
+            # hold would replace it; it stays off.
+            ("claude", [], "fixed", "main.default.svc", False),
         ],
     )
     def test_pinned_model_routing_switch_keeps_a_pinned_claude_launch_routed(
-        self, monkeypatch, tool, tool_args, model, expected
+        self, monkeypatch, tool, tool_args, model, provider, expected
     ):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         monkeypatch.setenv("ENABLE_SMART_ROUTING_PINNED_MODEL", "1")
@@ -1352,7 +1355,7 @@ class TestSubcommandRouting:
             smart_routing_enabled=True,
             explicit_prompt=False,
             user_pinned_model=model,
-            provider=None,
+            provider=provider,
         )
 
         assert options.launch_smart_routing is expected
