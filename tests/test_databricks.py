@@ -2480,6 +2480,46 @@ def test_provider_targets_preserve_other_tool_combinations(tool, provider_type):
     assert db_mod.provider_targets_for_tool(tool, service) == targets
 
 
+def test_antigravity_is_offered_only_the_chat_targets_of_a_non_vertex_service():
+    service = {
+        "name": "main.a.b",
+        "provider_type": "amazon_bedrock",
+        "targets": ["us.anthropic.claude-sonnet-4-6", "openai.gpt-oss-120b-1:0", "undeclared"],
+        "target_api_types": {
+            "us.anthropic.claude-sonnet-4-6": ("anthropic/v1/messages",),
+            "openai.gpt-oss-120b-1:0": ("openai/v1/responses", "openai/v1/chat/completions"),
+        },
+    }
+
+    assert db_mod.provider_targets_for_tool("antigravity", service) == [
+        "openai.gpt-oss-120b-1:0",
+        "undeclared",
+    ]
+
+
+def test_antigravity_is_not_offered_a_service_without_chat_targets():
+    service = {
+        "name": "main.a.anthropic",
+        "provider_type": "anthropic",
+        "targets": ["claude-sonnet-5-5"],
+        "target_api_types": {"claude-sonnet-5-5": ("anthropic/v1/messages",)},
+    }
+
+    assert not db_mod.service_usable_for_tool("antigravity", service)
+    assert db_mod.service_usable_for_tool("antigravity", {**service, "allow_all_targets": True})
+
+
+def test_antigravity_keeps_every_target_of_a_vertex_service():
+    service = {
+        "name": "main.a.g",
+        "provider_type": "gemini_enterprise",
+        "targets": ["gemini-3.5-flash"],
+        "target_api_types": {"gemini-3.5-flash": ("gemini/v1/generateContent",)},
+    }
+
+    assert db_mod.provider_targets_for_tool("antigravity", service) == ["gemini-3.5-flash"]
+
+
 @pytest.mark.parametrize("tool", ["copilot", "vscode"])
 @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
 def test_a_bedrock_service_without_claude_targets_is_usable_in_copilot(tool, provider_type):

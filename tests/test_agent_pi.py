@@ -520,6 +520,10 @@ class TestNamedModel:
         ModelServiceEntry("system.ai.untyped-1"),
         ModelServiceEntry("system.ai.gemini-embedding-9", ("mlflow/v1/embeddings",)),
         ModelServiceEntry("system.ai.gte-large-en", ("mlflow/v1/embeddings",)),
+        # An image-generation model, as the gateway lists it: on the chat route, but without tools.
+        ModelServiceEntry("system.ai.gemini-nano-banana-2-1", (CHAT,), tool_calling=False),
+        ModelServiceEntry("system.ai.no-tools-1", (CHAT,), tool_calling=False),
+        ModelServiceEntry("system.ai.tools-1", (CHAT,), tool_calling=True),
     ]
 
     @pytest.fixture
@@ -674,18 +678,78 @@ class TestNamedModel:
             "system.ai.grok-4-7" in configured("--model", "system.ai.grok-4-7")["databricks-openai"]
         )
 
-    def test_an_unknown_embedding_or_prefixed_name_is_left_to_pi(self, configured):
+    @pytest.mark.parametrize(
+        ("model", "reason"),
+        [
+            # Pi would only say it can't find these, which reads as a failure rather than a refusal.
+            (
+                "system.ai.gemini-nano-banana-2-1",
+                "the gateway says it can't call tools, which Pi needs",
+            ),
+            ("system.ai.no-tools-1", "the gateway says it can't call tools, which Pi needs"),
+            ("system.ai.gemini-embedding-9", "it isn't a chat model"),
+            ("system.ai.gte-large-en", "it offers no chat API"),
+            ("system.ai.no-tools-1:high", "the gateway says it can't call tools, which Pi needs"),
+        ],
+    )
+    def test_a_model_ug_does_not_serve_is_refused_before_pi_starts(
+        self, configured, monkeypatch, model, reason
+    ):
+        # As after a launch's discovery, which reads the gateway's listing.
+        monkeypatch.setattr(pi, "cached_model_service_entries", lambda *_args: self.LIVE)
+        bare = model.removesuffix(":high")
+
+        with pytest.raises(RuntimeError) as refused:
+            configured("--model", model)
+
+        assert str(refused.value).startswith(f"Pi model '{bare}' is not configured: {reason}.")
+        assert not pi.PI_CONFIG_PATH.exists()
+
+    def test_a_model_the_gateway_says_calls_tools_is_added(self, configured):
+        assert "system.ai.tools-1" in configured("--model", "system.ai.tools-1")["databricks-chat"]
+
+    def test_a_model_named_through_a_provider_is_left_to_pi(self, configured):
+        listed = configured()
+
+        assert configured("--model", "databricks-openai/system.ai.grok-4-7") == listed
+
+    @pytest.mark.parametrize("listing", [([], "HTTP 403"), (LIVE[:2], None)])
+    def test_a_model_ug_did_not_find_is_left_to_pi(self, configured, monkeypatch, listing):
+        # A failed listing, or one cut short by a failed later page, mustn't refuse a live model.
+        monkeypatch.setattr(pi, "list_model_service_entries", lambda *_args: listing)
         listed = configured()
 
         assert configured("--model", "system.ai.not-live") == listed
-        assert configured("--model", "system.ai.gemini-embedding-9") == listed
-        assert configured("--model", "system.ai.gte-large-en") == listed
-        assert configured("--model", "databricks-openai/system.ai.grok-4-7") == listed
+
+    def test_an_image_or_embedding_name_is_refused_without_fetching_the_list(
+        self, configured, monkeypatch
+    ):
+        monkeypatch.setattr(
+            pi, "list_model_service_entries", lambda *_args: pytest.fail("listing fetched")
+        )
+
+        with pytest.raises(RuntimeError, match="it isn't a chat model"):
+            configured("--model", "system.ai.gemini-embedding-9")
 
     def test_an_admins_list_is_not_extended(self, configured):
-        models = configured(
-            "--model", "system.ai.claude-opus-4-8", pi_models=["system.ai.gpt-6-luna"]
+        with pytest.raises(RuntimeError) as refused:
+            configured("--model", "system.ai.claude-opus-4-8", pi_models=["system.ai.gpt-6-luna"])
+
+        assert str(refused.value).startswith(
+            "Pi model 'system.ai.claude-opus-4-8' is not configured: "
+            "your admin's Pi model list doesn't include it."
         )
+
+    def test_an_admins_listed_model_pi_cannot_serve_is_refused_as_such(self, configured):
+        admins = ["system.ai.gpt-6-luna", "system.ai.meta-llama-3-3-70b-instruct"]
+
+        with pytest.raises(RuntimeError) as refused:
+            configured("--model", admins[1], pi_models=admins)
+
+        assert "ug can't give Pi that model from your admin's Pi model list" in str(refused.value)
+
+    def test_a_model_on_an_admins_list_is_offered(self, configured):
+        models = configured("--model", "system.ai.gpt-6-luna", pi_models=["system.ai.gpt-6-luna"])
 
         assert models == {"databricks-openai": ["system.ai.gpt-6-luna"]}
 

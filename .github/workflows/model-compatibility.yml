@@ -111,9 +111,9 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
             unshare --user --map-root-user true
           fi
-      # The runner reads the `models` and `ug_headers` inputs from the event file, because Actions
-      # prints step environment variables and reusable-workflow inputs. It refuses other names
-      # unprinted, and masks the header values.
+      # The runner reads the `models`, `ug_headers` and `deferred_tool` inputs from the event file,
+      # because Actions prints step environment variables and reusable-workflow inputs. It refuses
+      # other names unprinted, and masks the header values.
       # Each target gets only its own credentials, so a missing staging one stops the run instead
       # of testing prod.
       - name: Test the models

@@ -194,6 +194,9 @@ _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     SMART_ROUTER_RECIPE_HEADER: "UG_CODEX_SMART_ROUTER_RECIPE",
     AI_GATEWAY_REQUEST_TAGS_HEADER: "UG_CODEX_REQUEST_TAGS",
 }
+# `ug --header` / UG_HEADERS values reach Codex through numbered variables its provider's
+# env_http_headers names, never `-c`: Codex's command line is readable by every local user.
+_LAUNCH_HEADER_ENV_PREFIX = "UG_CODEX_LAUNCH_HEADER_"
 # Codex 0.156.0 first enforces requirements.toml's provider lock, which a managed run writes;
 # older releases ignore it and would leave developers free to bypass the gateway.
 MINIMUM_CODEX_VERSION = (0, 156, 0)
@@ -2414,31 +2417,56 @@ def _warn_stale_requirements_provider(overlay: dict) -> None:
 
 
 def _add_launch_headers(config: dict) -> None:
-    """Add this launch's ``ug --header`` / ``UG_HEADERS`` to the provider's ``-c`` headers.
+    """Send this launch's ``ug --header`` / ``UG_HEADERS`` with the provider's requests.
 
-    A header ug or the admin already sends keeps its value. The headers reach only this launch's
-    ``-c`` flags, never a config file. When ``requirements.toml`` locks the provider (from a
-    managed run or ordinary configure with native Codex settings), Codex ignores ``-c`` headers;
-    the launch says so instead."""
+    A header ug or the admin already sends keeps its value. Each value goes in a variable of this
+    process's environment, which Codex inherits and reads through ``env_http_headers``; only the
+    variable's name reaches the ``-c`` flags, and no value reaches a config file. When
+    ``requirements.toml`` locks the provider (from a managed run or ordinary configure with native
+    Codex settings), Codex ignores ``-c`` headers; the launch says so instead."""
     global _warned_published_agent_config_headers
+    for name in [name for name in os.environ if name.startswith(_LAUNCH_HEADER_ENV_PREFIX)]:
+        os.environ.pop(name)
     headers = ug_headers()
     if headers and (published_agent_config_used() or _requirements_locks_provider()):
         if not _warned_published_agent_config_headers:
             _warned_published_agent_config_headers = True
             print_warning_err(published_agent_config_headers_warning("Codex"))
         return
-    present = {name.casefold() for name in _managed_provider_headers(config) or {}}
-    for name, value in headers.items():
-        if name.casefold() not in present:
-            _set_routing_header(config, name, value)
+    provider_block = _launch_provider_block(config)
+    if provider_block is None:
+        return
+    env_headers = provider_block.get("env_http_headers")
+    present = {
+        str(name).casefold()
+        for table in (_managed_provider_headers(config), env_headers)
+        if isinstance(table, dict)
+        for name in table
+    }
+    for index, (name, value) in enumerate(headers.items(), start=1):
+        # Numbered by position, so a second call for this launch keeps the first's names valid.
+        variable = f"{_LAUNCH_HEADER_ENV_PREFIX}{index}"
+        os.environ[variable] = value
+        if name.casefold() in present:
+            continue
+        if not isinstance(env_headers, dict):
+            # A tomlkit document stores a copy of the assigned table, so edit the stored one.
+            provider_block["env_http_headers"] = {}
+            env_headers = provider_block["env_http_headers"]
+        env_headers[name] = variable
+
+
+def _launch_provider_block(config: dict) -> dict | None:
+    model_providers = config.get("model_providers")
+    if not isinstance(model_providers, dict):
+        return None
+    provider_block = model_providers.get(config.get("model_provider", CODEX_MODEL_PROVIDER_NAME))
+    return provider_block if isinstance(provider_block, dict) else None
 
 
 def _set_routing_header(config: dict, header: str, value: str | None) -> None:
-    model_providers = config.get("model_providers")
-    if not isinstance(model_providers, dict):
-        return
-    provider_block = model_providers.get(config.get("model_provider", CODEX_MODEL_PROVIDER_NAME))
-    if not isinstance(provider_block, dict):
+    provider_block = _launch_provider_block(config)
+    if provider_block is None:
         return
     headers = provider_block.get("http_headers")
     if not isinstance(headers, dict):
