@@ -31,6 +31,7 @@ from tests.conftest import (
     write_fake_executable,
 )
 from ucode import metrics
+from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
 from ucode.databricks import (
     _format_subprocess_result,
     _parse_databricks_cli_version,
@@ -1959,6 +1960,129 @@ class TestProviderServicePagination:
         assert seen["url"].startswith(
             "http://127.0.0.1:54321/api/2.1/unity-catalog/model-provider-services?"
         )
+
+
+class TestListGatewayProviderApiTypes:
+    def test_asks_the_gateway_listing_for_the_provider_service(self, monkeypatch):
+        seen: dict = {}
+
+        def fake_get(url, token, **kwargs):
+            seen.update(url=url, headers=kwargs.get("headers"))
+            return {"object": "list", "data": []}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        types, reason = db_mod.list_gateway_provider_api_types("https://ws", "tok", "main.s.openai")
+
+        assert (types, reason) == ({}, None)
+        assert seen["url"] == "https://ws/ai-gateway/v1/models"
+        assert seen["headers"] == {MODEL_PROVIDER_SERVICE_HEADER: "main.s.openai"}
+
+    @pytest.mark.parametrize("query_name", ["gpt-5.6-luna", "main.s.openai.gpt-5.6-luna"])
+    def test_keys_each_model_by_its_bare_id(self, monkeypatch, query_name):
+        data = [
+            {
+                "query_name": query_name,
+                "api_types": ["openai/v1/chat/completions", "openai/v1/responses"],
+            },
+            {"id": "not-a-gateway-entry"},
+            "junk",
+        ]
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kwargs: ({"data": data}, None)
+        )
+
+        types, reason = db_mod.list_gateway_provider_api_types("https://ws", "tok", "main.s.openai")
+
+        assert reason is None
+        assert types == {"gpt-5.6-luna": ("openai/v1/chat/completions", "openai/v1/responses")}
+
+    def test_a_failed_listing_returns_its_reason(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (None, "HTTP 503 Service")
+        )
+
+        assert db_mod.list_gateway_provider_api_types("https://ws", "tok", "main.s.openai") == (
+            {},
+            "HTTP 503 Service",
+        )
+
+    def test_antigravity_resolve_carries_the_gateway_types_and_other_tools_do_not_ask(
+        self, monkeypatch
+    ):
+        service = {
+            "name": "main.s.bedrock",
+            "provider_type": "amazon_bedrock",
+            "targets": [],
+            "allow_all_targets": True,
+        }
+        calls: list = []
+
+        def fake_get(url, token, **kwargs):
+            calls.append(kwargs["headers"])
+            data = [
+                {
+                    "query_name": "main.s.bedrock.us.anthropic.claude-sonnet-4-6",
+                    "api_types": ["openai/v1/chat/completions"],
+                }
+            ]
+            return {"data": data}, None
+
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda ws, tok, **kw: ([service], None)
+        )
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        found, reason = db_mod.resolve_provider_service(
+            "antigravity", "main.s.bedrock", "https://ws", "tok"
+        )
+        assert reason is None
+        assert found[db_mod.GATEWAY_TARGET_API_TYPES] == {
+            "us.anthropic.claude-sonnet-4-6": ("openai/v1/chat/completions",)
+        }
+        assert calls == [{MODEL_PROVIDER_SERVICE_HEADER: "main.s.bedrock"}]
+
+        found, reason = db_mod.resolve_provider_service(
+            "claude", "main.s.bedrock", "https://ws", "tok"
+        )
+        assert reason is None
+        assert db_mod.GATEWAY_TARGET_API_TYPES not in found
+        assert len(calls) == 1
+
+    def test_a_failed_gateway_listing_leaves_the_service_usable_as_declared(self, monkeypatch):
+        service = {
+            "name": "main.s.bedrock",
+            "provider_type": "amazon_bedrock",
+            "targets": [],
+            "allow_all_targets": True,
+        }
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda ws, tok, **kw: ([service], None)
+        )
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (None, "HTTP 503 Service")
+        )
+
+        found, reason = db_mod.resolve_provider_service(
+            "antigravity", "main.s.bedrock", "https://ws", "tok"
+        )
+
+        assert reason is None
+        assert found["allow_all_targets"] is True
+        assert found[db_mod.GATEWAY_TARGET_API_TYPES] == {}
+
+    def test_antigravity_keeps_a_target_the_gateway_lists_on_chat_completions(self):
+        service = {
+            "provider_type": "openai",
+            "targets": ["gpt-5.6-luna", "gpt-5.5"],
+            "target_api_types": {
+                "gpt-5.6-luna": ("openai/v1/responses",),
+                "gpt-5.5": ("openai/v1/responses",),
+            },
+            db_mod.GATEWAY_TARGET_API_TYPES: {"gpt-5.6-luna": ("openai/v1/chat/completions",)},
+        }
+
+        assert db_mod.provider_targets_for_tool("antigravity", service) == ["gpt-5.6-luna"]
 
 
 class TestGetModelProviderService:
