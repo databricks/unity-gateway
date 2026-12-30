@@ -4,7 +4,8 @@ import { isRoutingEnabled, readControls } from './routing-state.ts';
 // Adds the launch's `UG_HEADERS` lines (`ug --header`) to `ANTHROPIC_CUSTOM_HEADERS` for this
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
 // managed settings set. A header whose name is already present is left alone, so neither ug's nor an
-// admin's header can be replaced from a launch. It also supplies language context for routed sessions.
+// admin's header can be replaced from a launch, and so are the names a ug launch lists in
+// `UG_CLAUDE_RESERVED_HEADERS`. It also supplies language context for routed sessions.
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
@@ -19,14 +20,18 @@ function isHeaderLine(line: string): boolean {
   );
 }
 
-export function headerLines(base: string | undefined, extra: string | undefined): string | undefined {
+export function headerLines(
+  base: string | undefined,
+  extra: string | undefined,
+  reserved: ReadonlySet<string> = new Set(),
+): string | undefined {
   const lines = (base ?? '').split(/\r?\n/).filter((line) => line.trim());
   const name = (line: string) => line.split(':', 1)[0].trim().toLowerCase();
   const present = new Set(lines.map(name));
   const merged = [...lines];
   // Malformed lines are skipped: launched without ug, nothing else has checked them.
   for (const line of (extra ?? '').split(/\r?\n/).map((l) => l.trim())) {
-    if (!isHeaderLine(line) || present.has(name(line))) continue;
+    if (!isHeaderLine(line) || present.has(name(line)) || reserved.has(name(line))) continue;
     present.add(name(line));
     merged.push(line);
   }
@@ -36,7 +41,13 @@ export function headerLines(base: string | undefined, extra: string | undefined)
 async function apply($: EngineInterface): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
   const base = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
-  const merged = headerLines(base, await $.env.get('UG_HEADERS'));
+  const reserved = new Set(
+    ((await $.env.get('UG_CLAUDE_RESERVED_HEADERS')) ?? '')
+      .split(',')
+      .map((header) => header.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const merged = headerLines(base, await $.env.get('UG_HEADERS'), reserved);
   if (merged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', merged);
 }
 

@@ -28,6 +28,19 @@ test('session start adds the launch headers after the managed ones', async ($, o
   );
 });
 
+test('session start skips the headers a ug launch reserves', async ($, on) => {
+  const env = setup(on, {
+    ANTHROPIC_CUSTOM_HEADERS: 'X-Team: eng',
+    UG_HEADERS: 'Authorization: Bearer other\nX-API-Key: k\nX-New: 1',
+    UG_CLAUDE_RESERVED_HEADERS: 'authorization, x-api-key,content-type',
+  });
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-Team: eng\nX-New: 1');
+  expect(headerLines('X-Team: eng', 'Authorization: x', new Set(['authorization']))).toBeUndefined();
+});
+
 test('a header already sent keeps its value, and reapplying changes nothing', () => {
   const base = 'X-Team: eng\nUser-Agent: ucode/1';
   const merged = headerLines(base, 'x-team: other\nX-New: 1');

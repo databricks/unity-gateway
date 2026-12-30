@@ -501,6 +501,44 @@ def test_launch_without_ug_headers_or_with_an_active_mod_says_nothing(monkeypatc
     assert warnings == []
 
 
+@pytest.mark.parametrize("managed_run", [False, True])
+def test_launch_lists_reserved_headers_for_the_mod_and_names_the_dropped_ones(
+    monkeypatch, managed_run
+):
+    warnings: list[str] = []
+    monkeypatch.setattr(claude, "print_warning", warnings.append)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: managed_run)
+    monkeypatch.setenv(
+        "UG_HEADERS", "authorization: Bearer secret-value\nX-Team: eng\ncontent-type: text/plain"
+    )
+    # Recorded so the variable the launch sets is restored after the test.
+    monkeypatch.setenv(claude.CLAUDE_RESERVED_HEADERS_ENV_VAR, "")
+    claude._reserve_launch_headers()
+    reserved = claude.os.environ[claude.CLAUDE_RESERVED_HEADERS_ENV_VAR].split(",")
+    assert {"authorization", "x-api-key", "content-type"} <= set(reserved)
+    assert "x-team" not in reserved
+    if managed_run:
+        # The managed run's own warning already says no launch header is sent.
+        assert warnings == []
+    else:
+        assert len(warnings) == 1
+        assert "authorization, content-type" in warnings[0]
+        assert "X-Team" not in warnings[0] and "secret-value" not in warnings[0]
+
+
+def test_launch_without_reserved_headers_drops_nothing_and_says_nothing(monkeypatch):
+    warnings: list[str] = []
+    monkeypatch.setattr(claude, "print_warning", warnings.append)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+    monkeypatch.setenv("UG_HEADERS", "X-Team: eng")
+    monkeypatch.setenv(claude.CLAUDE_RESERVED_HEADERS_ENV_VAR, "")
+    claude._reserve_launch_headers()
+    monkeypatch.delenv("UG_HEADERS")
+    claude._reserve_launch_headers()
+    assert warnings == []
+    assert claude.os.environ[claude.CLAUDE_RESERVED_HEADERS_ENV_VAR]
+
+
 @pytest.mark.parametrize(
     ("flag", "workspace", "relayed", "version", "current_mod", "expected"),
     [

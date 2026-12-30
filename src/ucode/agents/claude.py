@@ -3726,6 +3726,8 @@ _LAUNCH_RESERVED_HEADERS = frozenset(
         *SELECTOR_HEADER_NAMES,
     )
 )
+# Lists the reserved names for the header mod, which skips them in ``UG_HEADERS`` too.
+CLAUDE_RESERVED_HEADERS_ENV_VAR = "UG_CLAUDE_RESERVED_HEADERS"
 
 
 def _launch_headers() -> dict[str, str]:
@@ -4080,6 +4082,17 @@ def _warn_if_launch_headers_dropped() -> None:
     )
 
 
+def _reserve_launch_headers() -> None:
+    """Have the header mod drop the reserved headers ``--settings`` drops, and name any dropped."""
+    os.environ[CLAUDE_RESERVED_HEADERS_ENV_VAR] = ",".join(sorted(_LAUNCH_RESERVED_HEADERS))
+    dropped = sorted(name for name in ug_headers() if name.casefold() in _LAUNCH_RESERVED_HEADERS)
+    if dropped and not published_agent_config_used():
+        print_warning(
+            f"Claude Code won't send {', '.join(dropped)} from `ug --header` / UG_HEADERS: ug "
+            "sets or leaves out these headers itself."
+        )
+
+
 def _configure_gpt_cache_boundary(state: dict) -> None:
     # An empty launch value prevents the mod's direct-Claude configuration fallback.
     os.environ["UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL"] = ""
@@ -4215,6 +4228,7 @@ def launch(
     workspace = state.get("workspace")
     ensure_hooks_modules_gate()
     _warn_if_launch_headers_dropped()
+    _reserve_launch_headers()
     _configure_gpt_cache_boundary(state)
     if workspace and os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1":
         # Discovery is launch-scoped. Pass it in the process environment rather

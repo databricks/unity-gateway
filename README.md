@@ -531,8 +531,16 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
 `--header "Databricks-Custom-Coding-Agent: <name>"` on that launch.
 
 - **Claude Code**: added to `ANTHROPIC_CUSTOM_HEADERS` in the launch's `--settings`. Managed
-  settings that set that variable outrank `--settings`, so there the header mod that `ug configure`
-  installs adds them instead; without it, the launch warns and Claude Code doesn't send them.
+  settings that set that variable outrank `--settings`, so there a mod adds them instead. Only
+  `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
+  administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes
+  there. Without a terminal, configure needs passwordless sudo and an existing managed file. Another
+  tool's copy of the mod, such as Isaac's, also counts. When managed settings set the variable and
+  no mod is enabled, or ug's is out of date, the launch warns and Claude doesn't send them. A
+  machine whose settings come from your workspace's published agent configuration doesn't take
+  per-launch headers, which `ug configure` can't change; the launch warns. `Authorization`,
+  `x-api-key`, `Content-Type`, and ug's Model Provider Service, parent-schema and
+  workspace-selection headers are never sent from a launch; the launch names any it drops.
 - **Codex**: added to the launch's `-c` provider headers.
 - **OpenCode**: added to each ug provider's headers through the launch's `OPENCODE_CONFIG_CONTENT`,
   merged with any inline config you already set there, whose headers win. When ug can't read that
@@ -541,12 +549,6 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
 - **GitHub Copilot CLI**: added by the session's local proxy to every gateway request. A session
   signed in to GitHub through ug's seat relay sends the headers `ug configure --agents copilot`
   last saw instead.
-- **Claude Code**: added by a mod, even when managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
-  Only `ug configure` installs or upgrades it beside the managed settings (with sudo, or as an
-  administrator on Windows; not under `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes
-  there. Without a terminal, configure needs passwordless sudo and an existing managed file. Another
-  tool's copy of the mod, such as Isaac's, also counts. When none is enabled, or ug's is out of
-  date, the launch warns and Claude doesn't send them.
 
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;
