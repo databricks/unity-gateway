@@ -376,7 +376,12 @@ class TerminalProcess:
                             )
                             if key in record
                         }
-                        | {"rationale": str(record.get("rationale") or "")[:200]}
+                        | {
+                            # Redact first: a credential cut at the limit escapes exact-match redaction.
+                            "rationale": self.session.redact(str(record.get("rationale") or ""))[
+                                :200
+                            ]
+                        }
                     )
                 elif record.get("type") == "route_validation":
                     route_validations.append(

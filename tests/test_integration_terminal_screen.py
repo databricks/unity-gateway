@@ -129,7 +129,7 @@ def test_terminal_preserves_redacted_router_validation_on_failure(tmp_path):
         "selected_model": "system.ai.claude-sonnet-5-5",
         "router_name": "stable",
         "routing_ms": 812,
-        "rationale": "(declined) " + "x" * 300,
+        "rationale": "(declined) " + "x" * 185 + "synthetic-secret" + "y" * 100,
     }
     (log_dir / "codex-test.jsonl").write_text(json.dumps(record) + "\n" + json.dumps(other) + "\n")
     (log_dir / "broken.jsonl").write_text("{invalid}\n")
@@ -155,7 +155,7 @@ def test_terminal_preserves_redacted_router_validation_on_failure(tmp_path):
             "selected_model": "system.ai.claude-sonnet-5-5",
             "router_name": "stable",
             "routing_ms": 812,
-            "rationale": ("(declined) " + "x" * 300)[:200],
+            "rationale": ("(declined) " + "x" * 185 + "<redacted>" + "y" * 100)[:200],
         }
     ]
     assert "private-prompt" not in json.dumps(recorded)
