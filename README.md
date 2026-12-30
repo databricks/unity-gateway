@@ -1175,6 +1175,10 @@ workflow. A private `UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL` marker restores t
 setting for nested agents. A nested re-export of the same `1` cannot be distinguished from
 inheritance; a changed value is preserved. Codex and Cowork do not set the summary flag.
 Legacy per-model plugin entries remain available to legacy routing hooks.
+The retired selectors `subagent_orch_v0_router_policies_v3_compact_root_v0`,
+`subagent_orch_v0_router_policies_v3_compact_root_v1`, and
+`subagent_orch_v0_router_policies_v3_compact_codex_v0` are aliases of the v3 default,
+including on plain launches without `--enable-smart-routing`.
 
 <a id="fail-closed"></a>`subagent_orch_v0_router_policies_v2_fail_closed` keeps V2's routing, routed effort, and attachment context. While routing is on, Claude handles spawns as follows:
 

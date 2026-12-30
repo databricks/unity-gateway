@@ -43,6 +43,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 from ucode.smart_routing.claude_routing import is_queued_peer_prompt, is_spawn_agent_tool
 from ucode.smart_routing.config import (
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+    canonical_revision,
     first_prompt_routing_enabled,
     prompt_route_selected,
     resolve_environment,
@@ -654,7 +655,7 @@ def _without_frontmatter(text: str) -> str:
 
 
 def claude_agent_description(revision: str) -> str:
-    if revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3:
+    if canonical_revision(revision) == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3:
         return CLAUDE_COMPACT_AGENT_DESCRIPTION
     return CLAUDE_AGENT_DESCRIPTION
 
@@ -684,6 +685,7 @@ def active_context(
 ) -> str | None:
     from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
 
+    revision = canonical_revision(revision)
     directory = skill_directory()
     try:
         if agent == AGENT_CLAUDE:

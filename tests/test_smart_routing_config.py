@@ -1465,15 +1465,46 @@ def test_enabled_default_uses_compact_agent_guidance_and_disables_summaries():
         "subagent_orch_v0_router_policies_v3_compact_codex_v0",
     ],
 )
-def test_retired_compact_selectors_are_unknown_but_enabled_launch_selects_default(selector):
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_retired_compact_selectors_use_default_on_plain_launch(selector, agent):
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: selector}
-    assert not config.known_version(env)
-    before = env.copy()
-    assert config.apply_config(env, agent=AGENT_CLAUDE) == {}
-    assert env == before
-    assert (
-        config.with_default_version(env)[SMART_ROUTER_CONFIG_VERSION_ENV_VAR]
-        == config.DEFAULT_ENABLED_VERSION
+    expected = config.resolve_environment(
+        {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}, agent=agent
     )
-    config.apply_enabled_version(env, agent=AGENT_CLAUDE)
-    assert env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
+    assert config.known_version(env)
+    assert config.known_revision(selector)
+    assert config.selected_version(env) == config.DEFAULT_ENABLED_VERSION
+    assert config.with_default_version(env) == env
+    assert config.resolve_environment(env, agent=agent) == expected
+    assert config.attachment_context_accepted(selector, {})
+    assert config.routed_effort_accepted(selector, {})
+    assert config.prompt_route_selected(agent, selector, {})
+    assert config.progress_summary_revision_enabled(selector)
+    assert (
+        orchestrator.claude_agent_description(selector)
+        == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
+    )
+    assert orchestrator.active_context(
+        AGENT_CODEX, revision=selector
+    ) == orchestrator.active_context(AGENT_CODEX, revision=config.DEFAULT_ENABLED_VERSION)
+    previous = config.apply_config(env, agent=agent)
+    assert env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
+    if agent == AGENT_CLAUDE:
+        assert env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
+    v2.restore_smart_routing_env(previous, env)
+    assert env == {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: selector}
+
+
+def test_saved_retired_selector_uses_default_capabilities(tmp_path):
+    selector = "subagent_orch_v0_router_policies_v3_compact_root_v0"
+    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: selector}
+    session_env.start_session(env, directory=tmp_path)
+    session_env.record_session_revision(selector, env=env)
+    revision = session_env.session_revision(env)
+    assert revision == config.DEFAULT_ENABLED_VERSION
+    assert config.attachment_context_accepted(revision, {})
+    assert config.routed_effort_accepted(revision, {})
+    assert (
+        orchestrator.claude_agent_description(revision)
+        == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
+    )

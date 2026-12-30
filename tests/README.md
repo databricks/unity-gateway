@@ -1442,7 +1442,7 @@ a routed child, decision row and no summary request with controlled upstream res
 controlled A/B held routed children past the 30-second timer: the earlier root revision made one
 summary request and its successor made none; each recorded one delegated row. Codex hook tests
 cover compact delivery and its unavailable-context path. CLI component checks exercise the enable
-flag after bare and user configure and after the global refusal when OS writes are skipped.
+flag after bare, global and user configure.
 Non-Claude preset and dispatch tests cover cleanup before Gemini child and Codex preflight
 launches. This is not live inference.
 

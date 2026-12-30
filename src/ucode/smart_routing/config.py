@@ -57,6 +57,17 @@ SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = "subagent_orch_v0_router_policies_v1"
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2 = "subagent_orch_v0_router_policies_v2"
 # The default enabled version.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3 = "subagent_orch_v0_router_policies_v3"
+_REVISION_ALIASES = {
+    "subagent_orch_v0_router_policies_v3_compact_root_v0": SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+    "subagent_orch_v0_router_policies_v3_compact_root_v1": SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+    "subagent_orch_v0_router_policies_v3_compact_codex_v0": SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+}
+
+
+def canonical_revision(revision: str) -> str:
+    return _REVISION_ALIASES.get(revision, revision)
+
+
 # subagent_orch_v0_router_policies_v2 plus failure denial for Claude spawns; routing is v2's, unchanged.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED = "subagent_orch_v0_router_policies_v2_fail_closed"
 # subagent_orch_v0_router_policies_v1 plus routed effort.
@@ -167,7 +178,7 @@ _PROGRESS_SUMMARY_REVISIONS = frozenset({SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3})
 
 
 def progress_summary_revision_enabled(revision: str) -> bool:
-    return revision in _PROGRESS_SUMMARY_REVISIONS
+    return canonical_revision(revision) in _PROGRESS_SUMMARY_REVISIONS
 
 
 def _revision_feature_enabled(
@@ -177,6 +188,7 @@ def _revision_feature_enabled(
     capable_revisions: frozenset[str],
     legacy_enabled: Callable[[str], bool],
 ) -> bool:
+    revision = canonical_revision(revision)
     exported = env.get(flag, "").strip().lower()
     if exported and exported not in TRUE_ENV_VALUES:
         return False
@@ -234,7 +246,7 @@ def known_revisions() -> KeysView[str]:
 
 def known_revision(revision: object) -> bool:
     """Whether ``revision`` names a registered version."""
-    return isinstance(revision, str) and revision in known_revisions()
+    return isinstance(revision, str) and canonical_revision(revision) in known_revisions()
 
 
 def attachment_context_accepted(revision: str, env: Mapping[str, str]) -> bool:
@@ -243,6 +255,7 @@ def attachment_context_accepted(revision: str, env: Mapping[str, str]) -> bool:
     A known revision decides alone; a launch that selected none keeps the
     legacy opt-in, the flag set to a true value while routing is already on.
     """
+    revision = canonical_revision(revision)
     if revision in _VERSIONS:
         return revision in _ATTACHMENT_CONTEXT_REVISIONS
     exported = env.get(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "").strip().lower()
@@ -660,7 +673,7 @@ def selected_version(env: Mapping[str, str] | None = None) -> str:
     """Read a selector or the current launch's already-consumed selector."""
     source = os.environ if env is None else env
     if env is not None or SMART_ROUTER_CONFIG_VERSION_ENV_VAR in source:
-        return source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+        return canonical_revision(source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip())
     return scoped_version()
 
 
@@ -744,7 +757,7 @@ def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
 def resolve_environment(env: Mapping[str, str] | None = None, *, agent: str) -> dict[str, str]:
     """Expand a version before applying any launch or session-specific overrides."""
     resolved = dict(os.environ if env is None else env)
-    version = resolved.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+    version = canonical_revision(resolved.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip())
     resolved.update(_VERSIONS.get(version, {}).get(agent, {}))
     return resolved
 
@@ -767,7 +780,7 @@ def apply_config(
     target = os.environ if env is None else env
     if agent in (AGENT_CLAUDE, AGENT_CODEX):
         warn_retired_attachment_flag(target)
-    version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+    version = selected_version(target)
     preset = _VERSIONS.get(version, {}).get(agent)
     inherited: dict[str, str | None] = {}
     if preset is None:
@@ -802,7 +815,7 @@ def apply_config(
 def known_version(env: Mapping[str, str] | None = None) -> bool:
     """Whether the launch selector names a version, which then decides the launch's routing."""
     source = os.environ if env is None else env
-    return source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip() in _VERSIONS
+    return selected_version(source) in _VERSIONS
 
 
 def enabled_version_routes(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -812,7 +825,7 @@ def enabled_version_routes(env: Mapping[str, str] | None = None, *, agent: str) 
     the versions do not cover is never routed.
     """
     source = os.environ if env is None else env
-    version = source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+    version = selected_version(source)
     preset = _VERSIONS.get(version, _VERSIONS[DEFAULT_ENABLED_VERSION]).get(agent)
     if preset is None:
         return False
@@ -849,7 +862,7 @@ def apply_enabled_version(
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
     if not known_version(target):
         target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
-    version = target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR].strip()
+    version = selected_version(target)
     applied_previous = apply_config(target, agent=agent)
     previous.update({key: value for key, value in applied_previous.items() if key not in previous})
     if target is os.environ:

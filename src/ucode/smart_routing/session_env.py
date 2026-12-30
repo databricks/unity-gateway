@@ -246,22 +246,28 @@ def session_revision(env: Mapping[str, str] | None = None) -> str:
     (``selected_version``) covers the window after the consume and before the
     record exists. Hook subprocesses see none of those, so the record is theirs.
     """
-    source = os.environ if env is None else env
-    recorded = recorded_session_revision(env)
-    if recorded:
-        return recorded
     from ucode.smart_routing.config import (
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        canonical_revision,
         scoped_version,
         selected_version,
     )
+
+    source = os.environ if env is None else env
+    recorded = recorded_session_revision(env)
+    if recorded:
+        return canonical_revision(recorded)
 
     # Fallback for the window before the record exists: the launch may still
     # hold a live selector or its scoped selection. A caller's own mapping is
     # read without the process environment, so an ambient selector it never
     # chose cannot grant capabilities.
     selector = source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
-    return selector or (selected_version() if env is None else scoped_version())
+    return (
+        canonical_revision(selector)
+        if selector
+        else (selected_version() if env is None else scoped_version())
+    )
 
 
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:

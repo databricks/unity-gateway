@@ -1005,6 +1005,29 @@ class TestSubcommandRouting:
         mock_set.assert_not_called()
 
     @pytest.mark.parametrize("tool", ["claude", "codex"])
+    @pytest.mark.parametrize("suffix", ["compact_root_v0", "compact_root_v1", "compact_codex_v0"])
+    def test_retired_selector_routes_plain_launch_as_v3(self, monkeypatch, tool, suffix):
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION", f"subagent_orch_v0_router_policies_v3_{suffix}"
+        )
+        observed = []
+
+        def capture(*_args, **_kwargs):
+            observed.append((smart_routing_config.selected_version(), _routing_env()))
+
+        with patch("ucode.cli._launch_tool", side_effect=capture):
+            result = runner.invoke(app, [tool])
+        assert result.exit_code == 0, result.output
+        assert observed == [
+            (
+                smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
+                _version_routing_env(
+                    smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3, tool
+                ),
+            )
+        ]
+
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
@@ -10046,13 +10069,11 @@ class TestConfigureScopeFlags:
     @pytest.mark.parametrize("scope", [None, "--global", "--user"])
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     def test_enable_smart_routing_uses_compact_default(self, monkeypatch, tool, scope):
-        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
-        configured, _ = self._configure([scope] if scope else [])
-        if scope == "--global":
-            assert configured.exit_code == 1
-            assert "Unset UG_SKIP_OS_SETTINGS" in " ".join(_strip_ansi(configured.output).split())
-        else:
-            assert configured.exit_code == 0, configured.output
+        if scope != "--global":
+            monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        configured, configure_workspace = self._configure([scope] if scope else [])
+        assert configured.exit_code == 0, configured.output
+        configure_workspace.assert_called_once()
         assert managed_files.config_scope() == ("user" if scope == "--user" else "global")
         monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
         observed = []
