@@ -29,6 +29,16 @@ on:
           - bedrock_runtime
           - bedrock_mantle
           - gemini_enterprise
+      target:
+        description: Which test workspace to use. `staging` runs in the repo's `staging` environment, so only from a protected branch
+        type: choice
+        default: prod
+        options:
+          - prod
+          - staging
+      ug_headers:
+        description: "Staging only. Extra `Name: value` request headers for ug's and the agent's requests, one per line. Never a credential: anyone who can read the repo sees dispatch inputs in the run's event"
+        default: ''
 
 permissions:
   contents: read
@@ -42,6 +52,7 @@ jobs:
       package: '@github/copilot@latest'
       version: ${{ inputs.version }}
       provider: ${{ inputs.provider }}
+      target: ${{ inputs.target }}
     secrets:
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}

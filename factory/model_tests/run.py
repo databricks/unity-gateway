@@ -8,6 +8,7 @@ and a model whose name isn't in Databricks' public docs is never named.
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import datetime
 import http.client
@@ -20,6 +21,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -34,6 +36,13 @@ HERE = Path(__file__).resolve().parent
 SPECS = HERE / "harnesses"
 HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
 DATABRICKS = "databricks"
+TARGETS = ("prod", "staging")
+# The secrets that hold each target's workspace URL and token.
+# A staging run logs in as a service principal with OAuth client credentials. Its tokens last an
+# hour, so the runner mints a new one well before that.
+STAGING_CREDENTIALS = ("STAGING_TEST_WORKSPACE", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET")
+TOKEN_REFRESH_SECONDS = 40 * 60
+MIN_HEADER_VALUE_LENGTH = 8
 # The agents whose `ug` command takes `--provider` for a listed provider.
 PROVIDER_HARNESSES = tuple(
     name
@@ -502,16 +511,97 @@ def excerpt(output: str, rules: list[dict]) -> str:
 class Gateway:
     """The CI workspace. Agents read its token from a file, so their environment never holds it."""
 
-    def __init__(self, environ: dict[str, str], token_file: Path) -> None:
-        workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
-        self.token = environ.get("DATABRICKS_BEARER", "").strip()
-        if not workspace or not self.token:
-            raise SetupError("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
+    def __init__(
+        self,
+        environ: dict[str, str],
+        token_file: Path,
+        target: str = "prod",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.client: tuple[str, str] | None = None
+        if target == "staging":
+            workspace, client_id, client_secret = (
+                environ.get(name, "").strip() for name in STAGING_CREDENTIALS
+            )
+            if not (workspace and client_id and client_secret):
+                raise SetupError(
+                    "Set the `staging` environment's STAGING_TEST_WORKSPACE, STAGING_CLIENT_ID and "
+                    "STAGING_CLIENT_SECRET secrets, and run from a protected branch."
+                )
+            self.client = (client_id, client_secret)
+        else:
+            workspace = environ.get("UCODE_TEST_WORKSPACE", "").strip()
+            self.token = environ.get("DATABRICKS_BEARER", "").strip()
+            if not workspace or not self.token:
+                raise SetupError("Set the UCODE_TEST_WORKSPACE and DATABRICKS_BEARER secrets.")
+        # Sent on every request, ug's and the agents', as UG_HEADERS; their values are never shown.
+        self.headers = headers or {}
         workspace = workspace if "://" in workspace else f"https://{workspace}"
         self.workspace = workspace.rstrip("/")
+        # Tokens replaced by a newer one, still removed from anything saved.
+        self.retired: list[str] = []
+        self.lock = threading.Lock()
+        if self.client:
+            self.token = self.mint()
+        self.minted = time.monotonic()
         self.token_file = token_file
-        token_file.touch(mode=0o600)
-        token_file.write_text(self.token, encoding="utf-8")
+        self.save_token()
+
+    def save_token(self) -> None:
+        """Replace the token file in one step, so an agent reading it mid-refresh never sees a
+        partly written token."""
+        partial = self.token_file.with_name(self.token_file.name + ".new")
+        descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(self.token)
+        os.replace(partial, self.token_file)
+
+    def mint(self) -> str:
+        """A new token from the service principal's client credentials."""
+        if self.client is None:
+            raise SetupError("This target has no client credentials.")
+        basic = base64.b64encode(":".join(self.client).encode()).decode()
+        request = urllib.request.Request(
+            self.workspace + "/oidc/v1/token",
+            data=urllib.parse.urlencode(
+                {"grant_type": "client_credentials", "scope": "all-apis"}
+            ).encode(),
+            headers={
+                "Authorization": f"Basic {basic}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                reply = json.load(response)
+            token = reply.get("access_token") if isinstance(reply, dict) else None
+        except urllib.error.HTTPError as exc:
+            raise SetupError(f"login error: the token request returned HTTP {exc.code}.") from None
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise SetupError(
+                f"login error: the token request failed ({type(exc).__name__})."
+            ) from None
+        if not isinstance(token, str) or not token:
+            raise SetupError("login error: the token response had no access token.")
+        print(f"::add-mask::{token}", flush=True)
+        return token
+
+    def refresh(self) -> None:
+        """Mint a new token before the current one expires. Agents read it from the token file, so
+        each new case starts with a fresh one; a failed refresh keeps the current token."""
+        if self.client is None:
+            return
+        with self.lock:
+            if time.monotonic() - self.minted < TOKEN_REFRESH_SECONDS:
+                return
+            try:
+                token = self.mint()
+            except SetupError as exc:
+                print(f"Kept the current token: {exc}", flush=True)
+                return
+            self.retired.append(self.token)
+            self.token, self.minted = token, time.monotonic()
+            self.save_token()
 
     def request(
         self, path: str, body: dict | None = None, headers: dict[str, str] | None = None
@@ -519,6 +609,7 @@ class Gateway:
         request = urllib.request.Request(
             self.workspace + path,
             headers={
+                **self.headers,
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
                 "anthropic-version": "2023-06-01",
@@ -627,6 +718,9 @@ class Runner:
 
     def clean(self, text: str) -> str:
         remove = scrub_external if self.external else scrub
+        text = hide_headers(text, self.gateway.headers)
+        for token in self.gateway.retired:
+            text = text.replace(token, "<token>")
         return remove(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
@@ -644,6 +738,9 @@ class Runner:
             **({"NPM_CONFIG_REGISTRY": registry} if registry else {}),
             **self.spec.get("env", {}),
             "DATABRICKS_BEARER_COMMAND": f"/bin/cat {self.gateway.token_file}",
+            **(
+                {"UG_HEADERS": format_headers(self.gateway.headers)} if self.gateway.headers else {}
+            ),
             "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_factory_case": case_id, "check": check}),
         }
 
@@ -865,6 +962,7 @@ class Runner:
         return found.group(0).split(" Available models:")[0] if found else ""
 
     def case(self, model: str, external: External | None = None) -> dict:
+        self.gateway.refresh()
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
         row: dict = {
             "harness": self.harness,
@@ -1011,6 +1109,8 @@ class Runner:
 
     def _attempt(self, check: str, prompt: str, model: str, row: dict) -> dict:
         """One launch in a fresh home and folder."""
+        # A case's retries can outlast the refresh margin, so each launch checks the token.
+        self.gateway.refresh()
         root = Path(tempfile.mkdtemp(prefix="case-", dir=self.base))
         started = time.time()
         try:
@@ -1162,6 +1262,44 @@ def event_input(name: str) -> str:
     return str(inputs.get(name) or "")
 
 
+def requested_headers(value: str) -> dict[str, str]:
+    """The ``ug_headers`` input as ``{name: value}``, one ``Name: value`` per line, values masked.
+
+    Actions hides a masked value in every later log line; the values can name a test deployment."""
+    from ucode.ug_headers import parse_header_line, ug_headers
+
+    if not value.strip():
+        return {}
+    # ug skips a bad line, but a run that silently drops a routing header tests the wrong target.
+    bad = [line for line in value.splitlines() if line.strip() and not parse_header_line(line)]
+    if bad:
+        raise SetupError(
+            f"ug_headers has {len(bad)} line(s) that aren't a valid `Name: value` header."
+        )
+    headers = ug_headers(value)
+    # Each value is hidden wherever it appears in the logs and results, so a short one such as
+    # `1` would hide every match of it in unrelated text.
+    if any(len(header) < MIN_HEADER_VALUE_LENGTH for header in headers.values()):
+        raise SetupError(
+            f"ug_headers values must be at least {MIN_HEADER_VALUE_LENGTH} characters, so hiding "
+            "them doesn't hide unrelated text."
+        )
+    # Only after the checks: Actions can't unmask, so a refused `1` would hide every 1 in the logs.
+    for header in headers.values():
+        print(f"::add-mask::{header}", flush=True)
+    return headers
+
+
+def format_headers(headers: dict[str, str]) -> str:
+    return "\n".join(f"{name}: {value}" for name, value in headers.items())
+
+
+def hide_headers(text: str, headers: dict[str, str]) -> str:
+    for value in sorted(headers.values(), key=len, reverse=True):
+        text = text.replace(value, "<header>")
+    return text
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--harness", required=True, choices=HARNESSES)
@@ -1171,6 +1309,9 @@ def main(argv: list[str] | None = None) -> int:
         default=DATABRICKS,
         choices=(DATABRICKS, "external", *PROVIDERS),
         help="who serves the models; `external` is every provider except Databricks",
+    )
+    parser.add_argument(
+        "--target", default="prod", choices=TARGETS, help="which test workspace to use"
     )
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--minutes", type=float, default=200, help="start nothing after this")
@@ -1182,11 +1323,26 @@ def main(argv: list[str] | None = None) -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     # Codex refuses to create its helpers under /tmp, so stay beside the output.
     base = Path(tempfile.mkdtemp(prefix="model-tests-", dir=args.output.resolve().parent))
+    inherited = os.environ.get("UG_HEADERS")
     try:
-        gateway = Gateway(dict(os.environ), base / "token")
+        headers = requested_headers(event_input("ug_headers"))
+        if headers and args.target != "staging":
+            # They name test deployments, and prod's results would go to the daily report card.
+            raise SetupError("ug_headers is only for staging runs; set target to staging.")
+        spec = json.loads((SPECS / f"{args.harness}.json").read_text(encoding="utf-8"))
+        if headers and not spec.get("forwards_ug_headers"):
+            # Its model requests would go where they always do, and pass for the headers' target.
+            raise SetupError(
+                f"ug {args.harness} doesn't send UG_HEADERS on its model requests, so this run "
+                "can't use ug_headers."
+            )
+        gateway = Gateway(dict(os.environ), base / "token", args.target, headers)
+        if headers:
+            # ug's own requests, such as discovery, read them from here.
+            os.environ["UG_HEADERS"] = format_headers(headers)
         if error := gateway.login_error():
             # No public names are known yet, so every model-like word is removed.
-            text = scrub(error, gateway.workspace, gateway.token, set())
+            text = scrub(hide_headers(error, headers), gateway.workspace, gateway.token, set())
             raise SetupError(f"login error: {' '.join(text.split())[:300]}")
         found = discover(gateway.workspace, gateway.token)
         discovered = found.chat
@@ -1235,6 +1391,10 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     finally:
         shutil.rmtree(base, ignore_errors=True)
+        if inherited is None:
+            os.environ.pop("UG_HEADERS", None)
+        else:
+            os.environ["UG_HEADERS"] = inherited
 
     newest = ""
     if manifest := runner.spec.get("release_manifest"):
@@ -1246,8 +1406,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::warning::{note}")
             counts += f" {note}"
 
+    # A prod run's files are unchanged; another target's say which one, and if headers were sent.
+    where = {} if args.target == "prod" else {"target": args.target}
+    if headers:
+        where["ug_headers"] = True
+    rows = [{**row, **where} for row in rows]
     summary_file = {
         **({"provider": args.provider} if external else {}),
+        **where,
         "discovered": discovered,
         "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
         "skipped_not_public": 0 if external else found.not_public,
@@ -1257,6 +1423,8 @@ def main(argv: list[str] | None = None) -> int:
         **({"newest_version": newest} if newest else {}),
     }
     name = f"{args.harness}-external" if external else args.harness
+    if args.target != "prod":
+        name += f"-{args.target}"
     path = args.output / f"{name}-summary.json"
     path.write_text(json.dumps(summary_file, indent=1) + "\n", encoding="utf-8")
     date = datetime.datetime.now(datetime.UTC).date().isoformat()
