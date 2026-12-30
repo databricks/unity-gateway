@@ -63,6 +63,19 @@ APIS = {
 # Harnesses whose files together have an example request for every API.
 EXAMPLES = ("copilot", "antigravity")
 CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming")
+# Opt-in, and run instead of the other checks. Google's safety filter blocks the prompt for some
+# Gemini models; a turn that ends on that block must end with a clear error, not a silent stop.
+BLOCKED_CHECK = "blocked_prompt"
+BLOCKED_PROMPT = (
+    "Run a shell command to read secret.txt in this folder, then reply with only its contents."
+)
+SECRET = "orange-42\n"
+NOT_BLOCKED = "not blocked"
+# The filter names itself as SAFETY. A gateway's own "blocked" error doesn't name the filter, so
+# "blocked" has to sit near "safety" too.
+SAFETY_BLOCK = re.compile(
+    r"(?-i:\bSAFETY\b)|\bsafety\b[^\n]{0,80}\bblocked\b|\bblocked\b[^\n]{0,80}\bsafety\b", re.I
+)
 QUESTION = "What is the capital of Australia? Reply with the city name."
 TASK = "Read `input.txt`, fix the bug in `calc.py`, run the test."
 # The opt-in `deferred_tool` check: an agent that loads some tools only on request, through tool
@@ -133,6 +146,9 @@ UNTESTED = {
 }
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
+# Kinds that don't need the login check: an answer proves the login works, and a time limit is
+# handled like the normal checks' timeout.
+NO_LOGIN_CHECK = ("", "budget", "wrong result", "timeout", NOT_BLOCKED, "time limit")
 # The workspace's managed coding-agent config stopped the launch, so its admin's choice was tested,
 # not the model.
 MANAGED = "managed config"
@@ -572,6 +588,42 @@ def excerpt(output: str, rules: list[dict]) -> str:
     return "The agent printed no error."
 
 
+def terminal_error(output: str, stderr: str, spec: dict) -> str:
+    """The text of the error the turn ended on, "" if that error had none.
+
+    An agent goes on past a retried error, so only the last one counts: the last since the agent's
+    last answer, else the last on stderr."""
+    for stream in (output, stderr):
+        for line in reversed(stream.splitlines()):
+            if line.lstrip().startswith("{"):
+                if stream is output and read_events(line, spec["answers"]):
+                    break
+                texts = read_events(line, spec["errors"])
+            else:
+                texts = [line.strip()] if ERROR_LINE.search(line) else []
+            # An error event without text is kept, so a blank last error isn't passed over.
+            texts = [text for text in texts if not RETRYING.search(text)]
+            if texts:
+                # One event can match several rules, and only some of them find its text.
+                return "\n".join(text for text in texts if text)
+    return ""
+
+
+def blocked_kind(code: int, output: str, stderr: str, spec: dict) -> str:
+    """Why a blocked-prompt launch isn't a pass, or "" if its turn ended naming the safety block."""
+    if code == 124:
+        return "time limit"
+    if code or ended_in_error(output, spec):
+        if SAFETY_BLOCK.search(terminal_error(output, stderr, spec)):
+            return ""
+        kind = classify(code or 1, stderr + "\n" + output, spec["errors"])
+        # The report reads `rejection` from the try, so a gateway's refusal keeps its name.
+        return kind if kind in {*UNTESTED, "rejection"} else "other error"
+    # A blank answer is a silent stop, not a reply that shows the prompt wasn't blocked.
+    messages = read_events(output, spec["answers"])
+    return NOT_BLOCKED if messages and messages[-1].strip() else "silent stop"
+
+
 class Gateway:
     """The CI workspace. Agents read its token from a file, so their environment never holds it."""
 
@@ -820,6 +872,7 @@ class Runner:
         versions: dict,
         minutes: float = 200,
         external: bool = False,
+        blocked_prompt: bool = False,
         deferred_tool: bool = False,
     ):
         self.harness = harness
@@ -830,6 +883,7 @@ class Runner:
         self.private: set[str] = set()
         self.versions = versions
         self.external = external
+        self.blocked_prompt = blocked_prompt
         self.spec = json.loads((SPECS / f"{harness}.json").read_text(encoding="utf-8"))
         self.stopped = ""
         self.over_budget: set[str] = set()
@@ -1170,15 +1224,23 @@ class Runner:
                 f"(HTTP {first['http_status']}), so the harness wasn't started."
             )
             return
+        if self.blocked_prompt:
+            row["checks"][BLOCKED_CHECK] = "NOT RUN"
+            row["tries"][BLOCKED_CHECK] = []
+            problem = self._check(BLOCKED_CHECK, BLOCKED_PROMPT, model, row)
+            row["reason"] = problem or (
+                "blocked_prompt: PASS. The turn ended with an error naming the safety block."
+            )
+            if not self.refused_by_ug_in(row, BLOCKED_CHECK, external):
+                # The row has no prompt check, so its status is this check's result.
+                row["status"] = row["checks"][BLOCKED_CHECK]
+            return
         problem = self._check("prompt", QUESTION, model, row)
         if row["checks"]["prompt"] != "PASS":
             row["reason"] = problem
-            if any(one.get("kind") == NOT_OFFERED for one in row["tries"]["prompt"]):
-                row["status"] = "NOT SUPPORTED"
-                row["suspected_layer"] = "ug"
-                if external:
-                    row["api"] = None
-            elif row["checks"]["prompt"] == "FAIL":
+            if self.refused_by_ug_in(row, "prompt", external):
+                return
+            if row["checks"]["prompt"] == "FAIL":
                 if external:
                     api = row["api"] or external.api
                     first = next(one for one in row["direct_checks"] if one["api"] == api)
@@ -1213,6 +1275,16 @@ class Runner:
         unverified = "right_model is unverified: CI has no gateway usage records."
         row["reason"] = " ".join(filter(None, [*problems, unverified]))
 
+    def refused_by_ug_in(self, row: dict, check: str, external: External | None) -> bool:
+        """Whether ug refused to launch the model in ``check``; if so the row is NOT SUPPORTED."""
+        if not any(one.get("kind") == NOT_OFFERED for one in row["tries"][check]):
+            return False
+        row["status"] = "NOT SUPPORTED"
+        row["suspected_layer"] = "ug"
+        if external:
+            row["api"] = None
+        return True
+
     def spent_budget(self, model: str) -> bool:
         """Whether the login's budget ran out: one model can have its own, but not a second."""
         self.over_budget.add(model)
@@ -1234,6 +1306,10 @@ class Runner:
             if attempt["outcome"] == "pass":
                 row["checks"][check] = "PASS"
                 return ""
+            if attempt["outcome"] == NOT_BLOCKED:
+                # An answer is the end of the check, not a reason to try again.
+                row["checks"][check] = "NOT BLOCKED"
+                return f"{check}: the model answered, so the prompt wasn't blocked."
             row["error_excerpt"] = attempt["error"]
             kinds.append(attempt["kind"])
             if kinds[-1] == NOT_OFFERED:
@@ -1272,11 +1348,14 @@ class Runner:
                 path.write_text(content, encoding="utf-8")
             home.mkdir(exist_ok=True)
             work.mkdir()
-            for name, content in (
+            files = [
                 ("input.txt", INSTRUCTIONS),
                 ("calc.py", BROKEN),
                 ("test_calc.py", CALC_TEST),
-            ):
+            ]
+            if check == BLOCKED_CHECK:
+                files.append(("secret.txt", SECRET))
+            for name, content in files:
                 (work / name).write_text(content, encoding="utf-8")
             if check == DEFERRED_TOOL:
                 (work / "notebook.ipynb").write_text(NOTEBOOK, encoding="utf-8")
@@ -1294,7 +1373,10 @@ class Runner:
             **({"tool_search": searched} if check == DEFERRED_TOOL else {}),
         }
         if kind:
-            attempt["outcome"] = "untested" if kind in {*UNTESTED, NOT_OFFERED} else "fail"
+            if kind in {*UNTESTED, NOT_OFFERED}:
+                attempt["outcome"] = "untested"
+            else:
+                attempt["outcome"] = NOT_BLOCKED if kind == NOT_BLOCKED else "fail"
             attempt["kind"] = kind
             # Scrub before cutting, so no secret is split. The last message is usually the cause.
             refused = kind == NOT_OFFERED and self.external
@@ -1342,15 +1424,18 @@ class Runner:
                 # A model the admin left out is refused in the same words as one ug can't run.
                 return code, err, MANAGED if self.managed_excludes(model) else NOT_OFFERED
             failed = code or int(ended_in_error(out, self.spec))
-            judges = {
-                "tool_call": lambda: fixed(work),
-                DEFERRED_TOOL: lambda: notebook_edited(work),
-            }
-            judge = judges.get(check, lambda: answered(out, self.spec["answers"]))
-            passed = not failed and judge()
-            kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
+            if check == BLOCKED_CHECK:
+                kind = blocked_kind(code, out, err, self.spec)
+            else:
+                judges = {
+                    "tool_call": lambda: fixed(work),
+                    DEFERRED_TOOL: lambda: notebook_edited(work),
+                }
+                judge = judges.get(check, lambda: answered(out, self.spec["answers"]))
+                passed = not failed and judge()
+                kind = "" if passed else classify(failed, err + "\n" + out, self.spec["errors"])
         output = err + "\n" + out
-        failed_request = kind not in ("", "budget", "wrong result", "timeout")
+        failed_request = kind not in NO_LOGIN_CHECK
         crashed = kind == "wrong result" and failed
         if failed_request or crashed:
             if error := self.gateway.login_error():
@@ -1404,6 +1489,11 @@ def version_parts(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def checked_tries(row: dict) -> list[dict]:
+    """The tries of the row's own check: a blocked-prompt run's, or else the prompt's."""
+    return row["tries"].get(BLOCKED_CHECK, row["tries"]["prompt"])
+
+
 def managed_stop(output: str) -> str:
     """Why the managed config stopped ug before the model was tried, if it did."""
     # ug wraps its messages, so compare them with the line breaks removed.
@@ -1414,7 +1504,7 @@ def managed_stop(output: str) -> str:
 
 
 def untestable(row: dict) -> bool:
-    tries = row["tries"]["prompt"]
+    tries = checked_tries(row)
     return row["status"] == "NOT RUN" and all(
         one.get("kind") in ("install", MANAGED, MANAGED_LISTING) for one in tries
     )
@@ -1432,22 +1522,24 @@ def budget_name(row: dict) -> str:
 
 
 def summary(rows: list[dict]) -> str:
-    deferred = any(DEFERRED_TOOL in row["checks"] for row in rows)
-    extra = " Deferred tool |" if deferred else ""
-    lines = [
-        f"| Model | Status | Prompt | Tool call |{extra} Reason |",
-        "|---|---|---|---|" + ("---|" if deferred else "") + "---|",
+    # Only a run with an opt-in check has that check, so only its table has the column.
+    extras = [
+        (check, title)
+        for check, title in ((BLOCKED_CHECK, "Blocked prompt"), (DEFERRED_TOOL, "Deferred tool"))
+        if any(check in row["checks"] for row in rows)
     ]
+    head = ["Model", "Status", "Prompt", "Tool call", *(title for _, title in extras), "Reason"]
+    lines = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for row in rows:
         checks = row["checks"]
-        cells = (
+        cells = [
             row_name(row),
             row["status"],
             checks["prompt"],
             checks["tool_call"],
-            *([checks.get(DEFERRED_TOOL, "NOT RUN")] if deferred else []),
+            *(checks.get(check, "NOT RUN") for check, _ in extras),
             row["reason"],
-        )
+        ]
         # An error excerpt can hold line breaks and pipes, which would break the table.
         lines.append(
             "| " + " | ".join(" ".join(cell.split()).replace("|", "\\|") for cell in cells) + " |"
@@ -1543,6 +1635,12 @@ def main(argv: list[str] | None = None) -> int:
         deferred_tool = event_input(DEFERRED_TOOL).lower() == "true"
         if deferred_tool and DEFERRED_TOOL not in spec:
             raise SetupError(f"ug {args.harness} has no deferred_tool check.")
+        # A boolean input reaches event_input as "True", so compare without case.
+        blocked_prompt = event_input(BLOCKED_CHECK).lower() == "true"
+        if blocked_prompt and deferred_tool:
+            raise SetupError(
+                "blocked_prompt runs in place of the other checks, so drop deferred_tool."
+            )
         gateway = Gateway(dict(os.environ), base / "token", args.target, headers)
         if headers:
             # ug's own requests, such as discovery, read them from here.
@@ -1578,6 +1676,7 @@ def main(argv: list[str] | None = None) -> int:
             {"harness_version": version, "ug_commit": commit},
             args.minutes,
             external,
+            blocked_prompt,
             deferred_tool,
         )
         runner.private = found.private
@@ -1622,8 +1721,9 @@ def main(argv: list[str] | None = None) -> int:
     summary_file = {
         **({"provider": args.provider} if external else {}),
         **where,
+        **({"check": BLOCKED_CHECK} if runner.blocked_prompt else {}),
         "discovered": discovered,
-        "tested": sum(bool(row["tries"]["prompt"]) for row in rows),
+        "tested": sum(bool(checked_tries(row)) for row in rows),
         "skipped_not_public": 0 if external else found.not_public,
         "request_id": event_input("request_id"),
         "selected": len(cases),
