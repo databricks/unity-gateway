@@ -4650,7 +4650,8 @@ def _provider_service_unusable_reason(tool: str, service: dict, service_name: st
     return None
 
 
-_CHAT_COMPLETIONS_API_TYPES = {API_OPENAI_CHAT_COMPLETIONS, API_MLFLOW_CHAT_COMPLETIONS}
+# The API types that serve Chat Completions; `agents/provider_models.py` reads them too.
+CHAT_COMPLETIONS_API_TYPES = (API_OPENAI_CHAT_COMPLETIONS, API_MLFLOW_CHAT_COMPLETIONS)
 
 
 def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
@@ -4669,7 +4670,7 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
             target
             for target in targets
             if not target_api_types.get(target)
-            or set(target_api_types[target]) & _CHAT_COMPLETIONS_API_TYPES
+            or set(target_api_types[target]) & set(CHAT_COMPLETIONS_API_TYPES)
         ]
     return targets
 

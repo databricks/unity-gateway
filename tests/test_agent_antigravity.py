@@ -596,6 +596,20 @@ class TestProviderWire:
             antigravity.WIRE_OPENAI
         )
 
+    def test_a_launch_without_a_model_takes_the_gemini_route_only_on_gemini_enterprise(
+        self, monkeypatch
+    ):
+        state = _state(provider_services={"antigravity": "cat.sch.gemini"})
+        _provider_service(monkeypatch, GEMINI_SERVICE)
+
+        assert antigravity._provider_launch_wire(state, "cat.sch.gemini", None) == (
+            antigravity.WIRE_GENAI
+        )
+
+        _provider_service(monkeypatch, BEDROCK_SERVICE)
+        with pytest.raises(RuntimeError, match="needs a model for Antigravity CLI"):
+            antigravity._provider_launch_wire(state, "cat.sch.bedrock", None)
+
     def test_names_the_api_it_cant_speak(self):
         _, reason = antigravity.provider_wire(BEDROCK_SERVICE, "openai.gpt-5-5")
 

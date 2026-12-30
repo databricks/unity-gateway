@@ -404,14 +404,20 @@ def _provider_launch_wire(state: dict, provider: str, model: str | None) -> str:
     """The wire protocol for a provider-service launch on ``model``; RuntimeError if unusable.
 
     The launch looks the service up itself, with the agent's own token."""
-    if not model:
-        return WIRE_GENAI
     workspace = state["workspace"]
     service, error = resolve_provider_service(
         "antigravity", provider, workspace, launch_token(state, workspace)
     )
     if error or service is None:
         raise RuntimeError(error or f"Model provider service '{provider}' was not found.")
+    if not model:
+        # Only a Gemini Enterprise service serves the Gemini route, which needs no model here.
+        if service.get("provider_type") == GEMINI_ENTERPRISE_PROVIDER_TYPE:
+            return WIRE_GENAI
+        raise RuntimeError(
+            f"Model provider service '{provider}' needs a model for Antigravity CLI. "
+            "Pick one with `--model`."
+        )
     wire, reason = provider_wire(service, model)
     if wire is None:
         raise RuntimeError(provider_refusal(model, reason or "it isn't a chat model"))
