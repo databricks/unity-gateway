@@ -215,12 +215,20 @@ def model_selector(model: str) -> str:
     return _resolve_model_selector(model, *families) if families else model
 
 
-def _model_entry(model: str) -> dict:
-    """A `models.json` entry, with the limits ug knows: Pi asks for 16,384 output tokens otherwise."""
+# Pi asks for 16,384 output tokens when an entry sets no `maxTokens`. The gateway rejects that for
+# the workspace's open chat models (8,192 for Gemma 3 and Llama, 10,000 for Qwen3 Next), and the
+# listing gives no cap, so a chat model ug has no limits for asks for the smallest of them.
+_SYSTEM_AI_CHAT_OUTPUT_TOKENS = 8192
+
+
+def _model_entry(model: str, *, output_fallback: int | None = None) -> dict:
+    """A `models.json` entry with the limits ug knows, else ``output_fallback`` output tokens."""
     limits = model_token_limits(model)
-    if limits is None:
-        return {"id": model}
-    return {"id": model, "contextWindow": limits["context"], "maxTokens": limits["output"]}
+    if limits is not None:
+        return {"id": model, "contextWindow": limits["context"], "maxTokens": limits["output"]}
+    if output_fallback is not None:
+        return {"id": model, "maxTokens": output_fallback}
+    return {"id": model}
 
 
 def render_overlay(
@@ -232,12 +240,14 @@ def render_overlay(
     gemini_models: list[str],
     chat_models: list[str] | None = None,
     extra_headers: dict[str, str] | None = None,
+    chat_output_fallback: int | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for Pi's private agent config.
 
     ``api_key`` is a pi config value, not necessarily a literal bearer: see
     ``build_pi_api_key`` for the `!command` form every provider gets.
-    ``extra_headers`` go on every provider."""
+    ``extra_headers`` go on every provider. ``chat_output_fallback`` bounds the output of a chat
+    model ug knows no limits for."""
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
     # Pi expands header values that match an env var name. Our UA contains
@@ -296,7 +306,7 @@ def render_overlay(
             "authHeader": True,
             "compat": {"supportsStore": False},
             "headers": ua_headers,
-            "models": [_model_entry(m) for m in chat_models],
+            "models": [_model_entry(m, output_fallback=chat_output_fallback) for m in chat_models],
         }
         keys.append(["providers", "databricks-chat"])
     overlay: dict = {
@@ -502,6 +512,7 @@ def _workspace_overlay(
         codex_models,
         gemini_models,
         chat_models,
+        chat_output_fallback=_SYSTEM_AI_CHAT_OUTPUT_TOKENS,
     )
 
 
