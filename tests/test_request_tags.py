@@ -81,6 +81,21 @@ class TestWithIsaacLaunchTags:
         assert merged["isaac_launch_id"] == "admin-id"
         assert merged["omnigent_scheduled_task_id"] == "task-1"
 
+    @pytest.mark.parametrize("launch_id", ["café", "\\u00e9", "\\ud800"])
+    def test_result_is_ascii(self, launch_id):
+        # Codex drops a header carrying non-ASCII bytes, and a lone surrogate can't be encoded.
+        merged = with_isaac_launch_tags(
+            '{"source":"isaac-cli"}', f'{{"isaac_launch_id":"{launch_id}"}}'
+        )
+        assert merged.isascii()
+        assert json.loads(merged)["isaac_launch_id"] == json.loads(f'"{launch_id}"')
+
+    def test_skips_non_string_fields(self):
+        merged = with_isaac_launch_tags(
+            '{"source":"isaac-cli"}', '{"isaac_launch_id":"x","omnigent_origin":7}'
+        )
+        assert json.loads(merged) == {"source": "isaac-cli", "isaac_launch_id": "x"}
+
     @pytest.mark.parametrize(
         ("value", "extras"),
         [

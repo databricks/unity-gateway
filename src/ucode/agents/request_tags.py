@@ -59,8 +59,10 @@ def with_isaac_launch_tags(value: str, extras: str | None) -> str:
     """``value`` with the attribution of the Isaac launch whose tags are ``extras`` merged in.
 
     Matches the Claude recipe mod's ``withLaunchTags``: only keys the managed tags lack are
-    added, and only the default ``isaac-cli`` source may become ``isaac-omni``. Anything that is
-    not a string-valued JSON object with a launch id leaves ``value`` unchanged."""
+    added, only string fields are copied, and only the default ``isaac-cli`` source may become
+    ``isaac-omni``. ``value`` stays unchanged unless it is a string-valued JSON object and
+    ``extras`` is a JSON object with a non-blank launch id. The result stays ASCII, since Codex
+    drops a header with non-ASCII bytes."""
     if not extras:
         return value
     try:
@@ -79,6 +81,6 @@ def with_isaac_launch_tags(value: str, extras: str | None) -> str:
         if tags.get("source") == "isaac-cli" and launch.get("source") == "isaac-omni":
             tags["source"] = "isaac-omni"
             changed = True
-        return json.dumps(tags, separators=(",", ":"), ensure_ascii=False) if changed else value
+        return json.dumps(tags, separators=(",", ":")) if changed else value
     except ValueError:
         return value

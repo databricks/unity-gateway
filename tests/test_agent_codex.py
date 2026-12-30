@@ -1364,12 +1364,13 @@ class TestCodexLaunch:
             lambda *a, **k: {"model_providers": {"Databricks": {"http_headers": headers}}},
         )
 
-        codex._render_launch_overlay(WS)
+        overlay = codex._render_launch_overlay(WS)
 
-        assert json.loads(os.environ["UG_CODEX_REQUEST_TAGS"]) == {
-            "source": "isaac-omni",
-            "isaac_launch_id": "launch-1",
-        }
+        expected = {"source": "isaac-omni", "isaac_launch_id": "launch-1"}
+        assert json.loads(os.environ["UG_CODEX_REQUEST_TAGS"]) == expected
+        # An unlocked provider sends the overlay's `-c` header instead of the variable.
+        sent = overlay["model_providers"]["Databricks"]["http_headers"]
+        assert json.loads(sent[codex.AI_GATEWAY_REQUEST_TAGS_HEADER]) == expected
 
     def test_sets_oauth_token(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)

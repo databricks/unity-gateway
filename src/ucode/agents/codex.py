@@ -2322,8 +2322,11 @@ def _export_launch_routing_headers(config: dict) -> None:
     for header, name in _LAUNCH_ROUTING_HEADER_ENV_VARS.items():
         value = headers.get(header)
         if header == AI_GATEWAY_REQUEST_TAGS_HEADER and isinstance(value, str) and value:
-            # The locked provider sends only this variable, so Isaac's launch tags join it here.
-            value = with_isaac_launch_tags(value, os.environ.get(ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR))
+            # A locked provider sends only the variable and an unlocked one only the `-c` header,
+            # so Isaac's launch tags join both.
+            value = headers[header] = with_isaac_launch_tags(
+                value, os.environ.get(ISAAC_REQUEST_TAG_EXTRAS_ENV_VAR)
+            )
         if isinstance(value, str) and value:
             os.environ[name] = value
         else:
