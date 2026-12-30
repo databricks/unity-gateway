@@ -421,7 +421,6 @@ class TestUnwindsEndingSignals:
         assert not launcher._HELD_ENDING_SIGNALS
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
 class TestInterruptFromTerminal:
     @pytest.mark.skipif(os.name == "nt", reason="POSIX controlling terminals")
     @pytest.mark.parametrize("with_terminal", [True, False], ids=["foreground", "no-terminal"])
@@ -459,6 +458,7 @@ class TestInterruptFromTerminal:
         assert result.stdout.strip() == str(with_terminal)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
 class TestEndChild:
     @pytest.mark.parametrize("as_pid", [False, True], ids=["process", "pid"])
     def test_the_child_gets_the_signal_and_is_reaped(self, as_pid):

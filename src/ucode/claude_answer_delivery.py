@@ -17,7 +17,14 @@ from typing import IO, Any
 
 from ucode import metrics
 from ucode.config_io import atomic_write_json
-from ucode.launcher import EndingSignal, end_child, hold_ending_signals, pass_on_interrupt
+from ucode.launcher import (
+    EndingSignal,
+    end_child,
+    hold_ending_signals,
+    pass_on_interrupt,
+    passing_on_interrupts,
+    wait_through_interrupts,
+)
 from ucode.os_compatibility import subprocess_cross_os
 
 CAPABILITY_FILE = "claude-answer-delivery"
@@ -819,10 +826,19 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                 end_child(proc, ended)
                 raise
             except KeyboardInterrupt:
-                pass_on_interrupt(proc)
-                if live and proc.stdout is not None and not proc.stdout.closed:
-                    _discard(proc.stdout)
-                proc.wait()
+                # Claude decides whether a Ctrl+C ends it, so ug waits for it, and still ends it
+                # if an ending signal lands meanwhile.
+                try:
+                    pass_on_interrupt(proc)
+                    with passing_on_interrupts(proc):
+                        if live and proc.stdout is not None and not proc.stdout.closed:
+                            threading.Thread(
+                                target=_discard, args=(proc.stdout,), daemon=True
+                            ).start()
+                        wait_through_interrupts(proc)
+                except EndingSignal as ended:
+                    end_child(proc, ended)
+                    raise
                 return _exit_status(proc.returncode) or 130
             if not buffered:
                 return _exit_status(proc.returncode)
