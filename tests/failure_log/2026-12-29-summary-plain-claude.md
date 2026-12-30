@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2784
 
-Plain and fallback Claude launches inherited the parent flag; the Claude launch boundary now restores the prior setting unless v1 owns it.
+Plain and fallback Claude launches inherited the parent flag even under v1; non-routed handoffs now restore the user's prior setting.

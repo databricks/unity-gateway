@@ -1610,9 +1610,9 @@ class TestV2Launch:
             seen.append((os.getenv(flag), os.getenv(marker)))
 
         monkeypatch.setattr(claude, "exec_or_spawn", capture)
-        with patch.dict(os.environ):
-            claude.launch({}, [], options=LaunchOptions(launch_smart_routing=fallback))
-        assert seen == ([("1", "null")] if retain else [(None, None)])
+        monkeypatch.setattr(os, "environ", os.environ.copy())
+        claude.launch({}, [], options=LaunchOptions(launch_smart_routing=fallback))
+        assert seen == [(None, None)]
         assert (os.environ[flag], os.environ[marker]) == ("1", "null")
 
     @requires_pty

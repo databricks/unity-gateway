@@ -143,7 +143,6 @@ from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
-from ucode.smart_routing import config as routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
@@ -4127,11 +4126,6 @@ def _write_launch_marker(tool_args: list[str]) -> None:
         pass
 
 
-@restore_inherited_summary_setting(
-    retain=lambda: routing_config.progress_summary_revision_enabled(
-        routing_config.selected_version()
-    )
-)
 def launch(
     state: dict,
     tool_args: list[str],
@@ -4181,7 +4175,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         relayed_start_model = options.user_pinned_model or options.launch_model
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
-        _launch_relayed(
+        restore_inherited_summary_setting()(_launch_relayed)(
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
         return
@@ -4315,7 +4309,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
     if relayed:
-        _launch_relayed(
+        restore_inherited_summary_setting()(_launch_relayed)(
             state,
             binary,
             launch_args,
@@ -4329,7 +4323,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         settings_override=settings_override,
         server_side_web_search=server_side_search,
     ) as argv:
-        exec_or_spawn(argv)
+        restore_inherited_summary_setting()(exec_or_spawn)(argv)
 
 
 def validate_cmd(binary: str) -> list[str]:
