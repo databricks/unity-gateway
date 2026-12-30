@@ -615,3 +615,17 @@ try {
         throw 'Missing native markers must remain explicit in the artifact'
     }
 } finally { Remove-Item -LiteralPath $packageProbePath -Force }
+
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    $recheck = Measure-CoworkPackageQuery -TimeoutSeconds 120
+    if ($recheck.timedOut -or $recheck.exitCode -ne 0 -or $null -eq $recheck.queryMs -or
+        $null -eq $recheck.packageCount -or $recheck.totalMs -lt $recheck.queryMs -or
+        -not $recheck.appxServiceStatus) {
+        throw "Package query recheck must report its timings: $($recheck | ConvertTo-Json -Compress)"
+    }
+    Write-Host "Package query recheck baseline: $($recheck | ConvertTo-Json -Compress)"
+    $expired = Measure-CoworkPackageQuery -TimeoutSeconds 0
+    if (-not $expired.timedOut -or $expired.Contains('exitCode') -or $expired.Contains('queryMs')) {
+        throw "An expired package query recheck must report a timeout: $($expired | ConvertTo-Json -Compress)"
+    }
+}
