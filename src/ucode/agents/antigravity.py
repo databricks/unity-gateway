@@ -57,6 +57,7 @@ from ucode.databricks import ModelServiceEntry, bare_model_name, is_agent_model
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_provider_service, mark_tool_managed, save_state, set_provider_service
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ug_headers import ug_headers
 
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
 from .request_tags import request_tags_header_value
@@ -486,8 +487,24 @@ def rewrite_request_body(path: str, body: bytes) -> bytes:
     return json.dumps(payload).encode()
 
 
+# The proxy adds its headers after the Databricks credential, so `UG_HEADERS` can't set these: they
+# would replace the credential or the request's framing.
+_UNSENDABLE_UG_HEADERS = frozenset(
+    {
+        "authorization",
+        "x-api-key",
+        "proxy-authorization",
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+    }
+)
+
+
 def proxy_headers(provider: str | None) -> dict[str, str]:
-    """Headers the proxy adds to every gateway request."""
+    """Headers the proxy adds to every gateway request: ug's own, then this launch's
+    ``ug --header`` / ``UG_HEADERS``, which never replace one of ug's."""
     headers = {"User-Agent": ucode_user_agent(ug_version(), f"antigravity/{_version()}")}
     request_tags = request_tags_header_value()
     if request_tags:
@@ -495,6 +512,10 @@ def proxy_headers(provider: str | None) -> dict[str, str]:
     if provider:
         # A Model Provider Service routes by this header; the URL still names its target model.
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
+    taken = {name.casefold() for name in headers} | _UNSENDABLE_UG_HEADERS
+    for name, value in ug_headers().items():
+        if name.casefold() not in taken:
+            headers[name] = value
     return headers
 
 

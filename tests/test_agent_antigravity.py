@@ -243,6 +243,42 @@ class TestProxyHeaders:
 
         assert headers[MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
 
+    def test_adds_ug_headers(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a\nX-Team: eng"
+        )
+
+        headers = antigravity.proxy_headers(None)
+
+        assert headers["x-databricks-traffic-id"] == "testenv://liteswap/a"
+        assert headers["X-Team"] == "eng"
+
+    def test_without_ug_headers_sends_only_its_own(self, monkeypatch):
+        monkeypatch.delenv("UG_HEADERS", raising=False)
+
+        assert set(antigravity.proxy_headers("cat.sch.svc")) == {
+            "User-Agent",
+            MODEL_PROVIDER_SERVICE_HEADER,
+        }
+
+    def test_ug_headers_never_replace_its_own_or_the_credential(self, monkeypatch):
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "user-agent: other\n"
+            f"{MODEL_PROVIDER_SERVICE_HEADER.lower()}: other.svc\n"
+            "Authorization: Bearer leaked\n"
+            "X-Api-Key: leaked\n"
+            "Host: example.com",
+        )
+
+        headers = antigravity.proxy_headers("cat.sch.svc")
+
+        assert headers[MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
+        assert headers["User-Agent"] != "other"
+        names = {name.casefold() for name in headers}
+        assert len(names) == len(headers)
+        assert not names & {"authorization", "x-api-key", "host"}
+
 
 class TestRuntimeEnv:
     def test_sets_gateway_mode_and_drops_org_gateway_overrides(self, monkeypatch):
@@ -590,6 +626,16 @@ class TestLaunch:
         assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
         assert captured["env"]["AGY_LLM_GATEWAY_MODELS"] == "gemini-3.1-pro-preview"
         assert captured["proxy"]["added_headers"][MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
+
+    def test_launch_sends_ug_headers_on_model_requests(self, monkeypatch):
+        monkeypatch.setenv("UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a")
+
+        captured = _launch(monkeypatch, _state(), [])
+
+        added = captured["proxy"]["added_headers"]
+        assert added["x-databricks-traffic-id"] == "testenv://liteswap/a"
+        # The headers go to the proxy only; Antigravity's own environment doesn't carry them.
+        assert "AGY_LLM_GATEWAY_HEADERS" not in captured["env"]
 
     def _failing_launch(self, monkeypatch, wait=None, popen_error=None):
         server, cache, client = MagicMock(), MagicMock(), MagicMock()
