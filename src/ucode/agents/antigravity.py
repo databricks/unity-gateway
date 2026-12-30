@@ -272,8 +272,8 @@ def listed_models_state(entries: Iterable[ModelServiceEntry]) -> dict[str, list[
     }
 
 
-def chat_exclusion_reason(model: str, api_types: Iterable[str]) -> str | None:
-    """Why Antigravity can't use a non-Gemini ``model``, or None when it can."""
+def chat_tools_exclusion(model: str) -> str | None:
+    """Why ``model`` can't use Antigravity's tools over Chat Completions, whoever serves it."""
     name = bare_model_name(model) or model
     gpt = _GPT_VERSION.match(name)
     if gpt and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS:
@@ -284,6 +284,13 @@ def chat_exclusion_reason(model: str, api_types: Iterable[str]) -> str | None:
     for prefix, reason in _NO_CHAT_TOOLS.items():
         if name.startswith(prefix):
             return reason
+    return None
+
+
+def chat_exclusion_reason(model: str, api_types: Iterable[str]) -> str | None:
+    """Why Antigravity can't use a non-Gemini ``model``, or None when it can."""
+    if reason := chat_tools_exclusion(model):
+        return reason
     if API_MLFLOW_CHAT_COMPLETIONS not in api_types:
         return "it isn't served through Chat Completions"
     return None
@@ -344,22 +351,30 @@ def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
     declared = (service.get("target_api_types") or {}).get(model) or ()
     # A model the service lists on Chat Completions is called there even when its name picks
     # another API, as `provider_targets_for_tool` keeps it. One listed on no API is left to its name.
-    if declared and model_api(model, declared, provider_type=provider_type, groups=(CHAT,))[0]:
-        return WIRE_OPENAI, None
-    api, reason = model_api(model, declared, provider_type=provider_type)
-    if api == CHAT:
-        return WIRE_OPENAI, None
-    if api is None:
+    if not (
+        declared and model_api(model, declared, provider_type=provider_type, groups=(CHAT,))[0]
+    ):
+        api, reason = model_api(model, declared, provider_type=provider_type)
+        if api is None:
+            return None, reason
+        if api != CHAT:
+            return None, (
+                f"its provider serves it on {_PROVIDER_API_NAMES[api]}, and Antigravity CLI "
+                "speaks only Chat Completions and the Gemini API"
+            )
+    # The workspace's models follow the same rule: a model's limits with tools hold on any service.
+    if reason := chat_tools_exclusion(model):
         return None, reason
-    return None, (
-        f"its provider serves it on {_PROVIDER_API_NAMES[api]}, and Antigravity CLI speaks only "
-        "Chat Completions and the Gemini API"
+    return WIRE_OPENAI, None
+
+
+def provider_refusal(model: str, reason: str | None) -> str:
+    """The error for a provider-service model Antigravity can't use; the one place that words it,
+    so the configure and launch paths refuse a model alike."""
+    why = reason or "it isn't a chat model"
+    return (
+        f"Antigravity model '{model}' is not configured: {why}. Pick another model with `--model`."
     )
-
-
-def provider_refusal(model: str, reason: str) -> str:
-    """The error for a provider-service model Antigravity can't use."""
-    return f"Antigravity model '{model}' is not configured: {reason}. Pick another model with `--model`."
 
 
 def provider_launch_choices(
@@ -388,7 +403,7 @@ def _usable_provider_targets(
     if explicit_model:
         wire, reason = provider_wire(service, explicit_model)
         if wire is None and (explicit_model in targets or allow_all):
-            return [], provider_refusal(explicit_model, reason or "")
+            return [], provider_refusal(explicit_model, reason)
     if targets and not usable and not allow_all:
         shown = [f"{target} ({why})" for target, why in list(refusals.items())[:3]]
         if len(refusals) > len(shown):
@@ -420,7 +435,7 @@ def _provider_launch_wire(state: dict, provider: str, model: str | None) -> str:
         )
     wire, reason = provider_wire(service, model)
     if wire is None:
-        raise RuntimeError(provider_refusal(model, reason or "it isn't a chat model"))
+        raise RuntimeError(provider_refusal(model, reason))
     return wire
 
 

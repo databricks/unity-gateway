@@ -694,13 +694,9 @@ class TestAntigravityProviderModel:
         },
     }
 
-    @pytest.fixture(autouse=True)
-    def _no_persisted_model(self, monkeypatch):
-        monkeypatch.setattr(agents_mod.antigravity, "persisted_provider_model", lambda state: None)
-
-    def _resolve(self, explicit=None, service=None):
+    def _resolve(self, explicit=None, service=None, state=None):
         return agents_mod.resolve_gemini_provider_model(
-            self._STATE,
+            state or self._STATE,
             "c.s.bedrock",
             explicit,
             service=service or self._SERVICE,
@@ -727,14 +723,10 @@ class TestAntigravityProviderModel:
         assert model is None
         assert "has no models Antigravity CLI can use" in error
 
-    def test_skips_a_persisted_model_it_cant_use(self, monkeypatch):
-        monkeypatch.setattr(
-            agents_mod.antigravity,
-            "persisted_provider_model",
-            lambda state: "us.anthropic.claude-sonnet-4-6",
-        )
+    def test_skips_a_persisted_model_it_cant_use(self):
+        state = {**self._STATE, "antigravity_provider_model": "us.anthropic.claude-sonnet-4-6"}
 
-        assert self._resolve() == ("openai.gpt-oss-120b-1:0", None)
+        assert self._resolve(state=state) == ("openai.gpt-oss-120b-1:0", None)
 
     def test_allow_all_refuses_an_explicit_model_served_on_another_api(self):
         service = {**self._SERVICE, "allow_all_targets": True}

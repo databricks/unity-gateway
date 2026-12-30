@@ -588,6 +588,22 @@ class TestProviderWire:
         # It agrees with the targets the launch offers.
         assert "openai.gpt-5-5" in provider_targets_for_tool("antigravity", service)
 
+    @pytest.mark.parametrize("model", ["gpt-5.6", "llama-4-maverick"])
+    def test_a_model_whose_tools_fail_on_chat_completions_is_refused_on_any_service(self, model):
+        chat = ("openai/v1/chat/completions", "openai/v1/responses")
+        service = {
+            "name": "cat.sch.openai",
+            "provider_type": "openai",
+            "targets": [model],
+            "target_api_types": {model: chat},
+        }
+
+        wire, reason = antigravity.provider_wire(service, model)
+
+        # The same rule refuses it as a workspace model.
+        assert wire is None
+        assert reason == antigravity.chat_tools_exclusion(model)
+
     def test_a_model_listed_on_no_api_is_left_to_its_name(self):
         service = {**BEDROCK_SERVICE, "target_api_types": {}}
 
