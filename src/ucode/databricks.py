@@ -4033,6 +4033,7 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "microsoft_foundry",
         "amazon_bedrock",
         "bedrock_mantle",
+        "anthropic",
         "custom",
     ),
     "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
@@ -4059,6 +4060,11 @@ OPENAI_PROVIDER_TYPE = "openai"
 GITHUB_COPILOT_PROVIDER_TYPE = "github_copilot"
 # Provider types the gateway serves on its Anthropic Messages route.
 ANTHROPIC_API_PROVIDER_TYPES: tuple[str, ...] = (ANTHROPIC_PROVIDER_TYPE, *BEDROCK_PROVIDER_TYPES)
+# The target APIs, per provider type, whose models the gateway serves to Codex on its Responses
+# route by translating each request to that API.
+CODEX_TRANSLATED_TARGET_API_TYPES: dict[str, tuple[str, ...]] = {
+    ANTHROPIC_PROVIDER_TYPE: (API_ANTHROPIC_MESSAGES,),
+}
 
 
 def is_copilot_seat_relay(service: dict) -> bool:
@@ -4659,10 +4665,13 @@ def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
     """Return declared targets compatible with the tool's provider API."""
     targets = service.get("targets") or []
     if tool in ("claude", "codex"):
-        # MPS requests pass through without API translation.
-        api_type = API_ANTHROPIC_MESSAGES if tool == "claude" else API_OPENAI_RESPONSES
+        # Other MPS requests pass through without API translation.
+        api_types = {API_ANTHROPIC_MESSAGES} if tool == "claude" else {API_OPENAI_RESPONSES}
+        if tool == "codex":
+            provider_type = service.get("provider_type", "")
+            api_types |= set(CODEX_TRANSLATED_TARGET_API_TYPES.get(provider_type, ()))
         target_api_types = service.get("target_api_types") or {}
-        return [target for target in targets if api_type in (target_api_types.get(target) or ())]
+        return [target for target in targets if api_types & set(target_api_types.get(target) or ())]
     if tool == "antigravity" and service.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:
         # Outside Gemini Enterprise, Antigravity CLI speaks only Chat Completions. A target that
         # declares no APIs is kept for the model's own check to decide.

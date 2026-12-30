@@ -1711,7 +1711,9 @@ class TestListModelProviderServices:
             db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
-        assert names == ["main.schema1.openai-svc"]
+        # The gateway translates Codex's Responses for an API-key Anthropic service; a relayed
+        # Claude subscription stays Claude Code's.
+        assert names == ["main.schema1.anthropic-svc", "main.schema1.openai-svc"]
 
 
 class TestMapClaudeFamilyModels:
@@ -2572,6 +2574,20 @@ def test_codex_provider_targets_use_responses_metadata_not_names(provider_type):
     }
 
     assert db_mod.provider_targets_for_tool("codex", service) == ["team-coding", "backup-coding"]
+    assert db_mod.service_usable_for_tool("codex", service)
+
+
+def test_codex_takes_an_anthropic_services_messages_targets():
+    service = {
+        "provider_type": "anthropic",
+        "targets": ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-opus-4-8"],
+        "target_api_types": {
+            "claude-sonnet-4-6": ("anthropic/v1/messages",),
+            "claude-haiku-4-5": ("openai/v1/chat/completions",),
+        },
+    }
+
+    assert db_mod.provider_targets_for_tool("codex", service) == ["claude-sonnet-4-6"]
     assert db_mod.service_usable_for_tool("codex", service)
 
 
@@ -7261,9 +7277,10 @@ class TestModelProviderServicesCache:
         claude, _ = db_mod.list_tool_provider_services("claude", WS, "tok")
         codex, _ = db_mod.list_tool_provider_services("codex", WS, "tok")
         assert calls["n"] == 1
-        # Each agent still gets only the services matching its API dialect.
+        # Each agent still gets only the services matching its API dialect. The gateway translates
+        # Codex's Responses to Messages for an Anthropic service, so Codex takes both.
         assert claude == ["main.j.ant"]
-        assert codex == ["main.j.oai"]
+        assert codex == ["main.j.ant", "main.j.oai"]
 
     def test_use_cache_false_forces_a_fresh_call(self, monkeypatch):
         calls: dict = {}
