@@ -128,9 +128,20 @@ UNTESTED = {
     "login",
     "budget",
     "install",
+    "managed config",
+    "managed listing",
 }
 # ug refused to launch the model, so nothing reached the agent or the gateway.
 NOT_OFFERED = "not offered"
+# The workspace's managed coding-agent config stopped the launch, so its admin's choice was tested,
+# not the model.
+MANAGED = "managed config"
+MANAGED_REFUSAL = re.compile(r"managed config doesn't enable")
+# ug gave up listing the models of the managed config's sources, after a network, server or access
+# error, so the launch stopped before the model was tried. Its warning about one source ("Could not
+# expand managed model source X") isn't this: after it, ug goes on with the last list.
+MANAGED_LISTING = "managed listing"
+MANAGED_LISTING_ERROR = re.compile(r"Could not expand managed model sources\b")
 BUDGET_ERROR = re.compile(r"budget[^\n]{0,200}(reached its limit|exceeded|exhausted)", re.I)
 # A budget error quotes the budget's name, and an account's budget names are private. Quotes can be
 # escaped several times, when one error is wrapped in another. The first pattern also covers the
@@ -149,6 +160,10 @@ SERVER_ERROR = re.compile(
     r"|service unavailable|bad gateway",
     re.I,
 )
+# An agent's note that it is trying again, which isn't the error it ends on.
+RETRYING = re.compile(r"^\W*(?:reconnecting|retrying)\b", re.I)
+# What each harness says when the model's servers are busy, as the error it finally gives up on.
+OVERLOADED = re.compile(r"overloaded|experiencing high demand|model is at capacity", re.I)
 TIMEOUT = re.compile(r"timed? ?out|DEADLINE_EXCEEDED", re.I)
 NETWORK_ERROR = re.compile(
     r"ECONN\w+|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|network error"
@@ -458,6 +473,8 @@ def classify(code: int, output: str, rules: list[dict]) -> str:
     errors = BARE_STATUS.sub(r"HTTP \1 ", error_text(output, rules))
     if BUDGET_ERROR.search(errors):
         return "budget"
+    if OVERLOADED.search(final_error(output, rules)):
+        return "server error"
     statuses = HTTP_STATUS.findall(errors)
     status = int(statuses[-1]) if statuses else 0
     if status == 429 or RATE_LIMIT.search(errors):
@@ -517,6 +534,23 @@ def error_text(output: str, rules: list[dict]) -> str:
     ]
     messages = [*plain, *read_events(output, rules)]
     return "\n".join(dict.fromkeys(message for message in messages if message))
+
+
+def final_error(output: str, rules: list[dict]) -> str:
+    """The last error in the output by position, an agent's own error event or a plain error line.
+
+    A retry is skipped because the agent went on past it, and so is anything an MCP server said
+    before the agent's own error."""
+    last = ""
+    for line in output.splitlines():
+        if line.lstrip().startswith("{"):
+            texts = [text for text in read_events(line, rules) if text]
+        else:
+            texts = [line.strip()] if ERROR_LINE.search(line) else []
+        texts = [text for text in texts if not RETRYING.search(text)]
+        if texts:
+            last = texts[-1]
+    return last
 
 
 def ended_in_error(output: str, spec: dict) -> bool:
@@ -753,6 +787,19 @@ def used_tool_search(home: Path) -> bool:
                 if isinstance(block, dict) and block.get("name") == "ToolSearch":
                     return True
     return False
+
+
+def managed_models(workspace: str, token: str, harness: str) -> list[str] | None:
+    """The models the workspace's managed config lets this harness use, as ug reads it, or None
+    when it doesn't limit them or the read fails."""
+    from ucode.managed_config import get_managed_config
+    from ucode.managed_resolve import managed_static_models
+
+    try:
+        manifest = get_managed_config(workspace, token).manifest
+    except (RuntimeError, OSError, ValueError):
+        return None
+    return managed_static_models(manifest, harness) if manifest else None
 
 
 class Runner:
@@ -1002,6 +1049,18 @@ class Runner:
             return codex_model_id(name)
         return rule.replace("{model}", name)
 
+    def managed_excludes(self, model: str) -> bool:
+        """Whether the workspace's managed config leaves this model out for this harness."""
+        if not hasattr(self, "_managed_models"):
+            self._managed_models = managed_models(
+                self.gateway.workspace, self.gateway.token, self.harness
+            )
+        name = f"system.ai.{model}"
+        return bool(self._managed_models) and not any(
+            name == one or (one.endswith(".*") and name.startswith(one[:-1]))
+            for one in self._managed_models
+        )
+
     def refused_by_ug(self, model: str, stderr: str) -> bool:
         """Whether ug itself said it doesn't offer this model, in its exact words.
 
@@ -1171,6 +1230,8 @@ class Runner:
             kinds.append(attempt["kind"])
             if kinds[-1] == NOT_OFFERED:
                 return f"ug doesn't offer this model for {self.harness}."
+            if kinds[-1] == MANAGED:
+                return f"{check}: not tested, the workspace's managed config doesn't allow it."
             if kinds[-1] == "budget":
                 # A model that just worked means the login's budget ran out.
                 if not self.spent_budget(budget_name(row)) and row["checks"]["prompt"] != "PASS":
@@ -1180,6 +1241,8 @@ class Runner:
             if number < ATTEMPTS - 1:
                 wait = self.waits[number]
                 time.sleep(wait * 2 if kinds[-1] == "rate limit" else wait)
+        if set(kinds) == {MANAGED_LISTING}:
+            return f"{check}: not tested, ug couldn't list the managed config's model sources."
         tried = f"{check}: {len(kinds)} tries, {', '.join(kinds)}."
         # A mix of real failures and outside causes proves nothing either way.
         if UNTESTED.intersection(kinds):
@@ -1243,7 +1306,9 @@ class Runner:
         failed = code
         if code:
             kind = classify(code, err + "\n" + out, self.spec["errors"])
-            if kind in ("wrong result", "rejection"):
+            if managed := managed_stop(err + "\n" + out):
+                kind = managed
+            elif kind in ("wrong result", "rejection"):
                 kind = "install"
         else:
             service = row.get("provider_service")
@@ -1260,11 +1325,14 @@ class Runner:
             timeout = self.prompt_timeout if check == "prompt" else self.task_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
+            if code and (managed := managed_stop(err)):
+                return code, err, managed
             if service:
                 if code and (refusal := self.provider_refusal(service, model, err)):
                     return code, refusal, NOT_OFFERED
             elif code and self.refused_by_ug(model, err):
-                return code, err, NOT_OFFERED
+                # A model the admin left out is refused in the same words as one ug can't run.
+                return code, err, MANAGED if self.managed_excludes(model) else NOT_OFFERED
             failed = code or int(ended_in_error(out, self.spec))
             judges = {
                 "tool_call": lambda: fixed(work),
@@ -1299,6 +1367,21 @@ def installed_version(harness: str) -> str:
     return match.group(0)
 
 
+def ug_headers_version_error(harness: str) -> str:
+    """Why the installed agent is too old for ug to send it UG_HEADERS, or an empty string."""
+    since = getattr(importlib.import_module(f"ucode.agents.{harness}"), "UG_HEADERS_VERSION", None)
+    if since is None:
+        return ""
+    version = installed_version(harness)
+    if version_parts(version) >= since:
+        return ""
+    # ug only warns and launches it without them, so its requests would pass for the headers' target.
+    return (
+        f"ug {harness} sends UG_HEADERS only with {harness} {'.'.join(map(str, since))} or later, "
+        f"and this run installed {version}, so it can't use ug_headers."
+    )
+
+
 def newest_version(url: str) -> str:
     """The newest version in a release manifest, or an empty string if it can't be read."""
     try:
@@ -1313,9 +1396,20 @@ def version_parts(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def managed_stop(output: str) -> str:
+    """Why the managed config stopped ug before the model was tried, if it did."""
+    # ug wraps its messages, so compare them with the line breaks removed.
+    text = " ".join(output.split())
+    if MANAGED_REFUSAL.search(text):
+        return MANAGED
+    return MANAGED_LISTING if MANAGED_LISTING_ERROR.search(text) else ""
+
+
 def untestable(row: dict) -> bool:
     tries = row["tries"]["prompt"]
-    return row["status"] == "NOT RUN" and all(one.get("kind") == "install" for one in tries)
+    return row["status"] == "NOT RUN" and all(
+        one.get("kind") in ("install", MANAGED, MANAGED_LISTING) for one in tries
+    )
 
 
 def row_name(row: dict) -> str:
@@ -1436,6 +1530,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"ug {args.harness} doesn't send UG_HEADERS on its model requests, so this run "
                 "can't use ug_headers."
             )
+        if headers and (reason := ug_headers_version_error(args.harness)):
+            raise SetupError(reason)
         deferred_tool = event_input(DEFERRED_TOOL).lower() == "true"
         if deferred_tool and DEFERRED_TOOL not in spec:
             raise SetupError(f"ug {args.harness} has no deferred_tool check.")

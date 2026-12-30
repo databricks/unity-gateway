@@ -1396,6 +1396,78 @@ class TestPiLaunch:
                 f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
             )
 
+    def test_ug_headers_reach_the_wire_with_their_literal_values(self, tmp_path, monkeypatch):
+        """The installed Pi sends each `UG_HEADERS` header through ug's launch extension.
+
+        Pi runs a header value starting with `!` and expands `$NAME` in one; these must arrive
+        as written. A local capture server stands in for the gateway, so no workspace is needed.
+        """
+        import ucode.config_io as config_io_mod
+        from tests.test_e2e_user_agent import (
+            _CaptureServer,
+            _header,
+            _no_request_msg,
+            _run_until_first_request,
+        )
+        from ucode.agents import pi
+
+        _require_binary("pi")
+        installed = pi.parse_version(pi.agent_version("pi"))
+        if installed is not None and installed < pi.UG_HEADERS_VERSION:
+            pytest.skip("the installed Pi predates launch headers (0.80.4)")
+        pi_dir = tmp_path / "pi-home" / ".pi" / "agent"
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(pi, "PI_CONFIG_DIR", pi_dir)
+        monkeypatch.setattr(pi, "PI_CONFIG_PATH", pi_dir / "models.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", pi_dir / "settings.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "pi-settings.backup.json")
+        monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "pi-models.backup.json")
+        monkeypatch.setattr(
+            pi, "PI_LAUNCH_HEADERS_EXTENSION_PATH", tmp_path / "pi-home" / "ug-launch-headers.js"
+        )
+        monkeypatch.setattr(pi, "save_state", lambda _state: None)
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "x-databricks-traffic-id: testenv://liteswap/a\nX-Odd: !exit 1 $HOME\n"
+            "user-agent: other",
+        )
+        server = _CaptureServer()
+        server.start()
+        try:
+            url = f"{server.base_url}/ai-gateway/anthropic"
+            state = {
+                "workspace": server.base_url,
+                "claude_models": {"sonnet": "test-claude-model"},
+                "base_urls": {"pi": {"claude": url, "openai": url, "gemini": url}},
+            }
+            _, *prompt = pi.validate_cmd("pi")
+            launch_headers = pi._launch_headers(prompt)
+            assert launch_headers.args, (
+                "ug couldn't read the installed Pi's version, so it sent no headers"
+            )
+            pi.write_tool_config(state, "test-claude-model", token="test-token")
+            # The static bearer gives Pi's `ug auth-token` apiKey command something to print.
+            env = {
+                **pi.build_runtime_env("test-token"),
+                **launch_headers.env,
+                "DATABRICKS_BEARER": "t",
+            }
+            # Windows can't start the npm `pi.cmd` shim by its bare name.
+            result = _run_until_first_request(
+                subprocess_cross_os.resolve_command(["pi", *launch_headers.args, *prompt]),
+                env,
+                server,
+                "/ai-gateway/anthropic",
+            )
+            request = server.first_request_with_path_prefix("/ai-gateway/anthropic")
+        finally:
+            server.stop()
+
+        assert request is not None, _no_request_msg(server, result)
+        assert _header(request, "x-databricks-traffic-id") == "testenv://liteswap/a"
+        assert _header(request, "X-Odd") == "!exit 1 $HOME"
+        assert (_header(request, "User-Agent") or "").startswith("ucode/")
+
 
 # ---------------------------------------------------------------------------
 # Web search MCP — Databricks-backed Responses API
