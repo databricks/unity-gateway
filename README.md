@@ -527,9 +527,11 @@ UG_HEADERS="X-Team: eng" ug codex
 Databricks requests only: Claude Code's, Codex's, OpenCode's, Kilo's, Pi's, GitHub Copilot CLI's
 and Antigravity CLI's gateway requests, and ug's own requests (workspace APIs, MCP proxy, web
 search, smart routing). A header already sent keeps its value. No config file changes: at most,
-Claude Code reads them from a launch file only you can read, which ug deletes when Claude exits. A
-ug that is killed, or whose console is closed on Windows, can't delete it, and the file stays in a
-temporary directory.
+Claude Code reads them from a launch settings file only you can read. When Claude exits, ug
+deletes it, or rewrites it without them when the launch's directory (`~/.ucode/claude-v2-*`) stays
+for a session the agent view may respawn. A ug that is killed, or whose console is closed on
+Windows, can't do either, and the file keeps them, in a temporary directory or in that launch
+directory, which a later launch removes once no agent-view session names it.
 
 `UG_HEADERS` is inherited by every child process, including an agent started from another agent's
 session, so an agent launch drops an inherited `Databricks-Custom-Coding-Agent` and the gateway
@@ -542,14 +544,15 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
     `--user` or `UG_SKIP_OS_SETTINGS`); a launch never writes there. Without a terminal, configure
     needs passwordless sudo and an existing managed file.
   - Otherwise, ug adds them to `ANTHROPIC_CUSTOM_HEADERS` in the launch's `--settings`, a private
-    file that ug deletes when Claude exits, or for a session the agent view may respawn, rewrites
-    without them, so header values stay off the command line and the disk. A header
+    file that ug deletes or rewrites without them when Claude exits, as above, so header values
+    stay off the command line, and off the disk once ug exits. A header
     already in that variable in the settings ug composes for the launch keeps its value over a
     `--header` of the same name. A caller's `--settings` can't do that: ug's settings replace its
     value for that variable.
   - Managed settings that set `ANTHROPIC_CUSTOM_HEADERS` outrank `--settings`, so there only a mod
-    adds them. Another tool's copy of the mod, such as Isaac's, also counts. With no mod enabled, or
-    an out-of-date one of ug's, the launch warns and Claude doesn't send them.
+    adds them. Another tool's copy of the mod, such as Isaac's, also adds them, and the launch
+    doesn't warn. With no mod enabled, or an out-of-date one of ug's, the launch warns and Claude
+    doesn't send them.
   - A machine whose settings come from your workspace's published agent configuration doesn't take
     per-launch headers, which `ug configure` can't change; the launch warns.
   - ug doesn't pass `Authorization`, `x-api-key`, `Content-Type`, or ug's Model Provider Service,

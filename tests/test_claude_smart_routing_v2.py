@@ -1449,7 +1449,7 @@ class TestV2Launch:
         output = capsys.readouterr()
         assert secret not in output.out and secret not in output.err
 
-    @pytest.mark.parametrize("scrub", ["scrubs", "fails"])
+    @pytest.mark.parametrize("scrub", ["scrubs", "fails", "interrupted"])
     @pytest.mark.parametrize("named", [True, False], ids=["kept-for-a-job", "unnamed"])
     def test_private_settings_kept_for_the_agent_view_lose_their_secrets(
         self, tmp_path, monkeypatch, scrub, named
@@ -1482,11 +1482,15 @@ class TestV2Launch:
         def scrub_settings(settings):
             if scrub == "fails":
                 raise RuntimeError("scrub failed")
+            if scrub == "interrupted":
+                # As an ending signal would, which unwinds as a BaseException.
+                raise launcher.EndingSignal(signal.SIGTERM)
             return {**settings, "env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Base: kept"}}
 
         monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
         settings = {"env": {"ANTHROPIC_CUSTOM_HEADERS": f"X-Base: kept\nX-Launch: {secret}"}}
-        with pytest.raises(SystemExit) as exc:
+        expected = launcher.EndingSignal if scrub == "interrupted" else SystemExit
+        with pytest.raises(expected) as exc:
             v2.launch_claude(
                 {"workspace": "https://example.com"},
                 [],
@@ -1500,12 +1504,16 @@ class TestV2Launch:
                 scrub_settings=scrub_settings,
             )
 
-        assert exc.value.code == 0
+        if scrub != "interrupted":
+            assert exc.value.code == 0
         assert secret in observed["settings"]["env"]["ANTHROPIC_CUSTOM_HEADERS"]
         assert observed["path"].parent.exists() is named
         if not named:
             return
-        if scrub == "fails":
+        assert sorted(path.name for path in observed["path"].parent.glob("*settings*")) == (
+            [] if scrub != "scrubs" else ["settings.json"]
+        )
+        if scrub != "scrubs":
             assert not observed["path"].exists()
         else:
             kept = json.loads(observed["path"].read_text())

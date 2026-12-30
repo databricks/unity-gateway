@@ -674,6 +674,35 @@ class TestSpawnAndWait:
         assert returncode == resent
         assert signal.getsignal(signal.SIGINT) is before
 
+    def test_a_ctrl_c_before_ug_passes_interrupts_on_still_reaches_the_child(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: False)
+        ready = tmp_path / "ready"
+        child = (
+            "import pathlib, signal, sys, time\n"
+            "signal.signal(signal.SIGINT, lambda *_: sys.exit(4))\n"
+            "pathlib.Path(sys.argv[1]).touch()\n"
+            "time.sleep(20)\n"
+        )
+        passing_on_interrupts = launcher.passing_on_interrupts
+        interrupted = []
+
+        # The Ctrl+C lands once the child runs, before ug's handler is in place.
+        def interrupted_first(proc):
+            if not interrupted:
+                interrupted.append(True)
+                deadline = time.monotonic() + 10
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(5)
+            return passing_on_interrupts(proc)
+
+        monkeypatch.setattr(launcher, "passing_on_interrupts", interrupted_first)
+
+        assert launcher.spawn_and_wait([sys.executable, "-c", child, str(ready)]) == 4
+
     def test_spawn_and_wait_passes_interrupts_on(self, monkeypatch):
         monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: False)
         child = (

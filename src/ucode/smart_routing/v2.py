@@ -2515,17 +2515,28 @@ def launch_claude(
 
 def _scrub_private_settings(path: Path, scrub_settings: Callable[[dict], dict]) -> None:
     """Rewrite a launch's private settings without their secrets, or delete them when that
-    fails, before the launch directory decides whether to stay."""
+    fails, before the launch directory decides whether to stay.
+
+    The scrubbed copy replaces the file whole, so a signal mid-write never leaves part of it."""
+    scrubbed_path = path.with_name(f".{path.name}.scrubbed")
     try:
         settings = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(settings, dict):
             raise ValueError("settings are not an object")
-        path.write_text(json.dumps(scrub_settings(settings), indent=2) + "\n", encoding="utf-8")
+        scrubbed_path.touch(mode=0o600)
+        scrubbed_path.write_text(
+            json.dumps(scrub_settings(settings), indent=2) + "\n", encoding="utf-8"
+        )
+        os.replace(scrubbed_path, path)
     except FileNotFoundError:
         return
-    except Exception:  # noqa: BLE001 - secrets must not outlive ug, whatever went wrong
-        with suppress(OSError):
-            path.unlink()
+    except BaseException as exc:
+        # Secrets must not outlive ug, whatever went wrong, including an ending signal.
+        for leftover in (path, scrubbed_path):
+            with suppress(OSError):
+                leftover.unlink()
+        if not isinstance(exc, Exception):
+            raise
 
 
 # TODO: Replace with /codex/v1/models once /codex/v1/models can send GPT models as well.

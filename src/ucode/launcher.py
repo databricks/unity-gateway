@@ -171,6 +171,10 @@ def exit_like_child(returncode: int) -> NoReturn:
             # SIGKILL and SIGSTOP can't be reset, and end or stop ug as they did the child.
             with suppress(OSError, ValueError):
                 signal.signal(signum, signal.SIG_DFL)
+            # Dying of the signal skips interpreter shutdown, which would flush these.
+            for stream in (sys.stdout, sys.stderr):
+                with suppress(Exception):
+                    stream.flush()
             os.kill(os.getpid(), signum)
         # Also for a signal that doesn't end a process by default.
         returncode = 128 + signum
@@ -325,12 +329,22 @@ def spawn_and_wait(argv: list[str], *, stdin: bytes | None = None) -> int:
             argv, **({} if stdin is None else {"stdin": subprocess.PIPE})
         )
         release()
-        with passing_on_interrupts(proc):
-            if stdin is not None and proc.stdin is not None:
-                with suppress(BrokenPipeError):
-                    proc.stdin.write(stdin)
+        try:
+            with passing_on_interrupts(proc):
+                if stdin is not None and proc.stdin is not None:
+                    with suppress(BrokenPipeError):
+                        proc.stdin.write(stdin)
+                        proc.stdin.close()
+                return wait_through_interrupts(proc)
+        except KeyboardInterrupt:
+            # It landed before ug passed interrupts on, so the child still decides whether it
+            # ends, and ug doesn't leave it running.
+            if proc.stdin is not None:
+                with suppress(OSError):
                     proc.stdin.close()
-            return wait_through_interrupts(proc)
+            pass_on_interrupt(proc)
+            with passing_on_interrupts(proc):
+                return wait_through_interrupts(proc)
     except EndingSignal as ended:
         if proc is not None:
             end_child(proc, ended)

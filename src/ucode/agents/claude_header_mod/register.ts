@@ -40,14 +40,15 @@ export function headerLines(
   const lines = (base ?? '').split(/\r?\n/).filter((line) => line.trim());
   const name = (line: string) => line.split(':', 1)[0].trim().toLowerCase();
   const present = new Set(lines.map(name));
-  const merged = [...lines];
+  const added = new Map<string, string>();
   // Malformed lines are skipped: launched without ug, nothing else has checked them.
   for (const line of (extra ?? '').split(/\r?\n/).map((l) => l.trim())) {
     if (!isHeaderLine(line) || present.has(name(line)) || reserved.has(name(line))) continue;
-    present.add(name(line));
-    merged.push(line);
+    // A later line replaces an earlier one, as in ug's `ug_headers()`, so `--header` overrides
+    // an inherited value.
+    added.set(name(line), line);
   }
-  return merged.length === lines.length ? undefined : merged.join('\n');
+  return added.size ? [...lines, ...added.values()].join('\n') : undefined;
 }
 
 async function apply($: EngineInterface): Promise<void> {
