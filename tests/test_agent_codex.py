@@ -2148,7 +2148,9 @@ class TestCodexLaunch:
         )
         assert "Databricks-Model-Provider-Service" not in provider_arg
 
-    def test_launch_adds_ug_headers_without_writing_the_profile(self, tmp_path, monkeypatch):
+    def test_launch_keeps_ug_header_values_off_the_command_line(self, tmp_path, monkeypatch):
+        # Any local user can read a process's command line; Codex reads the value from its
+        # environment instead, which only the user can.
         launches = self._patch(tmp_path, monkeypatch)
         profile_path = tmp_path / "ucode.config.toml"
         before = profile_path.read_text(encoding="utf-8")
@@ -2156,11 +2158,13 @@ class TestCodexLaunch:
 
         codex.launch({"workspace": WS}, [], options=LaunchOptions())
 
+        assert not any("testenv://liteswap/a" in arg for arg in launches[0])
         provider_arg = next(
             arg for arg in launches[0] if arg.startswith("model_providers.Databricks=")
         )
-        assert "x-databricks-traffic-id" in provider_arg
-        assert "testenv://liteswap/a" in provider_arg
+        provider = tomlkit.parse("p = " + provider_arg.partition("=")[2])["p"]
+        variable = provider["env_http_headers"]["x-databricks-traffic-id"]
+        assert os.environ[variable] == "testenv://liteswap/a"
         assert profile_path.read_text(encoding="utf-8") == before
 
     def test_smart_routing_overlay_adds_ug_headers_keeping_existing_ones(self, monkeypatch):
@@ -2175,10 +2179,21 @@ class TestCodexLaunch:
 
         overlay = codex._render_launch_overlay(WS)
 
-        assert overlay["model_providers"]["Databricks"]["http_headers"] == {
-            "X-Team": "eng",
-            "X-New": "1",
-        }
+        provider = overlay["model_providers"]["Databricks"]
+        assert provider["http_headers"] == {"X-Team": "eng"}
+        assert list(provider["env_http_headers"]) == ["X-New"]
+        assert os.environ[provider["env_http_headers"]["X-New"]] == "1"
+
+    def test_launch_header_variables_from_a_parent_launch_are_cleared(self, monkeypatch):
+        # A launch from inside another agent's session inherits the parent's variables.
+        stale = f"{codex._LAUNCH_HEADER_ENV_PREFIX}1"
+        monkeypatch.setenv(stale, "parent")
+
+        overlay = {"model_providers": {"Databricks": {}}}
+        codex._add_launch_headers(overlay)
+
+        assert stale not in os.environ
+        assert "env_http_headers" not in overlay["model_providers"]["Databricks"]
 
     def test_managed_run_drops_ug_headers_once_with_a_warning(self, monkeypatch):
         warnings: list[str] = []
