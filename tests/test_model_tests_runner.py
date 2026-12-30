@@ -1648,6 +1648,14 @@ def test_the_daily_external_round_runs_once_a_day_at_16_utc():
     assert re.findall(r"cron: '([^']+)'", workflow) == ["0 16 * * *"]
 
 
+def test_the_daily_external_round_starts_runs_from_an_allowlisted_runner():
+    # A GitHub-hosted runner's address isn't on the org's IP allow list, so every start is refused.
+    workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()
+
+    assert "ubuntu-22.04" not in workflow
+    assert "group: databricks-protected-runner-group" in workflow
+
+
 def test_an_agent_without_a_provider_option_refuses_one(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(run, "PROVIDER_HARNESSES", ("claude",))
     with pytest.raises(SystemExit):
