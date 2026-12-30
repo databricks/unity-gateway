@@ -52,6 +52,9 @@ LIVE = [
     ("some-embedder-2", ("mlflow/v1/embeddings",)),
 ]
 
+# The Anthropic company-key service's login: a service principal in another workspace.
+LOGIN_URL = "https://my-login-workspace.staging.cloud.databricks.com"
+LOGIN_VALUES = (LOGIN_URL, "my-login-client-id", "my-login-client-secret")
 STUB = """#!{python}
 import json, os, pathlib, sys
 args = sys.argv[1:]
@@ -123,6 +126,7 @@ def launch(monkeypatch, tmp_path, capsys, request):
         blocked_prompt: bool = False,
         version: str = "2.1.358",
         deferred_tool: bool = False,
+        login_env: bool = True,
     ):
         binaries = tmp_path / f"bin-{mode}"
         binaries.mkdir()
@@ -158,6 +162,13 @@ def launch(monkeypatch, tmp_path, capsys, request):
                 monkeypatch.setenv("STAGING_TEST_WORKSPACE", STAGING_WORKSPACE)
                 monkeypatch.setenv("DATABRICKS_CLIENT_ID", CLIENT_ID)
                 monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", CLIENT_SECRET)
+            monkeypatch.setattr(run.Gateway, "mint", lambda self: TOKEN)
+        for name, value in zip(run.login_secrets("UG_ANTHROPIC_MPS"), LOGIN_VALUES, strict=True):
+            if login_env:
+                monkeypatch.setenv(name, value)
+            else:
+                monkeypatch.delenv(name, raising=False)
+        if login_env:
             monkeypatch.setattr(run.Gateway, "mint", lambda self: TOKEN)
         monkeypatch.setattr(run.time, "sleep", waits.append)
         monkeypatch.setattr(
@@ -1807,19 +1818,67 @@ def test_a_prod_gateway_ignores_client_credentials(monkeypatch, tmp_path):
     assert endpoint.requests == [] and gateway.token == TOKEN
 
 
+LOGIN_ENVIRON = dict(zip(run.login_secrets("UG_ANTHROPIC_MPS"), LOGIN_VALUES, strict=True))
+
+
+@pytest.mark.parametrize("target", ["prod", "staging"])
+def test_a_login_gateway_mints_from_its_own_client_credentials(monkeypatch, tmp_path, target):
+    endpoint = TokenEndpoint(monkeypatch)
+    environ = {
+        **STAGING_ENVIRON,
+        "UCODE_TEST_WORKSPACE": WORKSPACE,
+        "DATABRICKS_BEARER": TOKEN,
+        **LOGIN_ENVIRON,
+    }
+    headers = {"x-databricks-traffic-id": "testenv://liteswap/my-swap"}
+
+    gateway = run.Gateway(environ, tmp_path / "token", target, headers, login="UG_ANTHROPIC_MPS")
+
+    [request] = endpoint.requests
+    assert request.full_url == f"{LOGIN_URL}/oidc/v1/token"
+    assert (
+        request.get_header("Authorization")
+        == "Basic " + base64.b64encode(b"my-login-client-id:my-login-client-secret").decode()
+    )
+    assert gateway.workspace == LOGIN_URL and gateway.token == "minted-1"
+    assert gateway.headers == headers
+    assert (tmp_path / "token").read_text() == "minted-1"
+
+
+@pytest.mark.parametrize("missing", run.login_secrets("UG_ANTHROPIC_MPS"))
+def test_a_missing_login_secret_is_named_without_its_value(tmp_path, missing):
+    environ = {**LOGIN_ENVIRON, missing: ""}
+
+    with pytest.raises(run.SetupError) as error:
+        run.Gateway(environ, tmp_path / "token", login="UG_ANTHROPIC_MPS")
+
+    message = str(error.value)
+    assert f"{missing}=false" in message
+    for name in run.login_secrets("UG_ANTHROPIC_MPS"):
+        if name != missing:
+            assert f"{name}=true" in message
+    assert not any(value in message for value in LOGIN_VALUES)
+
+
 def test_workflows_give_each_target_only_its_own_secrets():
     workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
 
+    # An anthropic run logs in only with its service's own login, so it gets neither target's.
+    ordinary = "inputs.provider != 'anthropic' && inputs.target"
     for secret in ("UCODE_TEST_WORKSPACE", "DATABRICKS_BEARER"):
-        assert (
-            f"{secret}: ${{{{ inputs.target != 'staging' && secrets.{secret} || '' }}}}" in workflow
-        )
+        assert f"{secret}: ${{{{ {ordinary} != 'staging' && secrets.{secret} || '' }}}}" in workflow
     for name, source in (
         ("STAGING_TEST_WORKSPACE", "secrets.STAGING_TEST_WORKSPACE"),
         ("DATABRICKS_CLIENT_ID", "secrets.STAGING_CLIENT_ID"),
         ("DATABRICKS_CLIENT_SECRET", "secrets.STAGING_CLIENT_SECRET"),
     ):
-        assert f"{name}: ${{{{ inputs.target == 'staging' && {source} || '' }}}}" in workflow
+        assert f"{name}: ${{{{ {ordinary} == 'staging' && {source} || '' }}}}" in workflow
+    step = workflow.split("      - name: Test the models\n", 1)[1].split("        run: |\n", 1)[0]
+    for line in step.splitlines():
+        if "secrets." in line:
+            login = line.strip().startswith("UG_ANTHROPIC_MPS_")
+            assert ("inputs.provider == 'anthropic'" in line) == login, line
+            assert ("inputs.provider != 'anthropic'" in line) != login, line
     # Actions prints variables in the logs, which anyone can read, so the workspace and client id
     # are secrets too.
     assert "vars." not in workflow
@@ -1847,9 +1906,11 @@ def test_workflows_give_each_target_only_its_own_secrets():
 def test_runs_of_one_harness_queue_without_cancelling_each_other():
     workflow = (ROOT / ".github/workflows/model-compatibility.yml").read_text()
 
-    # Staging has its own rate limits, so a staging run needn't wait behind the daily prod round.
+    # Staging and the Anthropic service's workspace have their own rate limits, so their runs
+    # needn't wait behind the daily prod round.
     assert (
-        "group: model-compatibility-${{ inputs.harness }}-${{ inputs.target || 'prod' }}\n"
+        "group: model-compatibility-${{ inputs.harness }}-"
+        "${{ inputs.provider == 'anthropic' && 'anthropic-mps' || inputs.target || 'prod' }}\n"
         "      queue: max\n"
     ) in workflow
     assert "cancel-in-progress: true" not in workflow
@@ -1887,7 +1948,37 @@ def test_shared_job_uploads_results_even_after_a_failure():
         "STAGING_TEST_WORKSPACE",
         "STAGING_CLIENT_ID",
         "STAGING_CLIENT_SECRET",
+        "UG_ANTHROPIC_MPS_CLIENT_SECRET",
     }
+
+
+def test_anthropic_mps_login_reaches_only_the_anthropic_provider():
+    shared = (ROOT / ".github/workflows/model-compatibility.yml").read_text(encoding="utf-8")
+    secret = "UG_ANTHROPIC_MPS_CLIENT_SECRET"
+    assert f"      {secret}:\n        required: false\n" in shared
+    assert (
+        f"          {secret}: ${{{{ inputs.provider == 'anthropic' && secrets.{secret} || '' }}}}\n"
+        in shared
+    )
+    # The workspace and client id are integration's `anthropic-mps` constants, not secrets.
+    integration = (ROOT / ".github/workflows/integration.yml").read_text(encoding="utf-8")
+    lane = integration.split("\n  anthropic-mps:\n", 1)[1].split("\n    steps:\n", 1)[0]
+    workspace = re.search(r"UCODE_TEST_WORKSPACE: (\S+)", lane)[1]
+    client_id = re.search(r"DATABRICKS_CLIENT_ID: (\S+)", lane)[1]
+    for name, value in (("WORKSPACE", workspace), ("CLIENT_ID", client_id)):
+        assert (
+            f"          UG_ANTHROPIC_MPS_{name}: "
+            f"${{{{ inputs.provider == 'anthropic' && '{value}' || '' }}}}\n"
+        ) in shared, name
+
+    callers = [
+        path
+        for path in sorted((ROOT / ".github/workflows").glob("*-model-compatibility.yml"))
+        if "uses: ./.github/workflows/model-compatibility.yml" in path.read_text(encoding="utf-8")
+    ]
+    assert len(callers) == len(run.PROVIDER_HARNESSES)
+    for path in callers:
+        assert f"      {secret}: ${{{{ secrets.{secret} }}}}\n" in path.read_text(encoding="utf-8")
 
 
 # Made-up entries, so that changing providers.json never breaks these tests.
@@ -1897,14 +1988,23 @@ GLM_MANTLE = run.External("bedrock_mantle", "main.ucode.test_mantle", GLM.model,
 FLASH = run.External(
     "gemini_enterprise", "main.ucode.test_gemini", "gemini-3.8-flash", "generate_content"
 )
-HAIKU = run.External("anthropic", "main.ucode.test_anthropic", "claude-haiku-5-5", "messages")
+HAIKU = run.External(
+    "anthropic",
+    "main.ucode.test_anthropic",
+    "claude-haiku-5-5",
+    "messages",
+    login="UG_ANTHROPIC_MPS",
+)
 OTHER = run.External("azure_openai", "main.ucode.test_azure", "gpt-4.1", "chat_completions")
 SERVICE = f"Model provider service '{LUNA.service}'"
 
 
 @pytest.fixture
 def listed(monkeypatch):
-    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, GLM, GLM_MANTLE, FLASH, HAIKU])
+    models = [LUNA, GLM, GLM_MANTLE, FLASH, HAIKU]
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", models)
+    # `--provider` offers only providers.json's providers, which these made-up ones needn't match.
+    monkeypatch.setattr(run, "PROVIDERS", tuple(dict.fromkeys(one.provider for one in models)))
 
 
 ANSWERED = {
@@ -2246,10 +2346,67 @@ def test_an_external_run_writes_its_own_results(listed, launch, monkeypatch, tmp
 
     assert code == 0 and [row["status"] for row in rows] == ["PASS"]
     assert rows[0]["provider_service"] == HAIKU.service and rows[0]["model"] == HAIKU.model
+    # A login's rows say their workspace, which is staging whatever the run's target.
+    assert rows[0]["workspace"] == run.LOGIN_WORKSPACE and rows[0]["target"] == "staging"
     names = sorted(path.name for path in (tmp_path / "out").glob("*.json"))
     assert names[0].startswith("claude-external-2") and names[1] == "claude-external-summary.json"
     summary = json.loads((tmp_path / "out" / names[1]).read_text())
     assert (summary["provider"], summary["discovered"], summary["tested"]) == ("anthropic", 1, 1)
+    assert (summary["workspace"], summary["target"]) == (run.LOGIN_WORKSPACE, "staging")
+
+
+def test_a_login_run_without_its_secrets_is_a_setup_error(listed, launch, monkeypatch):
+    monkeypatch.setattr(run, "unlisted_provider_names", lambda gateway: set())
+    code, rows, public, _ = launch("good", provider="anthropic", login_env=False)
+
+    assert code == 3 and rows == []
+    assert (
+        "UG_ANTHROPIC_MPS_WORKSPACE=false, UG_ANTHROPIC_MPS_CLIENT_ID=false, "
+        "UG_ANTHROPIC_MPS_CLIENT_SECRET=false" in public
+    )
+    assert TOKEN not in public and LOGIN_URL not in public
+
+
+@posix_only
+def test_a_login_workspace_needs_no_public_chat_model(listed, launch, monkeypatch):
+    # Its models are the listed ones, so a public system.ai name isn't required there.
+    monkeypatch.setattr(run, "unlisted_provider_names", lambda gateway: set())
+    code, rows, _, _ = launch(
+        "good", provider="anthropic", live=[("claude-haiku-4-5-20251001", CHAT)]
+    )
+
+    assert code == 0 and [row["status"] for row in rows] == ["PASS"]
+
+
+def test_a_login_run_sets_up_its_agents_on_the_login_workspace_only(monkeypatch, tmp_path):
+    TokenEndpoint(monkeypatch)
+    environ = {
+        **STAGING_ENVIRON,
+        "UCODE_TEST_WORKSPACE": WORKSPACE,
+        "DATABRICKS_BEARER": TOKEN,
+        **LOGIN_ENVIRON,
+    }
+    gateway = run.Gateway(environ, tmp_path / "token", login="UG_ANTHROPIC_MPS")
+    commands = []
+
+    def command(argv, env, *_):
+        commands.append((argv, env))
+        return 1, "", "install failed"
+
+    monkeypatch.setattr(run, "run_command", command)
+    monkeypatch.setattr(run.Runner, "check_external", lambda self, external, row: "")
+    monkeypatch.setattr(run.Runner, "api_not_served", lambda self, external, row: False)
+    monkeypatch.setattr(run.Gateway, "login_error", lambda self: "")
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    runner = run.Runner("claude", gateway, tmp_path, PUBLIC, {}, external=True)
+
+    runner.case(HAIKU.model, HAIKU)
+
+    argv, env = commands[0]
+    assert argv[argv.index("--workspace") + 1] == LOGIN_URL
+    assert WORKSPACE not in argv and STAGING_WORKSPACE not in argv
+    assert env["DATABRICKS_BEARER_COMMAND"] == f"/bin/cat {tmp_path / 'token'}"
+    assert TOKEN not in env.values() and "my-login-client-secret" not in env.values()
 
 
 def provider_pages(monkeypatch, *answers):
@@ -2394,7 +2551,8 @@ def test_a_private_name_that_contains_a_listed_one_is_removed_whole(listed, priv
 
 
 def test_external_models_are_selected_by_provider_and_exact_id(listed):
-    assert run.select_external("external", "families") == run.EXTERNAL_MODELS
+    # A service with its own login runs only when its provider is named.
+    assert run.select_external("external", "families") == [LUNA, GLM, GLM_MANTLE, FLASH]
     assert run.select_external("openai", "all") == [LUNA]
     assert run.select_external("external", "zai.glm-5") == [GLM, GLM_MANTLE]
     with pytest.raises(run.SetupError) as error:
@@ -2410,6 +2568,20 @@ def test_a_model_on_request_is_tested_only_when_named(monkeypatch):
     assert run.select_external("openai", "") == [LUNA]
     assert run.select_external("external", "all") == [LUNA, pro]
     assert run.select_external("openai", pro.model) == [pro]
+
+
+def test_a_login_service_runs_only_when_its_provider_is_named(monkeypatch):
+    login = run.External(
+        "anthropic", "main.ucode.test_login", "claude-haiku-5-5", "messages", login="UG_TEST"
+    )
+    monkeypatch.setattr(run, "EXTERNAL_MODELS", [LUNA, login])
+
+    assert run.select_external("external", "families") == [LUNA]
+    assert run.select_external("external", "all") == [LUNA]
+    assert run.select_external("anthropic", "families") == [login]
+    assert run.select_external("anthropic", "all") == [login]
+    with pytest.raises(run.SetupError):
+        run.select_external("external", login.model)
 
 
 def test_models_on_request_are_models_of_their_service():
@@ -2451,6 +2623,24 @@ def test_models_left_out_for_lacking_tool_calls_stay_out():
     assert not listed & set(left_out)
 
 
+def test_the_retired_personal_key_service_is_named_nowhere_in_the_harness():
+    retired = "ci_e2e_anthropic_nonrelay_mps"
+    roots = (ROOT / "factory", ROOT / ".github" / "workflows")
+    files = [
+        path
+        for root in roots
+        for path in root.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    ]
+
+    assert files
+    assert [
+        str(path.relative_to(ROOT))
+        for path in files
+        if retired in path.read_bytes().decode("utf-8", "replace")
+    ] == []
+
+
 def daily_round(tmp_path, broken):
     """Run the daily workflow's script with a stub `gh`: (exit code, the runs it asked for)."""
     workflow = (ROOT / ".github/workflows/external-model-compatibility.yml").read_text()
@@ -2473,10 +2663,21 @@ def daily_round(tmp_path, broken):
 def test_the_daily_external_round_starts_every_harness_that_takes_a_provider(tmp_path, broken):
     code, runs = daily_round(tmp_path, broken)
 
-    assert [line.split()[2] for line in runs] == [
-        f"{harness}-model-compatibility.yml" for harness in sorted(run.PROVIDER_HARNESSES)
+    # Anthropic has its own login, so each harness runs it in a round of its own.
+    expected = [
+        (f"{harness}-model-compatibility.yml", provider)
+        for harness in sorted(run.PROVIDER_HARNESSES)
+        for provider in ("external", "anthropic")
     ]
-    assert all("-f provider=external -f models=families" in line for line in runs)
+    started = []
+    for line in runs:
+        words = line.split()
+        provider = next(word for word in words if word.startswith("provider="))
+        request_id = next(word for word in words if word.startswith("request_id="))
+        assert "models=families" in words
+        assert re.fullmatch(r"request_id=external-daily-(anthropic-)?\d{4}-\d{2}-\d{2}", request_id)
+        started.append((words[2], provider.removeprefix("provider=")))
+    assert started == expected
     assert code == (broken != "none")
     for harness in run.PROVIDER_HARNESSES:
         assert (ROOT / f".github/workflows/{harness}-model-compatibility.yml").exists()

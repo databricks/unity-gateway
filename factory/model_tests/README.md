@@ -61,13 +61,27 @@ Unity Gateway can also reach a model through a Model Provider Service, which ug 
 
 Add `--ref <branch>` to test a branch before it merges.
 
-- `databricks` is the default and tests `system.ai` models. `external` tests every other provider.
+- `databricks` is the default and tests `system.ai` models. `external` tests every other provider
+  that has no `login` of its own, and `anthropic` tests the Anthropic models.
 - `providers.json` lists the services and their models, by the API that serves each one. `all`
   means every listed model. `families` leaves out a service's `on_request` models, which cost
   more, and `models` also takes exact listed IDs, those included. The logs and
   results are public, so list only names that are already public. Every other service and model name
   that the login can list is removed from errors, and so is any other word shaped like a model name.
   The run stops if that list is incomplete.
+- A service with a `login` has a workspace of its own. `login` is the prefix of three environment
+  variables: `<prefix>_WORKSPACE`, `<prefix>_CLIENT_ID` and `<prefix>_CLIENT_SECRET`. A run whose models all
+  come from such entries makes one Gateway from that login, with OAuth client credentials, whatever
+  the target. Its rows and summary say `"workspace": "Anthropic MPS workspace"` and
+  `"target": "staging"`, even for a prod run. `ug_headers` still needs a staging target. A missing
+  secret stops the run with a setup error that says which of the three arrived (true or false),
+  never their values. `external` leaves these services out, so a run never mixes two workspaces.
+- `anthropic` runs the Anthropic models of the company-key service, in its login's workspace. Its
+  `families` run is `claude-haiku-4-5-20251001` only. The other models are `on_request`, so they run
+  when named with `models=`, or with `all`. Its workspace and client id are integration's
+  `anthropic-mps` constants; only `UG_ANTHROPIC_MPS_CLIENT_SECRET` is a secret, and the workflow
+  passes all three only when `provider` is `anthropic`. Those runs queue per harness on that
+  workspace, apart from the target's own runs.
 - Every listed model must take tool calls, because each check has the agent use its tools.
   Left out on purpose:
   - `writer.palmyra-vision-7b` on Bedrock Runtime: Bedrock serves no tool calls for it, and
@@ -75,12 +89,14 @@ Add `--ref <branch>` to test a branch before it merges.
 - `ug claude`, `ug codex`, `ug copilot`, `ug opencode`, `ug kilo`, `ug pi` and `ug antigravity` are
   tested this way. Antigravity takes only `gemini_enterprise` services, and the others take none of
   those.
-- `external-model-compatibility.yml` starts an `external` run of `families` on every harness that
-  takes a provider, once a day at 16:00 UTC, clear of the other scheduled rounds. It can also be
-  started by hand.
+- `external-model-compatibility.yml` starts an `external` run and an `anthropic` run, both of
+  `families`, on every harness that takes a provider, once a day at 16:00 UTC, clear of the other
+  scheduled rounds. Their request IDs are `external-daily-<date>` and
+  `external-daily-anthropic-<date>`. It can also be started by hand.
 
 Results go to their own artifact, `<harness>-external-model-compatibility`, with
-`<harness>-external-<date>.json` and `<harness>-external-summary.json`. Each row also has:
+`<harness>-external-<date>.json` and `<harness>-external-summary.json`. An `anthropic` run uploads
+under the same name, in its own workflow run. Each row also has:
 
 - `provider`, `provider_service`, and `command`, which is what a user would type.
 - `api`: the API the agent uses for the model, or null if ug refused to start.
@@ -179,8 +195,9 @@ stops working, or when setup breaks for every model. Results collected before th
 The `<harness>-model-compatibility` artifact holds:
 
 - `<harness>-<date>.json`, one row per model. Every request carries the tag `ug_factory_case`, equal
-  to the row's `case_id`. `workspace` is always `CI workspace`: don't merge these results with
-  another workspace's without saying so.
+  to the row's `case_id`. `workspace` is `CI workspace`, or `Anthropic MPS workspace` for a login
+  run, and a non-prod target adds `"target"`. Don't merge results from different workspaces
+  without saying so.
 - `<harness>-summary.json`: how many chat models were discovered, tested, and skipped because their
   names aren't public, plus the `request_id`.
 
@@ -196,7 +213,8 @@ Anyone signed in to GitHub can read the logs and artifacts.
 ## Files
 
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
-- `providers.json`: the external services and models to test.
+- `providers.json`: the external services and models to test, and the `login` of any service with
+  its own workspace.
 - `harnesses/<harness>.json`: how to launch each agent and read its output.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 
