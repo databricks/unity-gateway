@@ -171,16 +171,11 @@ _WIRE_ROUTES: dict[str, tuple[str, ...]] = {
     WIRE_COMPLETIONS: (API_MLFLOW_CHAT_COMPLETIONS, API_OPENAI_CHAT_COMPLETIONS),
 }
 _UNSUPPORTED_MODELS = {
-    "claude-opus-4-1": "the gateway rejects the thinking settings Copilot sends for it",
 }
 # Models whose listing shows Chat Completions and tool calling, but that fail in Copilot. Unless the
 # entry says otherwise, remove it once the model edits a file and runs its test on the first try in two
 # model-compatibility runs in a row (factory/model_tests).
 _FAILING_MODELS = {
-    "gpt-oss-120b": "its tool calls get lost, so it can't finish coding tasks",
-    "gpt-oss-20b": "its tool calls get lost, so it can't finish coding tasks",
-    "gemma-3-12b": "it often fails coding tasks",
-    "llama-4-maverick": "it often writes its tool calls as text, so it can't finish coding tasks",
 }
 _GATEWAY_ALIAS_PREFIX = "anthropic-aigw-"
 SYSTEM_AI_PREFIX = "system.ai."
