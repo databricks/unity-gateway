@@ -24,6 +24,7 @@ import json
 import math
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TESTS = Path(__file__).parent
@@ -115,8 +116,8 @@ COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 def _bound_names(node: ast.AST) -> Iterator[str]:
     """Names a statement binds in its own scope: not those inside its functions, classes, lambdas
     or comprehensions, save what a comprehension's ``:=`` binds."""
-    # A stack, not recursion: how deep a long expression could recurse before the limit depends
-    # on the caller's stack, which differs between the planning step and pytest's hook.
+    # A stack, not recursion: an expression the parser accepts can nest deeper than Python's
+    # recursion limit.
     pending: list[tuple[ast.AST, bool]] = [(node, False)]
     while pending:
         current, in_comprehension = pending.pop()
@@ -391,6 +392,14 @@ def defined_tests(path: str) -> int:
     # A read error raises rather than counting as none: it could strike one shard and not the
     # others, which would then plan differently.
     source = (TESTS.parent / path).read_bytes()
+    # The parser's recursion limit is shared with the calling thread's stack, which is deeper in
+    # pytest's hook than in the planning step. A fresh thread starts every count at the same depth,
+    # so a source too deeply nested to parse counts as none everywhere.
+    with ThreadPoolExecutor(max_workers=1) as counter:
+        return counter.submit(_source_tests, source).result()
+
+
+def _source_tests(source: bytes) -> int:
     try:
         # From bytes, the parser honors a byte-order mark and a coding line, as import does.
         module = ast.parse(source)
@@ -398,7 +407,7 @@ def defined_tests(path: str) -> int:
         fixtures, autouse = _fixture_params(module, constants)
         scope = _Scope(constants, constants, fixtures, autouse)
         return sum(_defined_tests(module.body, scope).values())
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError):
         return 0
 
 

@@ -1,6 +1,7 @@
 """Keep the black-box suite independent of application internals and test doubles."""
 
 import ast
+import concurrent.futures
 import functools
 import http.client
 import importlib.util
@@ -8,6 +9,7 @@ import io
 import itertools
 import json
 import math
+import operator
 import os
 import re
 import runpy
@@ -3956,21 +3958,34 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # The star import rebinds the fixture to a plain string.
     assert shard.defined_tests(str(starred)) == 1
     long = tmp_path / "test_long_expression.py"
-    long.write_text("TOTAL = " + " + ".join(["1"] * 3000) + "\ndef test_one(): pass\n")
+    long.write_text("TOTAL = " + " + ".join(["1"] * 9500) + "\ndef test_one(): pass\n")
 
-    def count_near_the_recursion_limit():
+    def count_from_a_deep_stack():
         frame, depth = sys._getframe(), 0
         while frame:
             frame, depth = frame.f_back, depth + 1
 
+        # Each level goes through a builtin, which spends the parser's recursion budget too.
         def descend(levels):
-            return descend(levels - 1) if levels else shard.defined_tests(str(long))
+            if not levels:
+                return shard.defined_tests(str(long))
+            return operator.call(descend, levels - 1)
 
-        return descend(sys.getrecursionlimit() - depth - 50)
+        return descend((sys.getrecursionlimit() - depth - 60) // 2)
 
+    def parses_on_a_fresh_thread():
+        try:
+            ast.parse(long.read_bytes())
+        except RecursionError:
+            return False
+        return True
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as fresh:
+        parsable = fresh.submit(parses_on_a_fresh_thread).result()
     # The planning step and pytest's hook call this from stacks of different depths, so the
-    # count can't depend on how much of the recursion limit is left.
-    assert shard.defined_tests(str(long)) == count_near_the_recursion_limit() == 1
+    # count can't depend on how deep the caller is. How deeply the parser can nest depends on the
+    # Python build, so the count is one test where it parses at all and none where it doesn't.
+    assert shard.defined_tests(str(long)) == count_from_a_deep_stack() == int(parsable)
     autouse = tmp_path / "test_autouse.py"
     autouse.write_text(
         "import unittest\n"
