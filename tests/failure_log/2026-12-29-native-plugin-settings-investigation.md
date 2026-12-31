@@ -154,3 +154,32 @@ acceptance/null states, existing range bounds, privacy and one open/mapping.
 The diagnostic does not admit an overlapping member or establish intentional
 sharing, actual index validity, loader mapping, setup readiness, settings repair
 or native acceptance. No UI/baseline/first-command/assertion/deadline changes occur.
+
+
+Run 52903564987 then identified exact first refused pairs: Windows 1,072 bytes,
+Mac 11 bytes, both with identical start/end coordinates. That observation alone
+did not establish intended sharing. Independently verified immutable official
+[filesystem source](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/filesystem.ts#L215-L244)
+now provides the positive format contract: shared contents reuse offset/size
+without advancing the data offset; the [API](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/asar.ts#L205-L212)
+propagates the duplicate flag and the [disk writer](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L225-L230)
+skips the repeated payload. Rejecting every exact repeated range was an observer
+format-compatibility defect. The range loop now accepts only exact equality while
+retaining every logical entry and all earlier checks; strict containment/crossing
+still hits the original first actual refusal and numeric diagnostic.
+For defensive resource bounds, repeated exact eligible JavaScript ranges return
+local `ambiguous_entry_range` before any loader regex scan. Candidate count stays
+null, scan=false, captured0/no excerpt and coverage=false. An O(eligible entries)
+set is bounded by the existing JSON-node allowance. No alias/path is picked,
+coalesced or removed, and counts are not clamped. Unique eligible ranges retain
+the old matching code and priorities; non-JS/ineligible aliases do not trigger
+this guard. If no source scans, root aggregation correctly stays `not_scanned`.
+Canonical two/three-alias regressions fail before and validate with an honest
+scan stop afterward. Additional real-file cases cover mixed/ineligible aliases,
+unique-range matching, later true overlaps, malformed alias metadata and one
+open/mapping. Only the approved three old policy-specific functions migrate;
+all existing genuine partial-overlap assertions remain unchanged. Full-report
+differentials retain intentional alias-format/loader-stop changes explicitly.
+No native producer intent, full pinned index validity, loader mapping, visible
+setup completion, settings repair or acceptance is inferred. All caps, UI flow,
+baseline/first commands/assertions/deadlines and production/workflows stay intact.

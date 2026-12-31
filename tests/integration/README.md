@@ -2689,8 +2689,9 @@ fixed relation (`same_range`, `current_contained`, `previous_contained` or
 `crossing_overlap`). Coordinates are absolute offsets from the beginning of the
 archive, with half-open ranges, computed by the existing 8+header-size+offset rule.
 Tracking only the previous accepted nonempty range uses O(1) additional state.
-The original sorted comparison and first `entry_overlap` raise stay unchanged;
-no later pair is examined after that refusal. Empty ranges never replace the
+The original sorted comparison and first genuine `entry_overlap` raise remain;
+only exact repeated nonempty ranges are accepted under the official format contract
+below. No later pair is examined after an actual refusal. Empty ranges never replace the
 tracked nonempty range, and touching endpoints retain their prior acceptance.
 Unopened/non-ASAR/earlier-refusal/no-overlap cases keep the diagnostic null. No
 name, path, file type, content or extra code context is recorded; no parse, scan
@@ -2698,6 +2699,31 @@ or I/O is added. All old report fields, limits, loader null/zero refusal results
 UI flow, baseline, first commands and native acceptance assertions are unchanged.
 A relation is evidence about the first refused declared ranges only; it does not
 establish intentional sharing, a malformed-archive cause, loader mapping or readiness.
+Official immutable [Filesystem.storeFileEntry](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/filesystem.ts#L215-L244)
+documents identical-content storage reuse; the [API](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/asar.ts#L282-L297)
+propagates the duplicate flag and both [disk writers](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L225-L230)
+omit duplicate payload writes. Exact equality of both endpoints is therefore
+accepted by the observer's overlap loop, with every alias entry retained. All
+other overlap and earlier schema/path/offset/range checks keep their original
+order. The diagnostic remains null for supported exact sharing and records the
+first actual containment/crossing refusal, including one after an alias group.
+This is a format contract, not proof of the observed producer's intent.
+To bound repeated loader matching, a set checks eligible JavaScript `(start,end)`
+keys before any loader regex scan. Repetition returns local unresolved reason
+`ambiguous_entry_range`: scan_performed=false, candidate_count=null, captured0,
+no excerpt and coverage_complete=false. No alias record/path is selected, removed
+or coalesced, and candidate counts are not invented or clamped. Space is bounded
+by the existing eligible list/node budget. Only eligible JavaScript ranges take
+part, so a sole eligible JS entry sharing bytes with a non-JS entry remains eligible.
+The existing matcher and priorities are unchanged for unique eligible ranges.
+The earlier overlap check makes distinct accepted windows disjoint; this new
+guard prevents repeated matching of any eligible shared physical window.
+The new reason stays local: when no source scans, the unchanged root aggregation
+reports `not_scanned`; any other scanned sources contribute only their existing
+observations, with incomplete overall coverage. All format/source/context limits,
+I/O, normal UI flow, single baseline, first sends and acceptance assertions stay
+unchanged. Local synthetic before/after tests establish this observer correction,
+not actual pinned index validity, loader mapping or native settings acceptance.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

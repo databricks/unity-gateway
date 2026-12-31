@@ -231,13 +231,39 @@ overlap refusal. It records exactly four endpoint integers (`previous_start/end`
 `previous_contained` or `crossing_overlap`. Endpoints are absolute byte offsets
 from the start of the archive, with half-open intervals, using the same existing
 8+header-size+entry-offset coordinates. Only the previous accepted nonempty range
-is tracked, with O(1) extra state. Sorting, the original comparator/raise, empty
-range handling and all prior fields/limits stay unchanged; no extra scan or I/O
-occurs. Exact/contained/crossing ranges still fail, touching/empty ranges retain
-their prior acceptance, and no pair identity/type/name/content is captured. Real
+is tracked, with O(1) extra state. The original comparator/raise for genuine containment or crossing, empty-range
+handling and all prior fields/limits stay unchanged. Exact repeated nonempty ranges
+now validate under the official shared-content contract described below; touching
+and empty ranges retain acceptance. No pair identity/type/name/content is captured. Real
 canonical fixtures cover every relation, sorted-order ties, empty-range tracking,
 first refusal only, null states, bounds/privacy and one existing open/mapping.
 This observation neither admits a range nor resolves actual archive validity.
+The immutable official [filesystem writer](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/filesystem.ts#L215-L244)
+reuses offset/size for identical contents without advancing the data offset; the
+[packaging API](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/asar.ts#L205-L212)
+propagates that duplicate flag and the [disk writer](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L225-L230)
+omits the repeated payload write. The observer therefore skips only an exactly
+equal previous nonempty `(start,end)` during overlap validation, retaining every
+logical entry. All earlier schema/path/type/offset/range guards still apply and
+any later genuine containment/crossing still fails. `packed_js_entries` counts
+logical JavaScript entries, not unique physical windows. The diagnostic remains
+for the first actually refused pair; legacy `same_range` remains a recognized
+relation but no longer marks supported exact sharing as a refusal.
+Before any loader regex matching, repeated exact ranges among eligible JavaScript
+entries stop that source with local reason `ambiguous_entry_range`, scan=false,
+candidate_count=null, captured0 and coverage=false. A set of numeric ranges uses
+O(eligible entries) space within the existing node bound. No path representative,
+range coalescing or candidate-count clamp is used; no extra I/O or cap is added.
+Non-JavaScript or ineligible aliases do not enter that set. Once it passes,
+remaining eligible windows are unique and disjoint under the existing overlap
+guard, so loader matching does not repeatedly scan an aliased physical window.
+Unique eligible ranges keep the original matcher/results/priorities. Root aggregation stays unchanged:
+if no source scans, its reason remains `not_scanned`; results from other scanned
+sources still describe only observed work, with incomplete overall coverage.
+Real canonical tests cover two/three eligible aliases without matching, mixed JS/
+non-JS and ineligible aliases, unique-range behavior, later genuine overlap and
+earlier malformed entries. No primary matcher mock or wall-clock assertion is used.
+This fixes ordinary format compatibility, not pinned index validity or readiness.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

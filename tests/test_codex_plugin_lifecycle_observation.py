@@ -836,8 +836,11 @@ def test_asar_entry_schema_and_ranges_are_validated_before_observation(tmp_path,
     elif case == "bad-integrity":
         entry["integrity"] = {"algorithm": "SHA256", "hash": "", "blockSize": True, "blocks": []}
     else:
-        header["files"]["b.js"] = {"offset": "0", "size": 1}
-    (resources / "app.asar").write_bytes(canonical_asar(header, b"x"))
+        entry["size"] = 2
+        header["files"]["b.js"] = {"offset": "1", "size": 2}
+    (resources / "app.asar").write_bytes(
+        canonical_asar(header, b"xxx" if case == "overlap" else b"x")
+    )
     report = bundled_plugin_lifecycle(bundle)
     [source] = report["sources"]
     assert source["asar_header"]["reason"] == reason
@@ -1327,8 +1330,11 @@ def test_schema_progress_uses_fixed_checks_and_counts_without_names_or_values(
     elif case == "offset":
         entry["offset"] = "1e0"
     else:
-        header["files"]["private-second.js"] = {"offset": "0", "size": 1}
-    (resources / "app.asar").write_bytes(canonical_asar(header, b"x"))
+        entry["size"] = 2
+        header["files"]["private-second.js"] = {"offset": "1", "size": 2}
+    (resources / "app.asar").write_bytes(
+        canonical_asar(header, b"xxx" if case == "overlap" else b"x")
+    )
     [source] = bundled_plugin_lifecycle(bundle)["sources"]
     progress = source["asar_validation"]
     assert source["asar_header"]["reason"] == reason
@@ -1779,6 +1785,18 @@ def test_overlap_refusal_records_only_numeric_first_pair_with_sorted_relation(
     (resources / "app.asar").write_bytes(archive)
     report = bundled_plugin_lifecycle(bundle)
     [source] = report["sources"]
+    if relation == "same_range":
+        assert source["asar_header"]["status"] == "validated"
+        assert source["asar_header"]["excluded_non_js"] == len(ranges)
+        assert source["asar_validation"]["stage"] == "complete"
+        assert source["asar_validation"]["census_complete"] is True
+        assert source["asar_validation"]["entries_seen"] == len(ranges) + 1
+        assert source["asar_overlap_diagnostic"] is None
+        assert source["loader_capture"]["candidate_count"] is None
+        assert source["loader_capture"]["scan_performed"] is False
+        assert source["loader_observations"] == []
+        assert "private" not in json.dumps(report)
+        return
     assert source["asar_header"] == {"status": "unresolved", "reason": "entry_overlap"}
     assert source["asar_validation"]["stage"] == "ranges"
     assert source["asar_validation"]["schema_check"] == "overlap"
@@ -1928,3 +1946,208 @@ def test_overlap_diagnostic_reuses_single_existing_file_open_and_mapping(tmp_pat
     assert source["asar_header"] == {"status": "unresolved", "reason": "entry_overlap"}
     assert source["asar_overlap_diagnostic"]["previous_start"] == body_start
     assert source["asar_overlap_diagnostic"]["relation"] == "crossing_overlap"
+
+
+def canonical_loader_archive_with_aliases(names):
+    body = public_loader_body()
+    return canonical_asar(
+        {"files": {name: {"offset": "0", "size": len(body)} for name in names}}, body
+    )
+
+
+@pytest.mark.parametrize("aliases", [2, 3], ids=["two-aliases", "three-aliases"])
+def test_supported_exact_js_aliases_validate_but_stop_loader_before_matching(tmp_path, aliases):
+    bundle, resources = resources_for(tmp_path)
+    names = [f"public-{index}.js" for index in range(aliases)]
+    (resources / "app.asar").write_bytes(canonical_loader_archive_with_aliases(names))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["asar_header"]["packed_js_entries"] == aliases
+    assert source["asar_validation"]["entries_seen"] == aliases + 1
+    assert source["asar_validation"]["stage"] == "complete"
+    assert source["asar_overlap_diagnostic"] is None
+    assert source["loader_capture"]["reason"] == "ambiguous_entry_range"
+    assert source["loader_capture"]["status"] == "unresolved"
+    assert source["loader_capture"]["scan_performed"] is False
+    assert source["loader_capture"]["candidate_count"] is None
+    assert source["loader_capture"]["captured_count"] == 0
+    assert source["loader_capture"]["coverage_complete"] is False
+    assert source["loader_capture"]["duplicate_candidates"] is False
+    assert source["loader_observations"] == []
+    assert source["literal_counts"] == {"plugin/install": 6, "plugin/installed": 8}
+    assert len(source["references"]) == 14
+    assert len(source["module_observations"]) == 1
+    assert report["loader_capture"]["reason"] == "not_scanned"
+    assert report["loader_capture"]["candidate_count"] is None
+    assert report["loader_capture"]["scan_performed"] is False
+    assert report["status"] == "unresolved"
+
+
+def test_js_non_js_shared_range_keeps_only_existing_js_eligibility(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    (resources / "app.asar").write_bytes(
+        canonical_loader_archive_with_aliases(["only.js", "same.txt"])
+    )
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["asar_header"]["packed_js_entries"] == 1
+    assert source["asar_header"]["excluded_non_js"] == 1
+    assert source["asar_overlap_diagnostic"] is None
+    assert source["loader_capture"]["scan_performed"] is True
+    assert source["loader_capture"]["candidate_count"] == 1
+    assert source["loader_capture"]["captured_count"] == 1
+    assert source["loader_observations"][0]["entry"]["relative_path"] == "only.js"
+    assert source["loader_capture"]["mapping_resolved"] is False
+
+
+def test_js_aliases_without_complete_prior_context_do_not_block_unique_eligible_range(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    main = public_loader_body() + b" " * 40000
+    unrelated = b"// no RPC or module references"
+    header = {
+        "files": {
+            "main.js": {"offset": "0", "size": len(main)},
+            "a.js": {"offset": str(len(main)), "size": len(unrelated)},
+            "b.js": {"offset": str(len(main)), "size": len(unrelated)},
+        }
+    }
+    (resources / "app.asar").write_bytes(canonical_asar(header, main + unrelated))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["packed_js_entries"] == 3
+    assert source["asar_header"]["status"] == "validated"
+    assert source["loader_capture"]["scan_performed"] is True
+    assert source["loader_capture"]["candidate_count"] == 1
+    assert source["loader_capture"]["captured_count"] == 1
+    assert source["loader_observations"][0]["entry"]["relative_path"] == "main.js"
+    assert source["loader_capture"]["coverage_complete"] is False
+
+
+def test_unique_eligible_js_ranges_keep_existing_duplicate_candidate_matching(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = public_loader_body() + b" " * 40000
+    header = {
+        "files": {
+            "one.js": {"offset": "0", "size": len(body)},
+            "two.js": {"offset": str(len(body)), "size": len(body)},
+        }
+    }
+    (resources / "app.asar").write_bytes(canonical_asar(header, body + body))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["loader_capture"]["scan_performed"] is True
+    assert source["loader_capture"]["candidate_count"] == 2
+    assert source["loader_capture"]["reason"] == "duplicate_candidates"
+    assert source["loader_capture"]["duplicate_candidates"] is True
+    assert source["loader_capture"]["captured_count"] == 0
+    assert source["loader_observations"] == []
+
+
+@pytest.mark.parametrize(
+    "relation", ["current_contained", "previous_contained", "crossing_overlap"]
+)
+def test_js_alias_groups_still_refuse_later_genuine_overlap_before_loader_guard(tmp_path, relation):
+    bundle, resources = resources_for(tmp_path)
+    body = public_loader_body()
+    length = len(body)
+    start, end = (
+        (1, length - 1)
+        if relation == "current_contained"
+        else (0, length + 1)
+        if relation == "previous_contained"
+        else (length - 1, length + 1)
+    )
+    files = {f"alias-{index}.js": {"offset": "0", "size": length} for index in range(3)}
+    files["partial.js"] = {"offset": str(start), "size": end - start}
+    payload = body + b"x"
+    archive = canonical_asar({"files": files}, payload)
+    body_start = len(archive) - len(payload)
+    (resources / "app.asar").write_bytes(archive)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"] == {"status": "unresolved", "reason": "entry_overlap"}
+    assert source["asar_validation"]["entries_seen"] == 5
+    assert source["asar_overlap_diagnostic"] == {
+        "previous_start": body_start,
+        "previous_end": body_start + length,
+        "current_start": body_start + start,
+        "current_end": body_start + end,
+        "relation": relation,
+    }
+    assert source["loader_capture"]["reason"] == "asar_header_unresolved"
+    assert source["loader_capture"]["scan_performed"] is False
+    assert source["loader_capture"]["candidate_count"] is None
+    assert source["loader_observations"] == []
+
+
+def test_exact_alias_groups_preserve_empty_and_touching_range_acceptance(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    archive, _body_start = packed_range_archive([(0, 8), (0, 8), (4, 4), (8, 12), (8, 12)])
+    (resources / "app.asar").write_bytes(archive)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["asar_header"]["excluded_non_js"] == 5
+    assert source["asar_validation"]["entries_seen"] == 6
+    assert source["asar_overlap_diagnostic"] is None
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("type", "entry_schema"),
+        ("offset", "entry_offset"),
+        ("path", "entry_path"),
+        ("range", "entry_range"),
+    ],
+)
+def test_exact_alias_shape_never_bypasses_earlier_entry_guards(tmp_path, case, reason):
+    bundle, resources = resources_for(tmp_path)
+    body = public_loader_body()
+    second = {"offset": "0", "size": len(body)}
+    name = "other.js"
+    if case == "type":
+        second["size"] = True
+    elif case == "offset":
+        second["offset"] = 0
+    elif case == "path":
+        name = "../other.js"
+    else:
+        second["size"] = len(body) + 1
+    header = {"files": {"one.js": {"offset": "0", "size": len(body)}, name: second}}
+    (resources / "app.asar").write_bytes(canonical_asar(header, body))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"] == {"status": "unresolved", "reason": reason}
+    assert source["asar_overlap_diagnostic"] is None
+    assert source["loader_capture"]["scan_performed"] is False
+    assert source["loader_capture"]["candidate_count"] is None
+    assert source["loader_observations"] == []
+
+
+def test_ambiguous_eligible_aliases_add_no_file_open_or_mapping(tmp_path, monkeypatch):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    path = resources / "app.asar"
+    archive = canonical_loader_archive_with_aliases(["one.js", "two.js"])
+    path.write_bytes(archive)
+    original_open = Path.open
+    original_map = codex_handoff.mmap.mmap
+    opened, mapped = [], []
+
+    def observe_open(target, *args, **kwargs):
+        opened.append(target)
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        mapped.append(args[1])
+        return original_map(*args, **kwargs)
+
+    # Count real OS resource creation; the parser and eligibility guard stay unchanged.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert opened == [path]
+    assert mapped == [len(archive)]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["loader_capture"]["reason"] == "ambiguous_entry_range"
+    assert source["loader_capture"]["scan_performed"] is False

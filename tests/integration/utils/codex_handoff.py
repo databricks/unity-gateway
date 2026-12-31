@@ -326,6 +326,8 @@ def _plugin_asar_entries(
         )
         for _path, start, end in sorted(packed, key=lambda item: (item[1], item[2])):
             if start != end:
+                if start == previous_start and end == previous_end:
+                    continue
                 if start < previous_end:
                     overlap = {
                         "previous_start": previous_start,
@@ -438,6 +440,13 @@ def _plugin_loader_references(
     if not eligible:
         capture["reason"] = "no_prior_public_context"
         return result
+    seen_ranges = set()
+    for _name, start, end in eligible:
+        interval = (start, end)
+        if interval in seen_ranges:
+            capture["reason"] = "ambiguous_entry_range"
+            return result
+        seen_ranges.add(interval)
     count = 0
     candidate = None
     for entry in eligible:
