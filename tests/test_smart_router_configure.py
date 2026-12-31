@@ -89,6 +89,33 @@ def test_configure_router_honors_parent_scope_and_refuses_read_only(monkeypatch)
     assert observed == [True]
 
 
+@pytest.mark.parametrize(
+    "selector",
+    [
+        ["--workspace", "https://b.example"],
+        ["--workspaces", "https://b.example"],
+        ["--profile", "b"],
+        ["--profiles", "b"],
+    ],
+)
+@pytest.mark.parametrize("action", [[], ["enable", "claude"], ["disable", "claude"], ["status"]])
+def test_configure_router_rejects_workspace_selector_before_changing_state(
+    monkeypatch, selector, action
+):
+    from ucode import state
+
+    saved = state.load_state()
+    saved.update({"workspace": "https://a.example", "profile": "a"})
+    state.save_state(saved)
+    before = state.load_state()
+    for name in ("interactive", "change", "status"):
+        monkeypatch.setattr(controls, name, lambda *a, **kw: pytest.fail("controls ran"))
+    result = CliRunner().invoke(cli.app, ["configure", *selector, "smart-router", *action])
+    assert result.exit_code == 2, result.output
+    assert selector[0] in result.output
+    assert state.load_state() == before
+
+
 def test_configure_router_rejects_target_without_action_and_invalid_action(monkeypatch):
     monkeypatch.setattr(controls, "interactive", lambda *_a, **_k: pytest.fail("no picker"))
     runner = CliRunner()

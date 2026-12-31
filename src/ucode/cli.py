@@ -3117,6 +3117,22 @@ def configure_smart_router(
         raise typer.BadParameter("Choose either --global or --user.")
     if action != "status" and (parent.get("dry_run") or parent.get("preserve_sessions")):
         raise typer.BadParameter("Smart Router changes require a writable configure run.")
+    # Smart Router acts on the selected workspace; refuse a selector it would ignore.
+    selectors = [
+        flag
+        for flag, name in (
+            ("--workspace", "workspace"),
+            ("--workspaces", "workspaces"),
+            ("--profile", "profile"),
+            ("--profiles", "profiles"),
+        )
+        if parent.get(name)
+    ]
+    if selectors:
+        raise typer.BadParameter(
+            f"Smart Router uses the selected workspace and does not accept {', '.join(selectors)}."
+            " Run ug configure --workspace first, then ug configure smart-router."
+        )
     if action is None:
         if targets or agents is not None or all_agents:
             raise typer.BadParameter("Choose enable or disable when specifying targets.")
