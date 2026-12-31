@@ -1792,7 +1792,7 @@ def summary(rows: list[dict]) -> str:
         for check, title in ((BLOCKED_CHECK, "Blocked prompt"), (DEFERRED_TOOL, "Deferred tool"))
         if any(check in row["checks"] for row in rows)
     ]
-    head = ["Model", "Status", "Prompt", "Tool call", "Multi-turn"]
+    head = ["Model", "Status", "Prompt", "Tool call", "Multi-turn", "Streaming"]
     head += [*(title for _, title in extras), "Reason"]
     lines = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for row in rows:
@@ -1803,6 +1803,7 @@ def summary(rows: list[dict]) -> str:
             checks["prompt"],
             checks["tool_call"],
             checks.get(MULTI_TURN, "NOT RUN"),
+            checks.get(STREAMING, "NOT RUN"),
             *(checks.get(check, "NOT RUN") for check, _ in extras),
             row["reason"],
         ]
