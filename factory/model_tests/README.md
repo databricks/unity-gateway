@@ -12,7 +12,7 @@ its own workflow, started by hand:
 - `version`: an exact agent version, such as `1.2.3`, to test an older release. Empty tests the
   newest. Antigravity doesn't have this input, because each of its builds needs a stored checksum.
 - `provider` (Claude Code, Codex and Copilot): who serves the models. See
-  [External providers](#external-providers).
+  [External providers](#external-providers) and [Model locations](#model-locations).
 - `target`: `prod` (the default) or `staging`. A staging run uses the repo's `staging`
   environment, which admits only protected branches: it logs in as that environment's service
   principal (its `STAGING_TEST_WORKSPACE`, `STAGING_CLIENT_ID` and `STAGING_CLIENT_SECRET` secrets,
@@ -113,6 +113,22 @@ A row is `NOT SUPPORTED` in two cases:
 If ug starts and the request fails, the row is `FAIL`. If the model's own API answers a direct check
 with HTTP 401, 403 or 404, the test login can't use the service, so the row is `NOT RUN` and the
 harness isn't started.
+
+## Model locations
+
+`ug <harness> --model-location <schema>` offers the model services in a Unity Catalog schema in
+place of `system.ai`. `provider=location` tests the services that `locations.json` lists, each one
+by the `system.ai` model it serves:
+
+    gh workflow run copilot-model-compatibility.yml -f provider=location -f models=all
+
+- `models` takes `all` (or `families`, which means the same here), or full service names
+  (`<catalog>.<schema>.<name>`) or `system.ai` model names, comma-separated.
+- Before anything starts, each service must send all its traffic to its listed model, with no
+  fallback. That model must be a live chat model with a public name. Otherwise the run stops, as
+  the row would credit that model with another one's result.
+- Results go to `<harness>-location-model-compatibility`. Each row's `model` is the service, with
+  `served_model` and `model_location` beside it.
 
 ## Checks
 
@@ -263,6 +279,8 @@ Anyone signed in to GitHub can read the logs and artifacts.
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
 - `providers.json`: the external services and models to test, and the `login` of any service with
   its own workspace.
+- `locations.json`: the Unity Catalog schemas and model services for `provider=location`, each
+  service with the `system.ai` model it serves.
 - `image_input.json`: the models that take no image input, each with the documentation that says
   so, and routes that refuse an image in a tool result, each with its own `reason`: system.ai
   models by name, external routes by `provider` and exact model ID.
@@ -296,6 +314,8 @@ run the agent and read its output:
   the model's own API in `providers.json`, or `copilot` or `antigravity` for that agent's ug rule. The agent's workflow
   also needs the `provider` input; copy it from `codex-model-compatibility.yml`, with the
   `provider:` line under `with:`.
+- `model_location` (optional): `true` when the agent's ug command takes `--model-location`, which
+  turns on [model locations](#model-locations). Add `location` to the agent's `provider` choices.
 - `forwards_ug_headers` (optional): `true` when ug sends `UG_HEADERS` on the agent's model requests,
   so a run can take the `ug_headers` input. Add that input to the agent's workflow too; copy it from
   `codex-model-compatibility.yml`. If ug sends them only from some agent version on, its agent

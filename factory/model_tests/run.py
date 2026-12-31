@@ -41,6 +41,7 @@ HERE = Path(__file__).resolve().parent
 SPECS = HERE / "harnesses"
 HARNESSES = tuple(sorted(path.stem for path in SPECS.glob("*.json")))
 DATABRICKS = "databricks"
+LOCATION = "location"
 TARGETS = ("prod", "staging")
 # The secrets that hold each target's workspace URL and token.
 # A staging run logs in as a service principal with OAuth client credentials. Its tokens last an
@@ -60,6 +61,11 @@ PROVIDER_HARNESSES = tuple(
     name
     for name in HARNESSES
     if "provider_api" in json.loads((SPECS / f"{name}.json").read_text(encoding="utf-8"))
+)
+LOCATION_HARNESSES = tuple(
+    name
+    for name in HARNESSES
+    if json.loads((SPECS / f"{name}.json").read_text(encoding="utf-8")).get("model_location")
 )
 # Our provider names that ug spells differently.
 UG_PROVIDER_TYPES = {"bedrock_runtime": "amazon_bedrock"}
@@ -300,6 +306,22 @@ EXTERNAL_MODELS = [
     for model in models
 ]
 PROVIDERS = tuple(dict.fromkeys(one.provider for one in EXTERNAL_MODELS))
+
+
+@dataclass(frozen=True)
+class Located:
+    """A custom model service in a Unity Catalog schema, serving one system.ai model."""
+
+    schema: str
+    service: str
+    model: str  # The system.ai model it serves, without the prefix.
+
+
+LOCATED_MODELS = [
+    Located(entry["schema"], f"{entry['schema']}.{name}", model)
+    for entry in json.loads((HERE / "locations.json").read_text(encoding="utf-8"))
+    for name, model in entry["services"].items()
+]
 # Models whose documentation says they take no image input, each citing it as its source: a
 # system.ai name, or an external provider with its exact model ID. A failed run alone doesn't put a
 # model here: a gateway can drop an image a model would read. A route that refuses an image in a
@@ -485,6 +507,70 @@ def select_external(provider: str, requested: str) -> list[External]:
             "nothing was run."
         )
     return [one for one in listed if one.model in names]
+
+
+def select_located(requested: str) -> list[Located]:
+    """The services in locations.json, narrowed to any named by full name or system.ai model."""
+    if requested.strip() in ("", "all", "families"):
+        return list(LOCATED_MODELS)
+    names = {name.strip().removeprefix("system.ai.") for name in requested.split(",")} - {""}
+    picked = [one for one in LOCATED_MODELS if {one.service, one.model} & names]
+    refused = len(names - {name for one in picked for name in (one.service, one.model)})
+    if not names:
+        raise SetupError(f"No model names in {requested!r}; nothing was run.")
+    if refused:
+        raise SetupError(f"{refused} requested model(s) aren't in locations.json; nothing was run.")
+    return picked
+
+
+def located_route_error(one: Located, workspace: str, token: str) -> str:
+    """Why ``one``'s service may serve another model than its listed one, or an empty string.
+
+    Its row is credited to the listed model, so a split, fallback or changed destination would
+    credit that model with another's result."""
+    from ucode.databricks import (
+        _model_service_fallback_destinations,
+        _model_service_primary_destinations,
+        get_model_service,
+    )
+
+    with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
+        service, _ = get_model_service(one.service, workspace, token)
+    if service is None:
+        return f"Couldn't read the model service {one.service}."
+    config = service.get("config")
+    routing = config.get("routing") if isinstance(config, dict) else None
+    destinations = routing.get("destinations") if isinstance(routing, dict) else None
+    live = [
+        destination
+        for destination in (destinations if isinstance(destinations, list) else [])
+        if not (
+            isinstance(destination, dict)
+            and (destination.get("is_deleted") or destination.get("traffic_percentage") == 0)
+        )
+    ]
+    only = live[0] if len(live) == 1 and isinstance(live[0], dict) else {}
+    served = (only.get("pay_per_token_config") or {}).get("model")
+    # ug's own reading of the fallbacks, so a kind it skips can't stop the run.
+    fallbacks = _model_service_fallback_destinations(service)
+    if fallbacks:
+        fallbacks = [
+            one for one in fallbacks if not (isinstance(one, dict) and one.get("is_deleted"))
+        ]
+    if (
+        fallbacks != []
+        or not only
+        # ug reads a deleted destination's place in the list too, so both readings must agree.
+        or _model_service_primary_destinations(service) != [only]
+        or only.get("traffic_percentage") not in (None, 100)
+        or str(served).removeprefix("models/")
+        not in (f"system.ai.{one.model}", f"system.ai.databricks-{one.model}")
+    ):
+        return (
+            f"The model service {one.service} must send all its traffic to system.ai.{one.model} "
+            "alone; fix it or locations.json."
+        )
+    return ""
 
 
 def any_spelling(name: str) -> str:
@@ -1017,6 +1103,9 @@ def managed_models(workspace: str, token: str, harness: str) -> list[str] | None
 
 
 class Runner:
+    # The public names of the model services a location run tests, longest first.
+    located_services: tuple[str, ...] = ()
+
     def __init__(
         self,
         harness: str,
@@ -1028,8 +1117,12 @@ class Runner:
         external: bool = False,
         blocked_prompt: bool = False,
         deferred_tool: bool = False,
+        located: Iterable[Located] = (),
     ):
         self.harness = harness
+        self.located_services = tuple(
+            sorted({one.service for one in located}, key=len, reverse=True)
+        )
         self.deferred_tool = deferred_tool
         self.gateway = gateway
         self.base = base
@@ -1051,7 +1144,19 @@ class Runner:
         text = hide_headers(text, self.gateway.headers)
         for token in self.gateway.retired:
             text = text.replace(token, "<token>")
-        return remove(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
+        if not self.located_services:
+            return remove(
+                text, self.gateway.workspace, self.gateway.token, self.public, self.private
+            )
+        # A located service's name is public, but has the shape of the UC names scrub removes. Only
+        # a whole name is kept: a longer one that starts with it, as in `name-preview`, isn't it.
+        services = self.located_services
+        names = "|".join(rf"(?<![\w.-]){re.escape(name)}(?![\w/@-]|[.:]\w)" for name in services)
+        text = re.sub(
+            names, lambda match: f"\0{services.index(match[0])}\0", text.replace("\0", "")
+        )
+        text = remove(text, self.gateway.workspace, self.gateway.token, self.public, self.private)
+        return re.sub(r"\0(\d+)\0", lambda match: services[int(match[1])], text)
 
     def environment(self, home: Path, case_id: str, check: str) -> dict[str, str]:
         """Built from scratch so an agent sees neither the job's secrets nor its settings."""
@@ -1099,12 +1204,15 @@ class Runner:
                         names.add(self.public_model(name))
         return sorted(names)
 
-    def direct_call(self, model: str) -> tuple[str, str]:
-        """Whether the gateway accepts a small request shaped like the harness's own, and its reply."""
+    def direct_call(self, model: str, service: str = "") -> tuple[str, str]:
+        """Whether the gateway accepts a small request shaped like the harness's own, and its reply.
+
+        A located model is asked through its ``service``, on the API ug picks for that service."""
         direct = self.spec["direct"]
         if "path" not in direct:
-            direct = direct[self.direct_route(model)]
-        name = f"system.ai.{model}"
+            route = self.location_route(service) if service else self.direct_route(model)
+            direct = direct[route]
+        name = service or f"system.ai.{model}"
         body = json.dumps(direct["body"]).replace("{model}", name).replace("{prompt}", QUESTION)
         path = direct["path"].replace("{model}", name)
         status, response = self.gateway.request(path, json.loads(body))
@@ -1294,7 +1402,18 @@ class Runner:
             for one in self._managed_models
         )
 
-    def refused_by_ug(self, model: str, stderr: str) -> bool:
+    def location_route(self, service: str) -> str:
+        """Which `direct` request fits a located service, by ug's rule for model locations."""
+        if self.spec.get("direct_route") == "copilot":
+            from ucode.agents.copilot import WIRE_ANTHROPIC, build_catalog
+
+            catalog, _ = build_catalog(
+                [(service, ())], fallback_wire=WIRE_ANTHROPIC, anthropic_route=[service]
+            )
+            return catalog[0].wire if catalog else WIRE_ANTHROPIC
+        raise SetupError(f"The runner has no direct request for ug {self.harness}'s locations.")
+
+    def refused_by_ug(self, model: str, stderr: str, name: str = "") -> bool:
         """Whether ug itself said it doesn't offer this model, in its exact words.
 
         Any other launch error is judged by the usual rules, so a real bug can't hide here.
@@ -1303,7 +1422,8 @@ class Runner:
         if not text:
             return False
         # ug wraps its messages, so compare them with the line breaks removed.
-        return text.replace("{model}", self.model_argument(model)) in " ".join(stderr.split())
+        offered = text.replace("{model}", name or self.model_argument(model))
+        return offered in " ".join(stderr.split())
 
     def provider_refusal(self, service: str, model: str, stderr: str) -> str:
         """ug's own words if it refused this provider service or model, or an empty string."""
@@ -1320,7 +1440,9 @@ class Runner:
         # The rest lists every model of the service, which may not all be public.
         return found.group(0).split(" Available models:")[0] if found else ""
 
-    def case(self, model: str, external: External | None = None) -> dict:
+    def case(
+        self, model: str, external: External | None = None, located: Located | None = None
+    ) -> dict:
         self.gateway.refresh()
         case_id = f"{self.harness}-{uuid.uuid4().hex}"
         row: dict = {
@@ -1358,6 +1480,15 @@ class Runner:
                 "api": None,
                 "command": f"ug {self.harness} --provider {external.service} --model {model}",
                 "direct_checks": [],
+            }
+        if located:
+            row |= {
+                "model": located.service,
+                "model_location": located.schema,
+                "served_model": f"system.ai.{model}",
+                "command": (
+                    f"ug {self.harness} --model-location {located.schema} --model {located.service}"
+                ),
             }
         try:
             self._run(model, row, external)
@@ -1429,7 +1560,8 @@ class Runner:
                     else:
                         direct, reply = "refused", first["error"]
                 else:
-                    direct, reply = self.direct_call(model)
+                    service = row["model"] if row.get("model_location") else ""
+                    direct, reply = self.direct_call(model, service)
                 if direct == "budget":
                     # Some agents hide the gateway's message, so only this request shows the cause.
                     row["checks"]["prompt"] = "NOT RUN"
@@ -1688,9 +1820,12 @@ class Runner:
             return 1, problem, "install"
         else:
             service = row.get("provider_service")
+            location = row.get("model_location")
+            # A located row's `model` is its service, the name ug offers in that location.
+            name = model if service else row["model"] if location else self.model_argument(model)
             values = {
                 "{workspace}": self.gateway.workspace,
-                "{model}": model if service else self.model_argument(model),
+                "{model}": name,
                 "{prompt}": prompt,
                 "{uuid}": str(uuid.uuid4()),
             }
@@ -1698,6 +1833,8 @@ class Runner:
             argv = [values.get(argument, argument) for argument in command or self.spec["command"]]
             if service:
                 argv[2:2] = ["--provider", service]
+            elif location:
+                argv[2:2] = ["--model-location", location]
             timeout = self.prompt_timeout if check == "prompt" else self.task_timeout
             environment = self.environment(home, row["case_id"], check)
             code, out, err = run_command(argv, environment, work, timeout)
@@ -1706,9 +1843,10 @@ class Runner:
             if service:
                 if code and (refusal := self.provider_refusal(service, model, err)):
                     return code, refusal, NOT_OFFERED
-            elif code and self.refused_by_ug(model, err):
+            elif code and self.refused_by_ug(model, err, name if location else ""):
                 # A model the admin left out is refused in the same words as one ug can't run.
-                return code, err, MANAGED if self.managed_excludes(model) else NOT_OFFERED
+                left_out = not location and self.managed_excludes(model)
+                return code, err, MANAGED if left_out else NOT_OFFERED
             failed = code or int(ended_in_error(out, self.spec))
 
             def walked_clues(server: TestServer | None, out: str) -> bool:
@@ -1950,8 +2088,10 @@ def untestable(row: dict) -> bool:
 
 
 def row_name(row: dict) -> str:
-    """The model, with its service first if that isn't Databricks."""
+    """The model, with its service first if that isn't Databricks, or a located service's model."""
     service = row.get("provider_service")
+    if served := row.get("served_model"):
+        return f"{row['model']} ({served})"
     return f"{service}: {row['model']}" if service else row["model"]
 
 
@@ -2052,8 +2192,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--provider",
         default=DATABRICKS,
-        choices=(DATABRICKS, "external", *PROVIDERS),
-        help="who serves the models; `external` is every provider except Databricks",
+        choices=(DATABRICKS, LOCATION, "external", *PROVIDERS),
+        help=(
+            "who serves the models; `external` is every provider except Databricks, and "
+            "`location` is locations.json's model services, launched with --model-location"
+        ),
     )
     parser.add_argument(
         "--target", default="prod", choices=TARGETS, help="which test workspace to use"
@@ -2061,9 +2204,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--minutes", type=float, default=200, help="start nothing after this")
     args = parser.parse_args(argv)
-    external = args.provider != DATABRICKS
+    location = args.provider == LOCATION
+    external = args.provider not in (DATABRICKS, LOCATION)
     if external and args.harness not in PROVIDER_HARNESSES:
         parser.error(f"ug {args.harness} can't use any listed external provider")
+    if location and args.harness not in LOCATION_HARNESSES:
+        parser.error(f"the runner has no --model-location run for ug {args.harness}")
 
     args.output.mkdir(parents=True, exist_ok=True)
     # Codex refuses to create its helpers under /tmp, so stay beside the output.
@@ -2107,13 +2253,31 @@ def main(argv: list[str] | None = None) -> int:
             raise SetupError(f"login error: {' '.join(text.split())[:300]}")
         found = discover(gateway.workspace, gateway.token, need_models=not login)
         discovered = found.chat
-        if external:
+        located: list[Located] = []
+        if location:
+            located = select_located(event_input("models"))
+            if missing := sum(one.model not in found.models for one in located):
+                raise SetupError(
+                    f"{missing} model(s) in locations.json aren't live chat models with a public "
+                    "name; nothing was run."
+                )
+            for one in located:
+                if problem := located_route_error(one, gateway.workspace, gateway.token):
+                    raise SetupError(problem)
+            cases: list[tuple[str, External | None, Located | None]] = [
+                (one.model, None, one) for one in located
+            ]
+            discovered = len(LOCATED_MODELS)
+            counts = f"{len(cases)} of {discovered} model services in locations.json selected."
+        elif external:
             pairs = select_external(args.provider, event_input("models"))
-            cases: list[tuple[str, External | None]] = [(one.model, one) for one in pairs]
+            cases = [(one.model, one, None) for one in pairs]
             discovered = len(select_external(args.provider, "all"))
             counts = f"{len(cases)} of {discovered} listed {args.provider} models selected."
         else:
-            cases = [(model, None) for model in select_models(event_input("models"), found.models)]
+            cases = [
+                (model, None, None) for model in select_models(event_input("models"), found.models)
+            ]
             counts = (
                 f"{len(cases)} of {len(found.models)} live chat models with a public name "
                 f"selected. Not tested: {found.not_public} whose names aren't in the public docs, "
@@ -2134,6 +2298,7 @@ def main(argv: list[str] | None = None) -> int:
             external,
             blocked_prompt,
             deferred_tool,
+            located,
         )
         runner.private = found.private
         if external:
@@ -2141,7 +2306,7 @@ def main(argv: list[str] | None = None) -> int:
         rows = []
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for future in concurrent.futures.as_completed(
-                pool.submit(runner.case, model, one) for model, one in cases
+                pool.submit(runner.case, model, one, place) for model, one, place in cases
             ):
                 row = future.result()
                 rows.append(row)
@@ -2178,19 +2343,21 @@ def main(argv: list[str] | None = None) -> int:
         where["ug_headers"] = True
     rows = [{**row, **where} for row in rows]
     summary_file = {
-        **({"provider": args.provider} if external else {}),
+        **({"provider": args.provider} if external or location else {}),
         **where,
         **({"check": BLOCKED_CHECK} if runner.blocked_prompt else {}),
         "discovered": discovered,
         "tested": sum(bool(checked_tries(row)) for row in rows),
-        "skipped_not_public": 0 if external else found.not_public,
+        "skipped_not_public": 0 if external or location else found.not_public,
         "request_id": event_input("request_id"),
         "selected": len(cases),
         **({DEFERRED_TOOL: True} if deferred_tool else {}),
-        "not_chat": 0 if external else found.not_chat,
+        "not_chat": 0 if external or location else found.not_chat,
         **({"newest_version": newest} if newest else {}),
     }
-    name = f"{args.harness}-external" if external else args.harness
+    name = args.harness
+    if external or location:
+        name += "-external" if external else f"-{LOCATION}"
     if args.target != "prod":
         name += f"-{args.target}"
     path = args.output / f"{name}-summary.json"

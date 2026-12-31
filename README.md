@@ -222,7 +222,8 @@ account may not serve; name the one to start on with `--model`. Services that re
 `ug configure` offers the matching services under **External Models**, and a managed workspace
 config can set one for Copilot. `ug copilot --model-location <catalog>.<schema>` uses the model
 services of one schema instead: services named like Claude or GPT models use their usual API, and
-the rest go through the gateway's Anthropic endpoint, as for Claude Code.
+the rest go through the gateway's Anthropic endpoint, as for Claude Code. Copilot sends images only to
+the services whose Unity Catalog listing says they take image input.
 
 `ug opencode --provider <catalog>.<schema>.<name>`, `ug kilo --provider ...` and
 `ug pi --provider ...` offer only the chat models of an Anthropic, Amazon Bedrock, Bedrock Mantle,

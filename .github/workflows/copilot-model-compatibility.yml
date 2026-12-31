@@ -16,11 +16,12 @@ on:
         description: Exact agent version to test, such as 1.2.3. Empty tests the newest
         default: ''
       provider:
-        description: Who serves the models. `external` is every provider except Databricks
+        description: Who serves the models. `external` is every provider except Databricks, and `location` is the runner's locations.json model services
         type: choice
         default: databricks
         options:
           - databricks
+          - location
           - external
           - anthropic
           - openai
