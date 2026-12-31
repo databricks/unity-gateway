@@ -180,6 +180,14 @@ candidates and unchanged observation priority. New archive context is clipped to
 validated packed JavaScript entries containing an existing public context and the
 existing mapped prefix. No members are opened/extracted; malformed or unsupported
 archives remain unresolved. Pinned archive compatibility is not proved locally.
+Separate eight-field `asar_preflight` metadata retains the raw declared UInt32
+header length, unchanged limit, mapped length and raw archive/prefix fit flags
+even when parsing refuses. Fit flags imply no validity. Size/canonical Pickle
+validation flags follow their existing checks; JSON-attempt becomes true only
+after strict UTF-8 decoding and immediately before `json.loads`. Unopened or
+non-ASAR sources retain null. Original `asar_header` maps, evidence, guards and
+1 MiB parse cap are unchanged. Real-file regressions cover oversized declarations,
+short mappings, malformed framing, UTF-8/JSON failures and unavailable sources.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

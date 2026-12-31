@@ -45,7 +45,18 @@ class _PluginAsarInvalid(Exception):
     pass
 
 
-def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict]:
+def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict, dict]:
+    declared = int.from_bytes(data[4:8], "little") if len(data) >= 8 else None
+    preflight = {
+        "declared_header_bytes": declared,
+        "header_limit_bytes": _PLUGIN_ASAR_HEADER_LIMIT,
+        "mapped_prefix_bytes": len(data),
+        "header_fits_archive": 8 + declared <= size if declared is not None else None,
+        "header_fits_mapped_prefix": 8 + declared <= len(data) if declared is not None else None,
+        "size_pickle_validated": False,
+        "canonical_pickle_validated": False,
+        "json_parse_attempted": False,
+    }
     metadata = {"status": "unresolved", "reason": "header_incomplete"}
     try:
         if len(data) < 16:
@@ -54,6 +65,7 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
         header_size = int.from_bytes(data[4:8], "little")
         if payload != 4 or header_size < 8 or header_size % 4:
             raise _PluginAsarInvalid("unsupported_framing")
+        preflight["size_pickle_validated"] = True
         if header_size > _PLUGIN_ASAR_HEADER_LIMIT:
             raise _PluginAsarInvalid("header_limit")
         body_start = 8 + header_size
@@ -67,6 +79,7 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
             or any(data[16 + string_size : body_start])
         ):
             raise _PluginAsarInvalid("unsupported_framing")
+        preflight["canonical_pickle_validated"] = True
 
         def unique_object(pairs):
             result = {}
@@ -80,11 +93,14 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
             raise _PluginAsarInvalid("header_json")
 
         try:
+            text = data[16 : 16 + string_size].decode("utf-8")
+            preflight["json_parse_attempted"] = True
             header = json.loads(
-                data[16 : 16 + string_size].decode("utf-8"),
+                text,
                 object_pairs_hook=unique_object,
                 parse_constant=invalid_constant,
             )
+            del text
         except (ValueError, UnicodeError, RecursionError):
             raise _PluginAsarInvalid("header_json") from None
         pending = [(header, 0)]
@@ -198,10 +214,10 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
             excluded_unpacked=unpacked,
             excluded_non_js=len(packed) - len(javascript),
         )
-        return javascript, metadata
+        return javascript, metadata, preflight
     except _PluginAsarInvalid as error:
         metadata["reason"] = error.args[0]
-        return [], metadata
+        return [], metadata, preflight
 
 
 def _plugin_loader_capture() -> dict:
@@ -227,10 +243,11 @@ def _plugin_loader_references(
     data: bytes | mmap.mmap, size: int, path: Path, prior: list, slots: int
 ) -> dict:
     capture = _plugin_loader_capture()
-    result = {"loader_observations": [], "loader_capture": capture}
+    result = {"loader_observations": [], "loader_capture": capture, "asar_preflight": None}
     if path.suffix == ".asar":
-        entries, metadata = _plugin_asar_entries(data, size)
+        entries, metadata, preflight = _plugin_asar_entries(data, size)
         result["asar_header"] = metadata
+        result["asar_preflight"] = preflight
         if metadata["status"] != "validated":
             capture["reason"] = "asar_header_unresolved"
             return result
@@ -486,6 +503,7 @@ def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> 
         "loader_observations": [],
         "loader_capture": _plugin_loader_capture(),
         "asar_header": {"status": "unresolved", "reason": "not_scanned"},
+        "asar_preflight": None,
     }
     try:
         current = path

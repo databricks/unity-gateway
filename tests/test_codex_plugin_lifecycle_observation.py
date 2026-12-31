@@ -1004,3 +1004,167 @@ def test_loader_candidate_byte_and_source_limits_reuse_existing_mmap(tmp_path, m
     assert report["loader_capture"]["coverage_complete"] is False
     assert report["sources"][1]["loader_observations"] == []
     assert report["sources"][1]["loader_capture"]["scan_performed"] is False
+
+
+def test_asar_preflight_retains_declared_overcap_size_without_parsing(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    header = {
+        "files": {
+            "large.js": {
+                "offset": "0",
+                "size": 0,
+                "integrity": {
+                    "algorithm": "SHA256",
+                    "hash": "x" * (1024 * 1024),
+                    "blockSize": 1,
+                    "blocks": [],
+                },
+            }
+        }
+    }
+    archive = canonical_asar(header)
+    (resources / "app.asar").write_bytes(archive)
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"] == {"status": "unresolved", "reason": "header_limit"}
+    assert source.get("asar_preflight") == {
+        "declared_header_bytes": int.from_bytes(archive[4:8], "little"),
+        "header_limit_bytes": 1048576,
+        "mapped_prefix_bytes": len(archive),
+        "header_fits_archive": True,
+        "header_fits_mapped_prefix": True,
+        "size_pickle_validated": True,
+        "canonical_pickle_validated": False,
+        "json_parse_attempted": False,
+    }
+    assert source["loader_observations"] == []
+    assert report["loader_capture"]["candidate_count"] is None
+
+
+@pytest.mark.parametrize(
+    "case,reason,stages",
+    [
+        ("short", "header_incomplete", (False, False, False)),
+        ("short-size-pickle", "header_incomplete", (False, False, False)),
+        ("raw-fits-bad-pickle", "unsupported_framing", (False, False, False)),
+        ("declared-beyond-file", "header_incomplete", (True, False, False)),
+        ("max-u32", "unsupported_framing", (False, False, False)),
+        ("bad-padding", "unsupported_framing", (True, False, False)),
+        ("invalid-utf8", "header_json", (True, True, False)),
+        ("invalid-json", "header_json", (True, True, True)),
+        ("valid", None, (True, True, True)),
+    ],
+    ids=[
+        "short",
+        "short-size-pickle",
+        "raw-fits-bad-pickle",
+        "declared-beyond-file",
+        "max-u32",
+        "bad-padding",
+        "invalid-utf8",
+        "invalid-json",
+        "valid",
+    ],
+)
+def test_asar_preflight_reports_raw_fits_separately_from_actual_validation_stages(
+    tmp_path, case, reason, stages
+):
+    bundle, resources = resources_for(tmp_path)
+    if case == "short":
+        archive = b"\x01\x00\x00\x00"
+    elif case == "short-size-pickle":
+        archive = (4).to_bytes(4, "little") + (12).to_bytes(4, "little")
+    elif case == "raw-fits-bad-pickle":
+        archive = (0).to_bytes(4, "little") + (8).to_bytes(4, "little") + b"\0" * 8
+    elif case == "declared-beyond-file":
+        archive = (4).to_bytes(4, "little") + (32).to_bytes(4, "little") + b"\0" * 8
+    elif case == "max-u32":
+        archive = (4).to_bytes(4, "little") + (4294967295).to_bytes(4, "little") + b"\0" * 8
+    elif case == "bad-padding":
+        archive = canonical_asar(None, json_bytes=b'{"files":{}} ')[:-1] + b"x"
+    elif case == "invalid-utf8":
+        archive = canonical_asar(None, json_bytes=b"\xff")
+    elif case == "invalid-json":
+        archive = canonical_asar(None, json_bytes=b"{")
+    else:
+        archive = canonical_asar({"files": {}})
+    (resources / "app.asar").write_bytes(archive)
+
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    preflight = source["asar_preflight"]
+    declared = int.from_bytes(archive[4:8], "little") if len(archive) >= 8 else None
+    assert preflight == {
+        "declared_header_bytes": declared,
+        "header_limit_bytes": 1048576,
+        "mapped_prefix_bytes": len(archive),
+        "header_fits_archive": 8 + declared <= len(archive) if declared is not None else None,
+        "header_fits_mapped_prefix": 8 + declared <= len(archive) if declared is not None else None,
+        "size_pickle_validated": stages[0],
+        "canonical_pickle_validated": stages[1],
+        "json_parse_attempted": stages[2],
+    }
+    assert declared is None or type(declared) is int and 0 <= declared <= 4294967295
+    assert source["asar_header"]["reason"] == reason
+    if case == "raw-fits-bad-pickle":
+        assert preflight["header_fits_archive"] is True
+        assert preflight["size_pickle_validated"] is False
+
+
+def test_asar_preflight_distinguishes_real_file_bounds_from_short_mapped_prefix(tmp_path):
+    import mmap
+
+    from tests.integration.utils.codex_handoff import _plugin_asar_entries
+
+    path = tmp_path / "public.asar"
+    archive = canonical_asar({"files": {}})
+    path.write_bytes(archive)
+    with path.open("rb") as stream, mmap.mmap(stream.fileno(), 16, access=mmap.ACCESS_READ) as data:
+        entries, metadata, preflight = _plugin_asar_entries(data, path.stat().st_size)
+    assert entries == []
+    assert metadata == {"status": "unresolved", "reason": "header_incomplete"}
+    assert preflight["declared_header_bytes"] == int.from_bytes(archive[4:8], "little")
+    assert preflight["mapped_prefix_bytes"] == 16
+    assert preflight["header_fits_archive"] is True
+    assert preflight["header_fits_mapped_prefix"] is False
+    assert preflight["size_pickle_validated"] is True
+    assert preflight["canonical_pickle_validated"] is False
+    assert preflight["json_parse_attempted"] is False
+
+
+@pytest.mark.parametrize("state", ["unreadable", "byte-budget", "empty", "standalone-js"])
+def test_asar_preflight_is_null_when_reader_unopened_or_not_applicable(
+    tmp_path, monkeypatch, state
+):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    bundle, resources = resources_for(tmp_path)
+    path = resources / ("public.js" if state == "standalone-js" else "app.asar")
+    path.write_bytes(
+        b""
+        if state == "empty"
+        else public_loader_body()
+        if state == "standalone-js"
+        else canonical_asar({"files": {}})
+    )
+
+    def refuse_open(*_args, **_kwargs):
+        raise PermissionError("fixed synthetic unavailable file")
+
+    if state in {"byte-budget", "unreadable"}:
+        # Verify the actual OS boundary, including the no-open exhausted-budget path.
+        with monkeypatch.context() as boundary:
+            boundary.setattr(Path, "open", refuse_open)
+            if state == "byte-budget":
+                source = _plugin_source_references(resources, path, 0)
+            else:
+                [source] = bundled_plugin_lifecycle(bundle)["sources"]
+        assert source["read_status"] == ("byte_budget" if state == "byte-budget" else "unreadable")
+    else:
+        [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_preflight"] is None
+    assert source["asar_header"] == (
+        {"status": "not_applicable"}
+        if state == "standalone-js"
+        else {"status": "unresolved", "reason": "not_scanned"}
+    )

@@ -60,3 +60,13 @@ excluded unpacked entry. The initial header validator accepted that malformed
 type while excluding its payload; the focused before check failed and the
 canonical type guard now rejects it. This is an observation-schema correction,
 not evidence about the native settings writer or readiness.
+
+Run 52881588476 reached the observer's 1 MiB header cap on both platforms; the
+public reports did not retain actual declared lengths. A real over-cap archive
+regression reproduced missing metadata before the change and passes afterward.
+Separate `asar_preflight` now retains declared UInt32 length and raw fit facts,
+with validation stages reflecting only checks actually completed. Invalid UTF-8
+never claims a JSON call. Existing `asar_header` maps, the cap, guards, prior
+observations and native assertions are unchanged. This repairs observation
+visibility only; actual pinned header values, compatibility and settings
+acceptance still require later approved evidence.

@@ -2629,6 +2629,16 @@ and numeric range may be projected. No extra open/map, outside-prefix read,
 archive extraction or `P27Z` payload capture is added. Unknown coverage and
 unsupported actual archives stay explicit. This is preparation for source review,
 not a native readiness/settings repair or a baseline change.
+When the header cap refuses, separate `asar_preflight` metadata now preserves the
+**declared** UInt32 size instead of losing it. Its eight fields contain only the
+declaration/current limit/mapped byte count, raw file/prefix fit flags and three
+validation/parse flags. Raw fits do not establish canonical validity. Flags turn
+true only after the existing size-Pickle and full canonical checks; JSON-attempt
+is set immediately before the real parse after strict UTF-8 decoding succeeds.
+Unopened and not-applicable cases stay null. The same 1 MiB cap and all validation
+ordering remain; there is no extra open, mapping, payload or outside-prefix read.
+This provides evidence for a later reviewed resource decision, not permission to
+raise a cap or treat an unvalidated header as a loader mapping/readiness signal.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.
