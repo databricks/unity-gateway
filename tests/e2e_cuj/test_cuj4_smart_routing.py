@@ -1225,7 +1225,12 @@ class TestCujSmartRouting(BaseCujTest):
                     baseline = canonical_model(configs[agent]["default_models"]["default_model"])
                     # Routing can keep the main model. The matched native child turns above
                     # establish what actually ran; the prompt cannot guarantee a saving.
-                    routed_models = {canonical_model(d["requested_model"]) for d in decisions}
+                    # A declined pick never runs, so it has no request row.
+                    routed_models = {
+                        canonical_model(d["requested_model"])
+                        for d in decisions
+                        if d not in declined
+                    }
                     model_changed = any(
                         model != baseline
                         for model in {canonical_model(expected_model), *routed_models}
