@@ -90,6 +90,7 @@ from ucode.databricks import (
     is_agent_model,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
+    list_gateway_provider_image_input,
     list_provider_service_models,
     model_service_backing_model,
     model_version_sort_key,
@@ -761,7 +762,22 @@ def provider_service_catalog(
             + "; ".join(f"{model} ({reason})" for model, reason in skipped)
             + "."
         )
-    return catalog
+    if tool == "vscode":
+        return catalog
+    # Copilot drops a tool's image unless the model's row says it takes images, and the gateway's
+    # listing for the service is what says so. A failed listing only leaves images off.
+    images, _ = list_gateway_provider_image_input(workspace, token, service_name)
+    return with_image_input(
+        catalog,
+        {
+            model.id
+            for model in catalog
+            if unwrap_anthropic_gateway_model(model.id, hosted_only=False).removeprefix(
+                f"{service_name}."
+            )
+            in images
+        },
+    )
 
 
 def gateway_catalog(

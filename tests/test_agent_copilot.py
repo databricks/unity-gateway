@@ -1143,9 +1143,15 @@ class TestBuildProviderCatalog:
         ]
 
 
-def _stub_provider_service(monkeypatch, service, *, listed=(), listing_error=None):
+def _stub_provider_service(
+    monkeypatch, service, *, listed=(), listing_error=None, images=(), images_error=None
+):
     monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **_: "dbx-token")
     seen = {}
+
+    def image_input(workspace, token, service_name):
+        seen["image_listing"] = (workspace, token, service_name)
+        return frozenset(images), images_error
 
     def resolve(tool, name, workspace, token):
         seen["resolve"] = (tool, name, workspace, token)
@@ -1158,6 +1164,7 @@ def _stub_provider_service(monkeypatch, service, *, listed=(), listing_error=Non
 
     monkeypatch.setattr(copilot, "resolve_provider_service", resolve)
     monkeypatch.setattr(copilot, "list_provider_service_models", list_models)
+    monkeypatch.setattr(copilot, "list_gateway_provider_image_input", image_input)
     return seen
 
 
@@ -1165,6 +1172,56 @@ MPS = "main.default.anthropic_mps"
 
 
 class TestProviderCatalog:
+    def test_rows_say_vision_for_the_models_the_gateway_listing_says_take_images(self, monkeypatch):
+        seen = _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "openai", "targets": ["gpt-5.5", "gpt-4o"]},
+            images={"gpt-5.5", "a-model-the-service-does-not-register"},
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+        config = copilot.render_providers_config(models, PROXY, "secret")
+
+        assert {m.id: m.image_input for m in models} == {"gpt-5.5": True, "gpt-4o": False}
+        supports = {
+            m["wireModel"]: m.get("capabilities", {}).get("supports", {}) for m in config["models"]
+        }
+        assert supports["gpt-5.5"]["vision"] is True
+        assert "vision" not in supports["gpt-4o"]
+        assert seen["image_listing"] == (WS, "dbx-token", MPS)
+
+    def test_a_model_named_with_its_service_takes_the_images_of_its_bare_id(self, monkeypatch):
+        _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "openai", "targets": [f"{MPS}.gpt-5.5"]},
+            images={"gpt-5.5"},
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+        assert [(m.id, m.image_input) for m in models] == [(f"{MPS}.gpt-5.5", True)]
+
+    def test_vscode_does_not_ask_which_models_take_images(self, monkeypatch):
+        seen = _stub_provider_service(
+            monkeypatch, {"provider_type": "openai", "targets": ["gpt-5.5"]}, images={"gpt-5.5"}
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None, tool="vscode")
+
+        assert [m.id for m in models] == ["gpt-5.5"]
+        assert "image_listing" not in seen
+
+    def test_a_failed_image_listing_still_registers_the_models(self, monkeypatch):
+        _stub_provider_service(
+            monkeypatch,
+            {"provider_type": "openai", "targets": ["gpt-5.5"]},
+            images_error="HTTP 503 Service Unavailable",
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+        assert [(m.id, m.image_input) for m in models] == [("gpt-5.5", False)]
+
     def test_uses_the_declared_targets(self, monkeypatch):
         seen = _stub_provider_service(
             monkeypatch,
