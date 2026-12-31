@@ -3,10 +3,14 @@
 - kind: test bug
 - PR: #2861
 
-All 1,243 executed tests passed (six skipped) in both attempts, with two reruns each,
-but the shard exceeded its doubled 110s run budget at 123.258s and 118.96s on #2860,
-which touches none of its files. Main's own shard 12 (run `53006070685`) took 120.00s
-with the same two reruns, so the shard carries about 60s of base work while the pooled
-Linux calibration has p95 26s and max 32s. Linux shards share one budget, so every one
-was raised from run 55s / total 60s to 65s / 70s; tests and shard assignment are
-unchanged. Rebalancing shard 12's files is a possible follow-up.
+All 1,243 executed tests passed (six skipped) in both attempts on #2860, which touches
+none of the shard's files, but the shard exceeded its 110s run budget (55s, doubled for
+two cheap reruns) at 123.258s and 118.96s. Main's own shard 12 (run `53006070685`) took
+120.00s. Its JUnit shows the reruns cost 0.09s and 0.56s; the time was base work, 297s
+of the shard's 373s summed case time in `tests/test_model_tests_runner.py`, which had
+no entry in `tests/unit_test_times.json` on either OS, so the planner weighted it at 1s
+and placed all of it in one shard. Several other files had drifted the same way.
+Replaced `tests/unit_test_times.json` with that run's validated `unit-test-times`
+artifact, unchanged. Scored with the measured times, the largest Linux shard drops from
+366s to 78.8s summed and the largest Windows shard is 43.0s. Budgets, shard counts and
+tests are unchanged.
