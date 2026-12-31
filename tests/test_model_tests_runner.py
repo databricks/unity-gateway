@@ -10,12 +10,14 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 import pytest
@@ -135,6 +137,18 @@ elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "t
     rpc(3, "tools/call", {{"name": "record_result", "arguments": arguments}})
     server.stdin.close()
     server.wait()
+# The image prompt names the code. A real model reads it from the picture, so the stub takes it
+# from the server's argv instead, and calls get_image first unless the mode skips the call.
+if "4-digit code" in " ".join(args) and mcp.exists():
+    drawn = json.loads(mcp.read_text())
+    answer = drawn[drawn.index("--code") + 1]
+    if mode == "wrongcode":
+        answer = "0000"
+    if mode not in ("noimage", "notools", "textonly"):
+        server, rpc = serve()
+        rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
+        server.stdin.close()
+        server.wait()
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
@@ -351,6 +365,8 @@ def test_the_test_tools_have_the_shapes_gateways_have_refused():
         ("record_result", {"note": "n"}, False),
         ("record_result", {"word": "w", "extra": 1}, False),
         ("record_result", "w", False),
+        ("get_image", {}, True),
+        ("get_image", {"x": 1}, False),
         ("other_tool", {}, False),
     ],
 )
@@ -382,6 +398,7 @@ def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, 
         "get_word",
         "record_result",
         "next_clue",
+        "get_image",
     ]
     assert replies[2]["result"]["isError"] is not valid
     if valid and tool == "get_word":
@@ -544,6 +561,169 @@ def test_pi_reports_multi_turn_as_untested(monkeypatch, tmp_path):
     assert not any("next_clue" in " ".join(argv) for argv in launches)
 
 
+def read_png(png: bytes) -> tuple[int, int, bytes]:
+    """Parse a PNG the standard way, checking each chunk's CRC: its size, and its gray pixels row
+    by row with each row's filter byte removed."""
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    chunks, position = {}, 8
+    while position < len(png):
+        (length,) = struct.unpack(">I", png[position : position + 4])
+        kind = png[position + 4 : position + 8]
+        data = png[position + 8 : position + 8 + length]
+        (crc,) = struct.unpack(">I", png[position + 8 + length : position + 12 + length])
+        assert zlib.crc32(kind + data) == crc
+        chunks[kind] = data
+        position += 12 + length
+    assert b"IEND" in chunks and chunks[b"IEND"] == b""
+    width, height, depth, color, _, _, _ = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+    assert (depth, color) == (8, 0)  # 8-bit grayscale
+    stride = width + 1
+    lines = zlib.decompress(chunks[b"IDAT"])
+    assert len(lines) == height * stride and all(lines[row * stride] == 0 for row in range(height))
+    return (
+        width,
+        height,
+        b"".join(lines[row * stride + 1 : (row + 1) * stride] for row in range(height)),
+    )
+
+
+def read_code(png: bytes, digits: int) -> str:
+    """The digits a test server's PNG shows. Each font cell must be one solid block, so the digits
+    read back exactly as the font draws them."""
+    scale, margin, gap = tool_server.SCALE, tool_server.MARGIN, tool_server.GAP
+    width, _, pixels = read_png(png)
+    found = ""
+    for index in range(digits):
+        left = margin + index * (5 + gap) * scale
+        rows = []
+        for row in range(7):
+            line = ""
+            for column in range(5):
+                block = {
+                    pixels[y * width + x]
+                    for y in range(margin + row * scale, margin + (row + 1) * scale)
+                    for x in range(left + column * scale, left + (column + 1) * scale)
+                }
+                assert len(block) == 1, "a font cell isn't one solid block"
+                line += "#" if block == {0} else "."
+            rows.append(line)
+        [digit] = [digit for digit, glyph in tool_server.FONT.items() if tuple(rows) == glyph]
+        found += digit
+    return found
+
+
+@pytest.mark.parametrize("code", ["4821", "9876", "0123456789"])
+def test_get_image_draws_the_code_as_a_black_on_white_png(code):
+    png = tool_server.image_png(code)
+
+    width, height, _ = read_png(png)
+    assert read_code(png, len(code)) == code
+    if code == "4821":
+        assert (width, height) == (544, 240)
+    assert tool_server.image_png("4822") != tool_server.image_png("4821")
+
+
+def test_the_test_server_lists_and_answers_get_image(tmp_path):
+    log = tmp_path / "log.jsonl"
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "get_image", "arguments": {}},
+        },
+    ]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(run.TOOL_SERVER),
+            "serve",
+            "--word",
+            "kiwi",
+            "--log",
+            str(log),
+            "--code",
+            "4821",
+        ],
+        input="".join(json.dumps(one) + "\n" for one in messages),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    replies = [json.loads(line) for line in result.stdout.splitlines()]
+    [listed] = [tool for tool in replies[1]["result"]["tools"] if tool["name"] == "get_image"]
+    assert listed["inputSchema"] == {"type": "object", "properties": {}}
+    assert listed["annotations"]["readOnlyHint"] is True
+    [image] = replies[2]["result"]["content"]
+    assert replies[2]["result"]["isError"] is False
+    assert image["type"] == "image" and image["mimeType"] == "image/png"
+    assert read_code(base64.b64decode(image["data"]), 4) == "4821"
+    assert run.image_calls(log) == 1
+    assert f"`{tool_server.IMAGE_TOOL}`" in run.IMAGE_TASK
+
+
+def test_image_calls_counts_only_valid_get_image_calls(tmp_path):
+    log = tmp_path / "log.jsonl"
+    calls = [
+        {"tool": "get_image", "arguments": {}, "valid": True},
+        {"tool": "get_image", "arguments": {"x": 1}, "valid": False},
+        {"tool": "get_word", "arguments": {}, "valid": True},
+    ]
+    log.write_text("".join(json.dumps(one) + "\n" for one in calls))
+
+    assert run.image_calls(log) == 1
+    assert run.image_calls(tmp_path / "missing") == 0
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_image_tool_result_passes_when_the_agent_reads_the_code(launch, harness):
+    code, [row], _, _ = launch(
+        "works", "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert code == 0 and row["status"] == "PASS"
+    assert row["checks"]["image_tool_result"] == "PASS"
+    [attempt] = row["tries"]["image_tool_result"]
+    assert attempt["image_calls"] == 1
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("mode", "calls", "error"),
+    [
+        ("noimage", 0, "The agent didn't call get_image."),
+        (
+            "wrongcode",
+            1,
+            "The agent called get_image, but its final message didn't give the code.",
+        ),
+    ],
+)
+def test_image_tool_result_fails_without_a_call_or_the_drawn_code(launch, mode, calls, error):
+    code, [row], _, _ = launch(mode)
+
+    assert row["checks"]["image_tool_result"] == "FAIL" and row["status"] == "PARTIAL"
+    tries = row["tries"]["image_tool_result"]
+    assert len(tries) == run.ATTEMPTS
+    assert {attempt["image_calls"] for attempt in tries} == {calls}
+    assert tries[0]["error"] == error
+
+
+def test_pi_reports_image_tool_result_as_untested(monkeypatch, tmp_path):
+    answer = pi_event(stopReason="stop", content=[{"type": "text", "text": "Canberra"}])
+    row, launches = launch_result(monkeypatch, tmp_path, "pi", (0, answer, ""))
+
+    assert row["checks"]["image_tool_result"] == "NOT RUN"
+    assert row["tries"]["image_tool_result"] == []
+    assert "image_tool_result: not tested, it needs the test MCP server." in row["reason"]
+    assert not any("get_image" in " ".join(argv) for argv in launches)
+
+
 def test_each_clue_leads_to_the_next_and_the_last_to_the_token(tmp_path):
     log = tmp_path / "log.jsonl"
     clues = ["clue-a", "clue-b", "clue-c", "token-d"]
@@ -609,6 +789,15 @@ def test_every_new_test_server_hands_out_fresh_clues(tmp_path):
     assert len(one.clues) == run.CLUE_HOPS + 1 and one.token == one.clues[-1]
     assert not set(one.clues) & set(two.clues)
     assert one.argv()[-2:] == ["--clues", ",".join(one.clues)]
+
+
+def test_every_new_test_server_draws_a_fresh_four_digit_code(tmp_path):
+    servers = [run.TestServer.new(tmp_path / "log") for _ in range(20)]
+
+    assert all(re.fullmatch(r"[1-9]\d{3}", server.code) for server in servers)
+    assert len({server.code for server in servers}) > 1
+    argv = servers[0].argv()
+    assert argv[argv.index("--code") + 1] == servers[0].code
 
 
 def test_every_harness_ug_can_add_an_mcp_server_to_gets_the_test_tools():
@@ -926,7 +1115,7 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "one\ntwo | three"}
 
     assert run.summary([row]).splitlines()[2:] == [
-        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
+        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
     ]
 
 
@@ -3382,7 +3571,8 @@ def test_a_blocked_prompt_summary_has_its_own_column():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "ok"}
 
     assert run.summary([row]).splitlines()[0] == (
-        "| Model | Status | Prompt | Tool call | Multi-turn | Streaming | Blocked prompt | Reason |"
+        "| Model | Status | Prompt | Tool call | Multi-turn | Streaming | Image tool result "
+        "| Blocked prompt | Reason |"
     )
 
 

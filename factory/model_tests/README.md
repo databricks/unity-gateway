@@ -147,14 +147,21 @@ Every attempt starts from a fresh home and folder.
   no rule (Codex, Copilot and Antigravity) is judged on the answer alone. Each try records
   `stop_reason`, `null` when none was reported. The check reads what the harness prints, not the
   stream on the wire.
+- `image_tool_result`, for an agent whose harness file sets `tool_server`: the agent calls the test
+  server's `get_image` tool, which takes no arguments and returns a PNG of a 4-digit code, drawn
+  with a built-in 5x7 font so the digits are large and plain. The agent has to read the image, so
+  the code appears only in the picture. The check passes when the log shows a valid `get_image`
+  call and the final text holds the code. Each try records `image_calls`, the valid calls it made.
+  The code is new for each try. Pi has no MCP server, so its `image_tool_result` stays `NOT RUN` and
+  its reason says so.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
   `notebook.ipynb`. It passes when the cell holds the requested source. Each try records
   `tool_search`, whether the saved session shows a `ToolSearch` call, as a hint: the edit is the test.
 
 `status` is `PASS` when every check run passes, `PARTIAL` when the prompt passes and `streaming`,
-`tool_call`, `multi_turn` or `deferred_tool` fails, `FAIL` when the prompt fails, and `NOT RUN` otherwise, when a check couldn't
-be tested. `checks` shows which.
+`tool_call`, `multi_turn`, `image_tool_result` or `deferred_tool` fails, `FAIL` when the prompt fails,
+and `NOT RUN` otherwise, when a check couldn't be tested. `checks` shows which.
 
 `NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
 agent. That is one try of kind `not offered`, with outcome `untested`, and it isn't repeated.
@@ -272,8 +279,8 @@ run the agent and read its output:
   module's `UG_HEADERS_VERSION` says which, and a run with `ug_headers` and an older agent stops
   before it tests anything.
 - `tool_server` (optional): `true` when ug can add an MCP server to the agent, so `tool_call` also
-  sends the test tools and the job runs `multi_turn`. Claude Code's `--allowedTools` must name every
-  tool.
+  sends the test tools and the job runs `multi_turn` and `image_tool_result`. Claude Code's
+  `--allowedTools` must name every tool.
 - `deferred_tool` (optional): `{"command": [...]}`, the launch for the `deferred_tool` check, with
   the same placeholders as `command`. It should allow tool search and the tool, and nothing that
   could change the notebook another way. Add the `deferred_tool` input to the agent's workflow too;
