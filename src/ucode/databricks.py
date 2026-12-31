@@ -61,6 +61,7 @@ from ucode.constants import (
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
+from ucode.smart_routing.routing import claude_discovery_model_id
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import ug_headers
@@ -5998,6 +5999,14 @@ _MESSAGES_TRANSLATED_MODELS_CACHE: dict[tuple[str, str, str], list[str]] = {}
 MESSAGES_TRANSLATED_LISTING_TIMEOUT = 5.0
 
 
+def _decode_gateway_model_alias(model_id: str) -> str:
+    """The id behind an alias the gateway puts on listed ids that name neither Claude nor
+    Anthropic. Only an exact re-encoding is decoded, so a model that merely starts with the
+    alias prefix is left alone."""
+    original = model_id.removeprefix("anthropic-aigw-").partition("-")[2]
+    return original if original and claude_discovery_model_id(original) == model_id else model_id
+
+
 @metrics.timed(
     metrics.MESSAGES_TRANSLATED_LISTING_DURATION_MS,
     reason_result=True,
@@ -6023,9 +6032,12 @@ def messages_translated_served_models(
     )
     if reason == _NO_ANTHROPIC_GATEWAY_MODELS:
         reason = None
-    # The listing may name a model as `<service>.<model>`; targets use the bare id.
+    # The listing may alias an id and name a model as `<service>.<model>`; targets use the bare id.
     served = list(
-        dict.fromkeys(model["id"].removeprefix(f"{service_name}.") for model in models or [])
+        dict.fromkeys(
+            _decode_gateway_model_alias(model["id"]).removeprefix(f"{service_name}.")
+            for model in models or []
+        )
     )
     if served:
         _MESSAGES_TRANSLATED_MODELS_CACHE[key] = served
