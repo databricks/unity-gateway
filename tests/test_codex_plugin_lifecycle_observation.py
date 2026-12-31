@@ -9392,12 +9392,15 @@ def test_runtime_read_canonical_sparse_outside_prefix_uses_same_fd_one_context(t
     assert report["runtime_symbol_key_getter_read_capture"] == capture
 
 
-def observe_read_boundary(monkeypatch, path, *, failure=None, change=None, phase=2):
+def observe_read_boundary(
+    monkeypatch, path, *, failure=None, change=None, phase=2, time_model=None
+):
     from types import SimpleNamespace
 
     from tests.integration.utils import codex_handoff as observer
 
     original_open, original_stat = Path.open, os.fstat
+    original_path_stat = Path.stat
     original_seek, original_read, original_map = os.lseek, os.read, observer.mmap.mmap
     calls = {"opens": 0, "maps": 0, "stats": 0, "seeks": 0, "reads": 0, "fd": None}
 
@@ -9407,6 +9410,23 @@ def observe_read_boundary(monkeypatch, path, *, failure=None, change=None, phase
             calls["opens"] += 1
             calls["fd"] = stream.fileno()
         return stream
+
+    def stat_values(result):
+        values = {
+            key: getattr(result, key)
+            for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_mode")
+        }
+        if hasattr(result, "st_birthtime_ns"):
+            values["st_birthtime_ns"] = result.st_birthtime_ns
+        return values
+
+    def path_stat(target, *args, **kwargs):
+        result = original_path_stat(target, *args, **kwargs)
+        if target == path and time_model == "common-birthtime":
+            values = stat_values(result)
+            values.update(st_birthtime_ns=1, st_ctime_ns=1)
+            return SimpleNamespace(**values)
+        return result
 
     def snapshot(fd):
         if fd != calls["fd"]:
@@ -9418,11 +9438,12 @@ def observe_read_boundary(monkeypatch, path, *, failure=None, change=None, phase
         ):
             raise OSError("PRIVATE_RANGE_TEST_SECRET")
         result = original_stat(fd)
+        if time_model == "common-birthtime":
+            values = stat_values(result)
+            values["st_birthtime_ns"] = 1
+            result = SimpleNamespace(**values)
         if (change and current == phase) or (failure == "post-change-short" and current == 3):
-            values = {
-                key: getattr(result, key)
-                for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_mode")
-            }
+            values = stat_values(result)
             field = change or "st_size"
             values[field] = 0o040755 if field == "st_mode" else values[field] + 1
             return SimpleNamespace(**values)
@@ -9452,6 +9473,8 @@ def observe_read_boundary(monkeypatch, path, *, failure=None, change=None, phase
         return original_map(*args, **kwargs)
 
     # Inject OS-boundary faults only; archive, parser and observer remain real.
+    if time_model is not None:
+        monkeypatch.setattr(Path, "stat", path_stat)
     monkeypatch.setattr(Path, "open", opened)
     monkeypatch.setattr(os, "fstat", snapshot)
     monkeypatch.setattr(os, "lseek", seek)
@@ -9650,7 +9673,7 @@ def test_runtime_read_same_fd_snapshot_change_refuses_and_discards(
 
 
 @pytest.mark.parametrize("field", ["st_mtime_ns", "st_ctime_ns"], ids=["mtime", "ctime"])
-def test_runtime_read_initial_opened_timestamp_mismatch_never_funds_io(
+def test_runtime_read_initial_mtime_and_fd_ctime_changes_refuse_in_their_own_phase(
     tmp_path, monkeypatch, field
 ):
     from tests.integration.utils import codex_handoff as observer
@@ -9658,17 +9681,29 @@ def test_runtime_read_initial_opened_timestamp_mismatch_never_funds_io(
     _, resources = resources_for(tmp_path)
     path, limit, _, _ = write_read_archive(resources)
     with monkeypatch.context() as boundary:
-        calls = observe_read_boundary(boundary, path, change=field, phase=1)
+        calls = observe_read_boundary(
+            boundary, path, change=field, phase=1, time_model="common-birthtime"
+        )
         source = observer._plugin_source_references(
             resources, path, limit, runtime_context_policy="read-v1"
         )
     cap = source["runtime_symbol_key_getter_read_capture"]
-    assert cap["reason"] == "candidate_range_initial_source_changed"
-    assert calls["stats"] == 1 and calls["seeks"] == calls["reads"] == 0
-    assert cap["range_snapshot_field_comparisons"] == 5
-    assert cap["runtime_context_read_attempts"] == cap["range_runtime_bytes_reserved"] == 0
-    assert cap["candidate_metadata_preflight_performed"] is False
+    late = field == "st_ctime_ns"
+    assert cap["reason"] == (
+        "candidate_range_pre_source_changed" if late else "candidate_range_initial_source_changed"
+    )
+    assert calls["stats"] == (2 if late else 1)
+    assert calls["seeks"] == calls["reads"] == 0
+    assert cap["range_snapshot_field_comparisons"] == (10 if late else 5)
+    assert cap["range_regular_file_checks"] == (2 if late else 1)
+    assert cap["runtime_context_read_attempts"] == int(late)
+    if late:
+        assert cap["range_runtime_bytes_reserved"] == cap["range_planned_context_bytes"] > 0
+    else:
+        assert cap["range_runtime_bytes_reserved"] == 0
+    assert cap["candidate_metadata_preflight_performed"] is late
     assert cap["inline_table_local_association_proven"] is False
+    assert source["runtime_symbol_key_getter_read_observations"] == []
 
 
 @pytest.mark.parametrize(
@@ -10031,3 +10066,142 @@ def test_runtime_read_mode_keeps_sixteen_source_cap_without_seventeenth_open(tmp
         report = bundled_plugin_lifecycle(bundle, runtime_context_policy="read-v1")
     assert len(report["sources"]) == 16 and report["source_limit_reached"] is True
     assert report["runtime_symbol_key_getter_read_capture"]["range_read_calls"] == 0
+
+
+def test_runtime_read_different_path_ctime_stable_fd_metadata_captures(tmp_path, monkeypatch):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    path, limit, start, _ = write_read_archive(resources)
+    with monkeypatch.context() as boundary:
+        calls = observe_read_boundary(boundary, path, time_model="common-birthtime")
+        source = observer._plugin_source_references(
+            resources, path, limit, runtime_context_policy="read-v1"
+        )
+    cap = source["runtime_symbol_key_getter_read_capture"]
+    assert cap["reason"] == "captured_unresolved"
+    [obs] = source["runtime_symbol_key_getter_read_observations"]
+    assert obs["context"] == "export const syntheticRange=1;"
+    assert obs["context_start"] == start
+    assert calls["stats"] == 3 and calls["reads"] == calls["seeks"] == 1
+    assert cap["range_snapshot_field_comparisons"] == 15
+    assert cap["range_regular_file_checks"] == 3
+    assert cap["range_initial_snapshot_matches"] is True
+    assert cap["range_pre_snapshot_matches"] is cap["range_post_snapshot_matches"] is True
+    assert cap["runtime_context_read_attempts"] == 1
+    assert cap["range_requested_bytes"] == cap["range_returned_bytes"] == len(obs["context"])
+
+
+@pytest.mark.parametrize(
+    "actual_birth,baseline_birth,actual_ctime,baseline_ctime,expected,checks",
+    [
+        (10, 10, 20, 21, True, 5),
+        (10, 11, 20, 20, False, 5),
+        ("absent", "absent", 20, 20, True, 5),
+        ("absent", "absent", 20, 21, False, 5),
+        (10, "absent", 20, 20, False, 4),
+        ("absent", 10, 20, 20, False, 4),
+        (None, 10, 20, 20, False, 4),
+        (10, True, 20, 20, False, 4),
+    ],
+    ids=[
+        "common-birth",
+        "birth-mismatch",
+        "common-ctime",
+        "ctime-mismatch",
+        "actual-only",
+        "baseline-only",
+        "invalid-birth",
+        "boolean-birth",
+    ],
+)
+def test_runtime_read_initial_comparable_time_basis_is_strict(
+    actual_birth, baseline_birth, actual_ctime, baseline_ctime, expected, checks
+):
+    from types import SimpleNamespace
+
+    from tests.integration.utils import codex_handoff as observer
+
+    queries = []
+
+    class StatView(SimpleNamespace):
+        def __getattribute__(self, name):
+            if name == "st_birthtime_ns":
+                queries.append(name)
+            return super().__getattribute__(name)
+
+    def model(birth, ctime):
+        values = {
+            "st_dev": 1,
+            "st_ino": 2,
+            "st_size": 3,
+            "st_mtime_ns": 4,
+            "st_ctime_ns": ctime,
+            "st_mode": 0o100600,
+        }
+        if birth != "absent":
+            values["st_birthtime_ns"] = birth
+        return StatView(**values)
+
+    capture = observer._plugin_runtime_context_capture("read-v1")
+    actual, baseline = model(actual_birth, actual_ctime), model(baseline_birth, baseline_ctime)
+    assert observer._plugin_runtime_read_initial_snapshot(actual, baseline, capture) is expected
+    assert capture["range_snapshot_field_comparisons"] == checks
+    assert capture["range_regular_file_checks"] == 1
+    assert len(queries) == 2
+    assert capture["range_failure_kind"] == (
+        "candidate_range_initial_time_fields_incomparable" if checks == 4 else None
+    )
+    assert capture["range_pre_fstat_calls"] == capture["range_read_calls"] == 0
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["st_dev", "st_ino", "st_size", "st_mtime_ns", "st_mode"],
+    ids=["device", "inode", "size", "mtime", "regular"],
+)
+def test_runtime_read_initial_identity_mtime_and_type_changes_fail_closed(field):
+    from types import SimpleNamespace
+
+    from tests.integration.utils import codex_handoff as observer
+
+    values = {
+        "st_dev": 1,
+        "st_ino": 2,
+        "st_size": 3,
+        "st_mtime_ns": 4,
+        "st_ctime_ns": 5,
+        "st_birthtime_ns": 6,
+        "st_mode": 0o100600,
+    }
+    baseline = SimpleNamespace(**values)
+    values[field] = 0o040755 if field == "st_mode" else values[field] + 1
+    actual = SimpleNamespace(**values)
+    capture = observer._plugin_runtime_context_capture("read-v1")
+    assert observer._plugin_runtime_read_initial_snapshot(actual, baseline, capture) is False
+    assert capture["range_snapshot_field_comparisons"] == 5
+    assert capture["range_regular_file_checks"] == 1
+    assert capture["range_failure_kind"] is None
+    assert capture["runtime_context_read_attempts"] == 0
+
+
+def test_runtime_read_common_birthtime_change_refuses_before_io(tmp_path, monkeypatch):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    path, limit, _, _ = write_read_archive(resources)
+    with monkeypatch.context() as boundary:
+        calls = observe_read_boundary(
+            boundary, path, time_model="common-birthtime", change="st_birthtime_ns", phase=1
+        )
+        source = observer._plugin_source_references(
+            resources, path, limit, runtime_context_policy="read-v1"
+        )
+    capture = source["runtime_symbol_key_getter_read_capture"]
+    assert capture["reason"] == "candidate_range_initial_source_changed"
+    assert calls["stats"] == 1 and calls["reads"] == calls["seeks"] == 0
+    assert capture["range_snapshot_field_comparisons"] == 5
+    assert capture["range_regular_file_checks"] == 1
+    assert capture["runtime_context_read_attempts"] == capture["range_runtime_bytes_reserved"] == 0
+    assert capture["candidate_metadata_preflight_performed"] is False
+    assert source["runtime_symbol_key_getter_read_observations"] == []

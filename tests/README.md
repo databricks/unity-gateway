@@ -4784,10 +4784,16 @@ No application hash, opaque value, path, offset or size is hardcoded.
 
 The new context pipeline reserves `N = min(candidate_size, 32768)` and latches one
 attempt before added descriptor calls. Initial/opened and before/after same-fd
-snapshots compare regular-file status plus device, inode, size and nanosecond
-mtime/ctime. Added maxima are two `fstat` calls, one seek, one `os.read`, and one
-strict UTF-8 decode. All five snapshot equalities are counted, at most 15, plus
-three regular-file checks. No descriptor, host path, device/inode or time values
+snapshots use distinct time roles. Initial path/opened identity compares device,
+inode, size and nanosecond mtime, then common integer `st_birthtime_ns` when both
+have it, or ctime only when both lack birthtime. Mixed availability, nonintegers
+and booleans refuse. Both same-fd pre/post checks retain device, inode, size,
+mtime and metadata ctime against the opened fd baseline. Added maxima remain two
+`fstat` calls, one seek, one `os.read`, and one strict UTF-8 decode. Compatible
+checks count five actual field equalities each, at most 15, plus three regular
+checks; incomparable initial time fields count four equalities and one regular
+check. Two optional-field attribute queries and fixed presence/type checks are
+separate scalar work, not paired-field comparisons, source bytes or CPU metrics. No descriptor, host path, device/inode or time values
 are serialized. Endpoint checks do not establish atomic immutable content.
 
 Post-stat runs after every returned buffer, including short reads and EOF; stat
@@ -4809,7 +4815,9 @@ The original shared 32 KiB runtime limit and last free record still apply:
 
 The new capture has 187 fields, including 14 range limits, 11 candidate limits and
 nine lexer limits. An observation has 91 metadata fields plus its single context;
-the explicit selection marker has 31 fields. `candidate_full_range_mapped` stays
+the explicit selection marker has 31 fields. The snapshot-kind value is
+`initial_common_birthtime_else_ctime_fd_ctime_v2`; the schema keys and limits are
+unchanged. `candidate_full_range_mapped` stays
 false on successful outside-prefix reads; separate raw-fit/snapshot flags describe
 eligibility. Owner key, HEAD, table and member coordinates retain their roles;
 containment against the candidate window is literal. All legacy binding flags

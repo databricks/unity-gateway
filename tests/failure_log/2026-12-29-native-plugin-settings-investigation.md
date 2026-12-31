@@ -834,10 +834,16 @@ No application hash, opaque value, path, offset or size is hardcoded.
 
 The new context pipeline reserves `N = min(candidate_size, 32768)` and latches one
 attempt before added descriptor calls. Initial/opened and before/after same-fd
-snapshots compare regular-file status plus device, inode, size and nanosecond
-mtime/ctime. Added maxima are two `fstat` calls, one seek, one `os.read`, and one
-strict UTF-8 decode. All five snapshot equalities are counted, at most 15, plus
-three regular-file checks. No descriptor, host path, device/inode or time values
+snapshots use distinct time roles. Initial path/opened identity compares device,
+inode, size and nanosecond mtime, then common integer `st_birthtime_ns` when both
+have it, or ctime only when both lack birthtime. Mixed availability, nonintegers
+and booleans refuse. Both same-fd pre/post checks retain device, inode, size,
+mtime and metadata ctime against the opened fd baseline. Added maxima remain two
+`fstat` calls, one seek, one `os.read`, and one strict UTF-8 decode. Compatible
+checks count five actual field equalities each, at most 15, plus three regular
+checks; incomparable initial time fields count four equalities and one regular
+check. Two optional-field attribute queries and fixed presence/type checks are
+separate scalar work, not paired-field comparisons, source bytes or CPU metrics. No descriptor, host path, device/inode or time values
 are serialized. Endpoint checks do not establish atomic immutable content.
 
 Post-stat runs after every returned buffer, including short reads and EOF; stat
@@ -859,7 +865,9 @@ The original shared 32 KiB runtime limit and last free record still apply:
 
 The new capture has 187 fields, including 14 range limits, 11 candidate limits and
 nine lexer limits. An observation has 91 metadata fields plus its single context;
-the explicit selection marker has 31 fields. `candidate_full_range_mapped` stays
+the explicit selection marker has 31 fields. The snapshot-kind value is
+`initial_common_birthtime_else_ctime_fd_ctime_v2`; the schema keys and limits are
+unchanged. `candidate_full_range_mapped` stays
 false on successful outside-prefix reads; separate raw-fit/snapshot flags describe
 eligibility. Owner key, HEAD, table and member coordinates retain their roles;
 containment against the candidate window is literal. All legacy binding flags
@@ -882,3 +890,40 @@ parent-confirmed Windows shard 54 and all 88 unit shards passing in run
 `53009431438`; both native journeys still failed. No current client payload or
 released context was collected for this increment. Parent owns publication and
 future collection after frozen review.
+
+
+### Diagnostic-helper portability regression: initial Windows time comparison
+
+Run `53016072355`, Windows unit shard `15/64`, rejected normal read-v1 fixtures
+with `candidate_range_initial_source_changed`. The current safe report confirms
+five initial field comparisons and one regular check, before candidate preparation
+or added fd calls. No actual unequal field/value was reported.
+
+Cached authoritative CPython `v3.12.0` and maintained `v3.12.12` source show that
+Windows path stat copies birthtime into ctime for compatibility, while fd stat
+keeps metadata ChangeTime. Initial cross-API ctime equality was therefore an
+invalid portability contract. This is a helper regression, not a reason to alter
+the real fixture's timestamps or weaken same-fd change detection.
+
+Use the strict common-time initial comparator described above; keep initial mtime
+mandatory and all five same-fd pre/post comparisons exact. Mixed/invalid optional
+birthtime refuses with `candidate_range_initial_time_fields_incomparable` before
+funding. No tolerance, platform skip, self-equality or added I/O is used. Fault
+proxies preserve optional birthtime rather than silently dropping an OS field.
+
+The two existing initial-time cases keep their payloads and field IDs. Changed
+mtime still fails initial; under a common-birthtime model changed opened fd ctime
+passes initial creation comparison, then fails the unchanged pre-fd metadata
+comparison before seek/read. New direct and real-archive metadata-boundary cases
+cover strict birthtime/fallback/mixed/type behavior and before-failure/after-pass.
+This Linux metadata model is not a Windows runtime reproduction or native pass.
+All nine older policy invocations remain whole-report/serialized-byte compatible;
+read-v1 intentionally receives revised initial-time semantics and a v2 kind.
+Native journeys and caller contract remain byte-identical.
+
+References: `python/cpython` `v3.12.0`, `Modules/posixmodule.c` 2085–2086 and
+`Python/fileutils.c` 1119–1121/1233–1280; `v3.12.12`, `Modules/posixmodule.c`
+2147–2148 and `Python/fileutils.c` 1120/1233–1285. Cached public-source hashes and
+local test/AST/resource proofs are retained under
+`settings-runtime-read-stat-portability-ccc2` in durable evidence. Full Windows
+acceptance still requires later parent-owned CI.

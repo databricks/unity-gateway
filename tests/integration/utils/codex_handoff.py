@@ -1079,7 +1079,7 @@ def _plugin_runtime_read_capture() -> dict:
         "range_regions_requested": 0,
         "range_regions_returned": 0,
         "range_failure_kind": None,
-        "range_source_snapshot_kind": "same_fd_regular_dev_ino_size_mtime_ns_ctime_ns_v1",
+        "range_source_snapshot_kind": "initial_common_birthtime_else_ctime_fd_ctime_v2",
         "range_snapshot_field_comparisons": 0,
         "range_regular_file_checks": 0,
     }
@@ -1148,6 +1148,40 @@ def _plugin_runtime_read_fail(capture: dict, reason: str, *, discard: bool = Fal
         _plugin_runtime_read_discard(capture)
 
 
+def _plugin_runtime_read_initial_snapshot(
+    actual: os.stat_result, baseline: os.stat_result, capture: dict
+) -> bool:
+    checks = (
+        actual.st_dev == baseline.st_dev,
+        actual.st_ino == baseline.st_ino,
+        actual.st_size == baseline.st_size,
+        actual.st_mtime_ns == baseline.st_mtime_ns,
+    )
+    capture["range_snapshot_field_comparisons"] += 4
+    regular = stat.S_ISREG(actual.st_mode)
+    capture["range_regular_file_checks"] += 1
+    missing = object()
+    actual_birth = getattr(actual, "st_birthtime_ns", missing)
+    baseline_birth = getattr(baseline, "st_birthtime_ns", missing)
+    mixed = (actual_birth is missing) != (baseline_birth is missing)
+    invalid = actual_birth is not missing and not (
+        isinstance(actual_birth, int)
+        and not isinstance(actual_birth, bool)
+        and isinstance(baseline_birth, int)
+        and not isinstance(baseline_birth, bool)
+    )
+    if mixed or invalid:
+        capture["range_failure_kind"] = "candidate_range_initial_time_fields_incomparable"
+        return False
+    time_matches = (
+        actual.st_ctime_ns == baseline.st_ctime_ns
+        if actual_birth is missing
+        else actual_birth == baseline_birth
+    )
+    capture["range_snapshot_field_comparisons"] += 1
+    return all(checks) and time_matches and regular
+
+
 def _plugin_runtime_read_snapshot(
     actual: os.stat_result, baseline: os.stat_result, capture: dict
 ) -> bool:
@@ -1178,9 +1212,15 @@ def _plugin_runtime_read_observe(
         return
     fd, info, opened = binding
     capture.update(range_mapped_prefix_bytes=len(data), range_opened_file_bytes=opened.st_size)
-    capture["range_initial_snapshot_matches"] = _plugin_runtime_read_snapshot(opened, info, capture)
+    capture["range_initial_snapshot_matches"] = _plugin_runtime_read_initial_snapshot(
+        opened, info, capture
+    )
     if not capture["range_initial_snapshot_matches"]:
-        _plugin_runtime_read_fail(capture, "candidate_range_initial_source_changed", discard=True)
+        _plugin_runtime_read_fail(
+            capture,
+            capture["range_failure_kind"] or "candidate_range_initial_source_changed",
+            discard=True,
+        )
         return
     entry = _plugin_runtime_file_prepare(
         data, index.get("validated_entries"), owner, capture, state, return_candidate_for_range=True
