@@ -1,6 +1,7 @@
 """Read-only evidence for the pinned app's executable selection and child processes."""
 
 import mmap
+import os
 import re
 import shlex
 import stat
@@ -15,6 +16,204 @@ _WINDOWS_RUNTIME_MODULES = (29805, 8892)
 _MANIFEST_BYTE_LIMIT = 256 * 1024
 _MANIFEST_APPLICATION_LIMIT = 16
 _MANIFEST_PATH_LIMIT = 4096
+_PLUGIN_RPC_ANCHORS = ("plugin/install", "plugin/installed")
+_PLUGIN_RPC_LITERAL = re.compile(
+    rb"(?<!\\)(?P<quote>['\"])(?P<method>plugin/(?:installed|install))(?P=quote)"
+)
+_PLUGIN_SOURCE_LIMIT = 16
+_PLUGIN_REFERENCE_LIMIT = 16
+_PLUGIN_BYTE_LIMIT = 256 * 1024 * 1024
+_PLUGIN_CONTEXT_SIDE = 16 * 1024
+_PLUGIN_DISCOVERY_LIMIT = 20_000
+
+
+def _plugin_linked(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _plugin_source_paths(resources: Path) -> tuple[list[Path], dict]:
+    pending = [resources]
+    paths = []
+    metadata = {"discovery_truncated": False, "linked_entries_skipped": 0, "discovery_errors": 0}
+    entries = 0
+    while pending:
+        directory = pending.pop()
+        try:
+            if _plugin_linked(directory):
+                metadata["linked_entries_skipped"] += 1
+                continue
+            with os.scandir(directory) as listing:
+                for entry in listing:
+                    entries += 1
+                    if entries > _PLUGIN_DISCOVERY_LIMIT:
+                        metadata["discovery_truncated"] = True
+                        return paths, metadata
+                    path = Path(entry.path)
+                    if entry.is_symlink() or path.is_junction():
+                        metadata["linked_entries_skipped"] += 1
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if directory != resources or entry.name == "app":
+                            pending.append(path)
+                    elif entry.is_file(follow_symlinks=False) and (
+                        path.suffix == ".js" or directory == resources and path.suffix == ".asar"
+                    ):
+                        paths.append(path)
+        except OSError:
+            metadata["discovery_errors"] += 1
+    return paths, metadata
+
+
+def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> dict:
+    report = {
+        "path": path.relative_to(resources).as_posix(),
+        "read_status": "unreadable",
+        "bytes_scanned": 0,
+        "byte_limit_reached": False,
+        "references": [],
+        "literal_counts": dict.fromkeys(_PLUGIN_RPC_ANCHORS, 0),
+        "references_omitted": False,
+    }
+    try:
+        current = path
+        while current != resources:
+            if _plugin_linked(current):
+                report["read_status"] = "linked"
+                return report
+            current = current.parent
+        if _plugin_linked(resources) or not path.resolve().is_relative_to(resources.resolve()):
+            report["read_status"] = "outside_resources"
+            return report
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            report["read_status"] = "not_regular"
+            return report
+        limit = min(info.st_size, byte_budget)
+        report["byte_limit_reached"] = info.st_size > limit
+        if info.st_size and not limit:
+            report["read_status"] = "byte_budget"
+            return report
+        references = {name: [] for name in _PLUGIN_RPC_ANCHORS}
+        if limit:
+            with path.open("rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if (opened.st_dev, opened.st_ino, opened.st_size) != (
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_size,
+                ):
+                    report["read_status"] = "changed"
+                    return report
+                with mmap.mmap(stream.fileno(), limit, access=mmap.ACCESS_READ) as data:
+                    for match in _PLUGIN_RPC_LITERAL.finditer(data):
+                        name = match["method"].decode("ascii")
+                        report["literal_counts"][name] += 1
+                        if len(references[name]) == _PLUGIN_REFERENCE_LIMIT // len(
+                            _PLUGIN_RPC_ANCHORS
+                        ):
+                            report["references_omitted"] = True
+                            continue
+                        start = max(0, match.start() - _PLUGIN_CONTEXT_SIDE)
+                        end = min(limit, match.end() + _PLUGIN_CONTEXT_SIDE)
+                        references[name].append(
+                            {
+                                "anchor": name,
+                                "reference_kind": "public_plugin_rpc_literal",
+                                "offset": match.start("method"),
+                                "context_start": start,
+                                "context_bytes": end - start,
+                                "context": data[start:end].decode("utf-8", errors="replace"),
+                                "context_truncated": start > 0 or end < info.st_size,
+                                "definitions_resolved": False,
+                            }
+                        )
+        report["references"] = sorted(
+            [item for items in references.values() for item in items],
+            key=lambda item: item["offset"],
+        )
+        report.update(read_status="read", bytes_scanned=limit)
+    except (OSError, ValueError):
+        pass
+    return report
+
+
+def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> dict:
+    """Observe public RPC literals without resolving bindings, UI state or readiness."""
+    report = {
+        "status": "unresolved",
+        "definitions_resolved": False,
+        "requested_anchors": list(_PLUGIN_RPC_ANCHORS),
+        "captured_anchors": [],
+        "uncaptured_anchors": list(_PLUGIN_RPC_ANCHORS),
+        "unresolved_anchors": list(_PLUGIN_RPC_ANCHORS),
+        "resource_status": "missing",
+        "sources": [],
+        "source_limit_reached": False,
+        "discovery_truncated": False,
+        "linked_entries_skipped": 0,
+        "discovery_errors": 0,
+        "truncated": False,
+    }
+    resources = bundle / "Contents/Resources" if resources is None else resources
+    try:
+        relative = resources.absolute().relative_to(bundle.absolute())
+        if ".." in relative.parts:
+            report["resource_status"] = "outside_bundle"
+            return report
+        current = bundle
+        for part in (None, *relative.parts):
+            if part is not None:
+                current = current / part
+            if _plugin_linked(current):
+                report["resource_status"] = "linked"
+                return report
+        if not resources.is_dir():
+            report["resource_status"] = "missing" if not resources.exists() else "not_directory"
+            return report
+        if not resources.resolve().is_relative_to(bundle.resolve()):
+            report["resource_status"] = "outside_bundle"
+            return report
+        paths, metadata = _plugin_source_paths(resources)
+        report.update(metadata)
+        paths.sort(
+            key=lambda path: (
+                0
+                if path.parent == resources and path.suffix == ".asar"
+                else 1
+                if path.parent == resources
+                else 2,
+                path.relative_to(resources).as_posix(),
+            )
+        )
+        report["resource_status"] = "available"
+        report["source_limit_reached"] = len(paths) > _PLUGIN_SOURCE_LIMIT
+        remaining = _PLUGIN_BYTE_LIMIT
+        for path in paths[:_PLUGIN_SOURCE_LIMIT]:
+            source = _plugin_source_references(resources, path, remaining)
+            report["sources"].append(source)
+            remaining -= source["bytes_scanned"]
+    except ValueError:
+        report["resource_status"] = "outside_bundle"
+    except OSError:
+        report["resource_status"] = "unreadable"
+    captured = {ref["anchor"] for source in report["sources"] for ref in source["references"]}
+    report["captured_anchors"] = sorted(captured)
+    report["uncaptured_anchors"] = sorted(set(_PLUGIN_RPC_ANCHORS) - captured)
+    report["truncated"] = bool(
+        report["source_limit_reached"]
+        or report["discovery_truncated"]
+        or report["linked_entries_skipped"]
+        or report["discovery_errors"]
+        or report["resource_status"] != "available"
+        or any(
+            source["read_status"] != "read"
+            or source["byte_limit_reached"]
+            or source["references_omitted"]
+            or any(ref["context_truncated"] for ref in source["references"])
+            for source in report["sources"]
+        )
+    )
+    return report
 
 
 def bundled_executable_selection(

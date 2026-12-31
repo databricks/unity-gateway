@@ -153,6 +153,13 @@ Pinned executable-selection diagnostics read only app-bundle plaintext reference
 Runtime-override context includes a bounded following code section so selection
 helpers beyond the variable definition remain observable. Process capture runs
 before baseline and after baseline success or failure.
+A separate `bundled-plugin-lifecycle.json` report observes only exact single- or
+double-quoted `plugin/install` and `plugin/installed` literals in packaged public
+source. Real-file component tests cover prefix collisions, UTF-8 byte offsets,
+link/containment refusal, missing/unreadable sources, balanced reference limits,
+and source/context/shared-byte caps. Capture remains unresolved even when both
+literals are present; it establishes no UI control, callsite binding or readiness.
+It leaves executable-selection diagnostics and all native journey assertions unchanged.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

@@ -32,7 +32,11 @@ from utils.codex_desktop import (
     write_search_skill,
     write_trusted_user_hooks,
 )
-from utils.codex_handoff import bundled_executable_selection, macos_process_handoff
+from utils.codex_handoff import (
+    bundled_executable_selection,
+    bundled_plugin_lifecycle,
+    macos_process_handoff,
+)
 from utils.evidence import (
     SubagentCalculation,
     agent_sessions,
@@ -308,6 +312,7 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace, subtes
     session.record("bundled-codex-runtime.json", {"path": str(native_cli.relative_to(CHATGPT_APP))})
     session.run("--version", binary=native_cli, timeout=30)
     session.record("bundled-executable-selection.json", bundled_executable_selection(CHATGPT_APP))
+    session.record("bundled-plugin-lifecycle.json", bundled_plugin_lifecycle(CHATGPT_APP))
     launcher = [str(session.binary), "chatgpt-desktop", "--native-cli", str(native_cli), "--app"]
     journey = []
     baseline = fresh_id()

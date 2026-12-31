@@ -33,7 +33,7 @@ from utils.codex_desktop import (
     write_search_skill,
     write_trusted_user_hooks,
 )
-from utils.codex_handoff import windows_bundled_executable_selection
+from utils.codex_handoff import bundled_plugin_lifecycle, windows_bundled_executable_selection
 from utils.evidence import (
     SubagentCalculation,
     agent_sessions,
@@ -273,6 +273,10 @@ def test_ug_codex_desktop_windows_session_commands(live_session, workspace, subt
     session.record(
         "bundled-executable-selection.json",
         windows_bundled_executable_selection(app.package_root),
+    )
+    session.record(
+        "bundled-plugin-lifecycle.json",
+        bundled_plugin_lifecycle(app.package_root, resources=app.package_root / "app/resources"),
     )
     native_cli = windows_bundled_codex(
         app.package_root,

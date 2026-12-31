@@ -17,3 +17,14 @@ method visibility, unchanged request objects, deduplication and privacy.
 Pinned upstream config source contains native plugin/marketplace writers, but
 that capability is not proof they caused this CI failure. No settings exception,
 product behavior repair, or native acceptance is claimed from this instrumentation.
+
+December 31 observation increment: both command journeys now retain a separate
+bounded public packaged-source report for exact quoted `plugin/install` and
+`plugin/installed` literals. The existing executable-selection observer remains
+unchanged. The report records offsets, bounded contexts and explicit missing,
+omitted or truncated evidence; definitions and readiness remain unresolved.
+Real-file tests exercise quote/prefix collisions, byte offsets, source/reference/
+context/shared-byte limits and refusal to read linked or external files. This
+adds no UI action or readiness predicate and changes neither the single settings
+baseline nor either strict byte comparison. Native collection and any supported
+visible setup criterion still require later evidence; the investigation stays open.

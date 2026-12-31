@@ -2590,6 +2590,16 @@ bundle and descendant process argument shape. They exclude argument values and
 environment, and do not substitute for correlated native command receipts.
 Snapshots run before baseline and after baseline success or failure. Static
 runtime-override context stays bounded to the installed app's plaintext code.
+Before normal setup, both command journeys also record a separate
+`bundled-plugin-lifecycle.json` from packaged public resources. It captures exact
+quoted `plugin/install` and `plugin/installed` source literals with byte offsets
+and bounded context: at most 16 sources, 16 references per source (eight reserved
+per literal), a shared 256 MiB scan budget and 16 KiB on either side of a literal.
+Omission, truncation and unavailable sources stay explicit. This observation
+always reports unresolved definitions; transport references alone establish no
+visible setup step or global readiness barrier. It changes no UI action, setup
+gate, baseline, command, settings comparison or acceptance requirement. Local
+file tests validate capture boundaries, not pinned native UI readiness.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.
