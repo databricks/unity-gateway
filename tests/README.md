@@ -11,6 +11,11 @@ Managed direct Claude tests in `test_managed_native_claude.py` exercise the mach
 hook, skill and model files, activation and rollback, user overrides, workspace
 identity and per-user authentication with temporary settings and synthetic identities.
 
+`test_smart_router_configure.py` checks that interactive workspace setup offers a
+routing picker only for agents configured in that run. It covers user, machine,
+scripted, dry-run and session-preserving scopes and both action and mixed checklists.
+These tests do not establish live agent routing.
+
 Unified Smart Router control component tests in `test_cowork_routing.py` cover the
 Cowork preference and plugin lifecycle, explicit and all-target selections, unsupported
 and invalid targets, interactive changes, and cancellation. They use synthetic Desktop
