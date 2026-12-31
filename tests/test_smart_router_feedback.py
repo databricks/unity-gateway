@@ -1016,7 +1016,10 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
     assert session_env.session_routing_enabled(controls) == (not allowed)
     assert upload.call_count == 2 * int(allowed)
     if not allowed:
-        assert "Use $smart-router off" in response["contentItems"][0]["text"]
+        hint = response["contentItems"][0]["text"]
+        assert "Use $smart-router off" in hint
+        assert "Select $smart-router from the menu" in hint
+        assert "Routing is unchanged" in hint
 
 
 @pytest.mark.parametrize("ending", ["used", "completed", "foreign_turn", "foreign_thread"])

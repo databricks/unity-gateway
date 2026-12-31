@@ -171,7 +171,8 @@ def completed_smart_router_results(records: list[dict], action: str) -> list[dic
             == [
                 {
                     "type": "inputText",
-                    "text": "Use $smart-router off to turn Smart Router off. Routing is unchanged.",
+                    "text": "Use $smart-router off. Select $smart-router from the menu "
+                    "before typing off. Routing is unchanged.",
                 }
             ]
         ):

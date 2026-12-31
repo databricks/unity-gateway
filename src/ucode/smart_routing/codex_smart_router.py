@@ -359,7 +359,8 @@ class CodexSmartRouter:
             if isinstance(arguments, dict) and arguments.get("action") == "off":
                 if not await self.consume_off_command(params):
                     raise ValueError(
-                        "Use $smart-router off to turn Smart Router off. Routing is unchanged."
+                        "Use $smart-router off. Select $smart-router from the menu "
+                        "before typing off. Routing is unchanged."
                     )
                 if arguments.get("reason") is not None:
                     feedback_hint = ""

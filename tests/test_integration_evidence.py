@@ -1586,7 +1586,8 @@ def test_codex_skill_confirmation_allows_only_guarded_duplicates_after_success()
         "content_items": [
             {
                 "type": "inputText",
-                "text": "Use $smart-router off to turn Smart Router off. Routing is unchanged.",
+                "text": "Use $smart-router off. Select $smart-router from the menu "
+                "before typing off. Routing is unchanged.",
             }
         ],
     }
