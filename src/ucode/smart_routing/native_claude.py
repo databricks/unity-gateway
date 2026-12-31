@@ -339,6 +339,44 @@ def cleanup() -> None:
     manifest.unlink()
 
 
+def _set_policy_opt_out(policy: dict, enabled: bool) -> None:
+    """Record or clear an opt-out for the managed workspace without selecting it."""
+    from ucode import state as state_module
+    from ucode.config_io import is_dry_run
+    from ucode.state_file import ALIAS_OF_KEY
+
+    key = state_workspace_key(policy)
+    host = policy["workspace"]
+    workspace_id = policy.get("workspace_id")
+    full = state_module.load_full_state()
+    workspaces = full.setdefault("workspaces", {})
+    names = [key]
+    alias = workspaces.get(host)
+    if workspace_id and isinstance(alias, dict) and alias.get(ALIAS_OF_KEY) == key:
+        names.append(host)
+    changed = False
+    for name in names:
+        block = workspaces.get(name)
+        if not isinstance(block, dict):
+            if enabled:
+                continue
+            block = workspaces[name] = {"workspace": host}
+            if workspace_id:
+                block["workspace_id"] = workspace_id
+        if enabled:
+            if block.get(ENABLED_KEY) is False:
+                del block[ENABLED_KEY]
+                changed = True
+        elif block.get(ENABLED_KEY) is not False:
+            block[ENABLED_KEY] = False
+            changed = True
+    if changed and not is_dry_run():
+        try:
+            config_io.atomic_write_json(state_module.STATE_PATH, full)
+        except OSError as exc:
+            raise RuntimeError(f"Failed to write state file: {state_module.STATE_PATH}") from exc
+
+
 def set_enabled(enabled: bool) -> None:
     from ucode.smart_routing.managed_native_claude import active_policy
 
@@ -356,9 +394,9 @@ def set_enabled(enabled: bool) -> None:
         if not state.get("workspace"):
             state = {key: policy[key] for key in ("workspace", "workspace_id")}
         if state_workspace_key(state) != state_workspace_key(policy):
-            raise RuntimeError(
-                "Select the workspace configured by your Claude administrator first."
-            )
+            # The managed hook honors this opt-out from any workspace (_runtime_state).
+            _set_policy_opt_out(policy, enabled)
+            return
         state[ENABLED_KEY] = enabled
         save_state(state)
         return

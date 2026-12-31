@@ -270,3 +270,63 @@ def test_non_admin_revert_warns_that_the_machine_hook_stays(machine, monkeypatch
     managed.revert()
     assert (path.parent / managed.DROP_IN).exists()
     assert len(warnings) == 1 and "disable --global" in warnings[0]
+
+
+def _routing_payload(monkeypatch, path):
+    monkeypatch.setattr("ucode.smart_routing.prompt_route.router_hook_token", lambda *a, **kw: "t")
+    monkeypatch.setattr(route_validation, "validate", lambda *a, **kw: {"routing_disabled": False})
+    monkeypatch.setattr(
+        v2.routing, "select_route", lambda *a, **kw: (v2.routing.RoutingDecision(MODEL), None)
+    )
+    transcript = path.parent / "test-session.jsonl"
+    transcript.write_text(json.dumps({"sessionId": "new", "version": "2.1.325"}))
+    return {
+        "session_id": "new",
+        "transcript_path": str(transcript),
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "Help"},
+    }
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
+@pytest.mark.parametrize("a_has_block", [True, False])
+def test_disable_from_another_workspace_opts_out_of_the_managed_hook(
+    machine, monkeypatch, a_has_block
+):
+    from ucode import state
+
+    path, doc = machine
+    managed.set_enabled(True)
+    payload = _routing_payload(monkeypatch, path)
+    a_key = workspace.workspace_key(HOST, "123")
+    if a_has_block:
+        state.save_state({"workspace": HOST, "workspace_id": "123", "profile": "developer"})
+    state.save_state({"workspace": HOST, "workspace_id": "456"})
+    before = state.load_full_state()["workspaces"].get(a_key)
+
+    def routed() -> bool:
+        return (
+            native.route(payload, doc["env"], managed=True, host=HOST, workspace_id="123")
+            is not None
+        )
+
+    assert routed()
+    native.set_enabled(False)
+    full = state.load_full_state()
+    assert state.load_state()["workspace_id"] == "456"
+    assert full[state.CURRENT_WORKSPACE_KEY] == workspace.workspace_key(HOST, "456")
+    assert full["workspaces"][a_key][native.ENABLED_KEY] is False
+    if a_has_block:
+        assert {
+            k: v for k, v in full["workspaces"][a_key].items() if k != native.ENABLED_KEY
+        } == before
+    assert native.ENABLED_KEY not in full["workspaces"][HOST]  # B's bare-host copy is B's
+    assert not routed()
+
+    native.set_enabled(True)
+    full = state.load_full_state()
+    assert state.load_state()["workspace_id"] == "456"
+    assert native.ENABLED_KEY not in full["workspaces"][a_key]
+    if a_has_block:
+        assert full["workspaces"][a_key] == before
+    assert routed()
