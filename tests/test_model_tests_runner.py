@@ -156,9 +156,11 @@ if args[0] == "codex":
 else:
     stop = "max_tokens" if counting and mode == "cutoff" else "end_turn"
     result = {{"type": "result", "is_error": False, "result": answer, "stop_reason": stop}}
-    if counting and mode == "nostop":
+    if counting and mode in ("nostop", "counterror"):
         del result["stop_reason"]
     print(json.dumps(result))
+    if counting and mode == "counterror":
+        print(json.dumps({{"type": "result", "is_error": True, "result": "The stream broke off."}}))
 """
 
 
@@ -480,6 +482,16 @@ def test_streaming_fails_on_a_cut_off_answer_or_an_abnormal_stop(launch, mode, r
     assert len(tries) == run.ATTEMPTS
     assert {attempt["stop_reason"] for attempt in tries} == {reason}
     assert tries[0]["error"] == error
+
+
+@posix_only
+def test_streaming_keeps_the_error_a_whole_answer_ended_in(launch):
+    code, [row], _, _ = launch("counterror")
+
+    assert row["checks"]["streaming"] == "FAIL"
+    tries = row["tries"]["streaming"]
+    assert all("The stream broke off." in attempt["error"] for attempt in tries)
+    assert not any("The answer was whole" in attempt["error"] for attempt in tries)
 
 
 @pytest.mark.parametrize(

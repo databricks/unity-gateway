@@ -145,7 +145,8 @@ Every attempt starts from a fresh home and folder.
   reason the harness reports, by its `stop` rule, is a normal end. A harness with a `stop` rule
   that reports no stop reason fails, since a lost terminal event isn't a normal end. A harness with
   no rule (Codex, Copilot and Antigravity) is judged on the answer alone. Each try records
-  `stop_reason`, `null` when none was reported. The check reads what the harness prints, not the stream on the wire.
+  `stop_reason`, `null` when none was reported. The check reads what the harness prints, not the
+  stream on the wire.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
   `notebook.ipynb`. It passes when the cell holds the requested source. Each try records

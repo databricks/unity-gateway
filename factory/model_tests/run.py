@@ -1545,21 +1545,20 @@ class Runner:
                     else "The agent passed every clue to next_clue, but its final message didn't "
                     "give the token."
                 )
-            if check == STREAMING and kind == "wrong result" and finished:
+            ended_badly = ended_in_error(output, self.spec)
+            if check == STREAMING and kind == "wrong result" and finished and not ended_badly:
+                # A turn that ended in an error keeps it: it says more than the count or the stop.
                 normal = self.spec.get("stop", {}).get("normal", [])
                 if counted < STREAM_COUNT:
                     attempt["error"] = (
                         f"The final message counted from 1 to {counted} of {STREAM_COUNT}."
                     )
-                elif attempt["stop_reason"] is None:
+                elif normal:
+                    reason = attempt["stop_reason"]
+                    reported = "no stop reason" if reason is None else f"the stop reason {reason!r}"
                     attempt["error"] = (
-                        f"The answer was whole, but the harness reported no stop reason, not "
+                        f"The answer was whole, but the harness reported {reported}, not "
                         f"{' or '.join(map(repr, normal))}."
-                    )
-                else:
-                    attempt["error"] = (
-                        f"The answer was whole, but the harness reported the stop reason "
-                        f"{attempt['stop_reason']!r}, not {' or '.join(map(repr, normal))}."
                     )
         return attempt
 
