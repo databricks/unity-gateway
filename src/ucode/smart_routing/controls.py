@@ -7,10 +7,9 @@ import sys
 import typer
 
 TARGETS = {
-    "claude": "Claude Code CLI (2.1.325+)",
+    "claude": "Claude Code CLI + local Desktop Code (shared, 2.1.325+)",
     "codex": "Codex CLI",
     "cowork": "Claude Desktop Cowork",
-    "claude-desktop": "Claude Desktop Code",
     "codex-desktop": "Codex Desktop",
 }
 SUPPORTED = frozenset({"claude", "cowork"})
@@ -28,12 +27,17 @@ def _cowork_source() -> str:
 
 def _enabled() -> set[str]:
     from ucode.agents.desktop import cowork_routing
-    from ucode.smart_routing.native_claude import ENABLED_KEY, _other_workspace
+    from ucode.smart_routing.native_claude import ENABLED_KEY, _runtime_state
     from ucode.state import load_state
 
     state = load_state()
     result = {"cowork"} if cowork_routing.is_enabled(state) else set()
-    if state.get(ENABLED_KEY) is True and not _other_workspace(state):
+    try:
+        claude_enabled = _runtime_state().get(ENABLED_KEY) is True
+    except (OSError, RuntimeError, ValueError) as exc:
+        typer.echo(f"Managed Claude Code: {exc}", err=True)
+        claude_enabled = False
+    if claude_enabled:
         result.add("claude")
     return result
 
@@ -42,16 +46,20 @@ def has_terminal() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
-def _select(prompt: str, *, selected: set[str] | None = None) -> list[str] | None:
+def _select(
+    prompt: str, *, selected: set[str] | None = None, supported: frozenset[str] = SUPPORTED
+) -> list[str] | None:
     if not has_terminal():
-        raise typer.BadParameter("Use --all or --agents in a non-interactive terminal.")
+        raise typer.BadParameter(
+            "Specify targets, --all or --agents in a non-interactive terminal."
+        )
     from ucode.ui import prompt_for_multi_selection
 
     if selected and "cowork" in selected and _cowork_source() == "managed default":
         typer.echo("Cowork follows the managed default. Unchecking it saves an override.")
     return prompt_for_multi_selection(
         prompt,
-        [(name, TARGETS[name]) for name in TARGETS if name in SUPPORTED],
+        [(name, TARGETS[name]) for name in TARGETS if name in supported],
         preselected=selected,
     )
 
@@ -72,7 +80,7 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
             failed = True
         else:
             typer.echo(
-                f"Claude Code Smart Router preference is {'on' if enabled else 'off'}. Restart Claude Code (requires 2.1.325+)."
+                f"Shared CLI and local Desktop Code Smart Router preference is {'on' if enabled else 'off'}. Restart Claude Code (requires 2.1.325+)."
             )
     if "cowork" in names:
         try:
@@ -84,33 +92,64 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
         raise typer.Exit(1)
 
 
-def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents: bool) -> None:
+def change(
+    ctx: typer.Context,
+    *,
+    enabled: bool,
+    agents: str | None,
+    all_agents: bool,
+    machine: bool = False,
+    targets: list[str] | None = None,
+) -> None:
+    supported = frozenset({"claude"}) if machine else SUPPORTED
+    if targets:
+        if agents is not None or all_agents:
+            raise typer.BadParameter("Choose target names, --agents or --all.")
+        agents = ",".join(targets)
     if agents is not None and all_agents:
         raise typer.BadParameter("Choose --all or --agents.")
     if all_agents:
-        names = [name for name in TARGETS if name in SUPPORTED]
-        if not enabled:
+        names = [name for name in TARGETS if name in supported]
+        if not enabled and not machine:
             current = _enabled()
             names = [name for name in names if name in current]
-        unavailable = [name for name in TARGETS if name not in SUPPORTED]
+        unavailable = [name for name in TARGETS if name not in supported]
         typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
     elif agents is not None:
+        # Local Code sessions share the CLI's settings, hooks, skills and agents.
         requested = [name.strip().lower() for name in agents.split(",")]
         if not all(requested):
             raise typer.BadParameter("Provide a target name between commas.")
-        names = list(dict.fromkeys(requested))
+        names = list(
+            dict.fromkeys("claude" if name == "claude-desktop" else name for name in requested)
+        )
         unknown = [name for name in names if name not in TARGETS]
         if unknown:
             raise typer.BadParameter(f"Unknown agents: {', '.join(unknown)}.")
-        unavailable = [name for name in names if name not in SUPPORTED]
+        unavailable = [name for name in names if name not in supported]
         if unavailable:
             raise typer.BadParameter(
                 f"Direct-launch Smart Router is not available for: {', '.join(unavailable)}."
             )
     else:
-        names = _select(f"Select agents to {'enable' if enabled else 'disable'}:")
+        names = _select(
+            f"Select agents to {'enable' if enabled else 'disable'}:", supported=supported
+        )
         if names is None:
             return
+    if machine:
+        if "claude" in names:
+            from ucode.smart_routing import managed_native_claude
+
+            try:
+                managed_native_claude.set_enabled(enabled)
+            except (OSError, ValueError, RuntimeError) as exc:
+                typer.echo(f"Managed Claude Code: {exc}", err=True)
+                raise typer.Exit(1) from exc
+            typer.echo(
+                f"Managed Smart Router for the CLI and local Desktop Code is {'enabled' if enabled else 'disabled'}. Restart Claude Code (requires 2.1.325+)."
+            )
+        return
     _apply(ctx, names, enabled)
 
 
@@ -124,7 +163,19 @@ def interactive(ctx: typer.Context) -> None:
     _apply(ctx, sorted(chosen - current), True)
 
 
-def status() -> None:
+def status(*, machine: bool = False) -> None:
+    from ucode.smart_routing import managed_native_claude
+
+    try:
+        managed = managed_native_claude.active_policy()
+    except (OSError, RuntimeError, ValueError) as exc:
+        typer.echo(f"Managed Claude Code: {exc}", err=True)
+        if machine:
+            raise typer.Exit(1) from exc
+        managed = None
+    if machine:
+        typer.echo(f"{TARGETS['claude']} (managed): " + ("installed" if managed else "off"))
+        return
     current = _enabled()
     for name, label in TARGETS.items():
         value = (
@@ -134,6 +185,10 @@ def status() -> None:
             if name in current
             else "off (preference)"
         )
+        if name == "claude" and managed:
+            value = "on (managed)" if name in current else "off (user override)"
+        if name in {"codex", "codex-desktop"}:
+            value += " (native sessions do not expose the routing workspace)"
         if name == "cowork":
             value = value.replace("preference", _cowork_source())
         typer.echo(f"{label}: {value}")

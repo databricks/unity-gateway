@@ -7,6 +7,10 @@ using synthetic routing decisions. In the native Claude CI job, `native_claude/t
 replays a synthetic hook response in the pinned Claude client and checks the actual child
 model and completed result against a local Messages fixture.
 
+Managed direct Claude tests in `test_managed_native_claude.py` exercise the machine
+hook, skill and model files, activation and rollback, user overrides, workspace
+identity and per-user authentication with temporary settings and synthetic identities.
+
 Unified Smart Router control component tests in `test_cowork_routing.py` cover the
 Cowork preference and plugin lifecycle, explicit and all-target selections, unsupported
 and invalid targets, interactive changes, and cancellation. They use synthetic Desktop
