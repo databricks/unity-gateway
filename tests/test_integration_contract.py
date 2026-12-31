@@ -3925,7 +3925,10 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "    def test_own(self, x): pass\n"
         "    class TestNested:\n"
         "        @pytest.mark.parametrize('x', CASES)\n"
-        "        def test_module_cases(self, x): pass\n",
+        "        def test_module_cases(self, x): pass\n"
+        "CASES: list[int]\n"
+        "def test_deleted(): pass\n"
+        "del test_deleted\n",
         encoding="utf-8",
     )
     # plain 1 + async 1 + three 3 + grid 4 + named 2 + fixture params 3 + TestCase 1
@@ -3936,7 +3939,8 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # + an extended constant 3 + an unpacked empty constant 2 + a fixture redefined without
     # params 1 + a fixture rebound to a plain function 1. A test assigned away counts none, and
     # a comprehension's own CASES leaves the module's sized. A class's own CASES 3 sizes its
-    # methods, while a class nested in it sees the module's 2.
+    # methods, while a class nested in it sees the module's 2. A bare annotation leaves CASES
+    # sized, and a deleted test counts none.
     assert shard.defined_tests(str(source)) == 48
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
@@ -4015,27 +4019,27 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # parametrize overrides it; a TestCase method runs once.
     assert shard.defined_tests(str(autouse)) == 3 * 2 + 3 + 1
     unsized = tmp_path / "test_unsized.py"
-    # Each earlier literal is longer than what the name ends up holding, so a stale length
-    # would count more than pytest collects.
+    # Each earlier literal holds more cases than pytest collects from the whole file, so a stale
+    # length would break the upper bound.
+    stale = repr(list(range(20)))
     unsized.write_text(
         "import pytest\n"
-        "REBOUND = [1, 2, 3, 4, 5, 6]\n"
+        f"REBOUND = {stale}\n"
         "REBOUND = list(range(2))\n"
         "@pytest.mark.parametrize('x', REBOUND)\n"
         "def test_rebound(x): pass\n"
-        "BRANCHED = [1, 2, 3, 4, 5]\n"
+        f"BRANCHED = {stale}\n"
         "if True:\n"
         "    BRANCHED = [1]\n"
         "@pytest.mark.parametrize('x', BRANCHED)\n"
         "def test_branched(x): pass\n"
-        "IMPORTED = list('abcdefghijkl')\n"
-        "IMPORTED = [1] * 12\n"
+        f"IMPORTED = {stale}\n"
         "from string import digits as IMPORTED\n"
         "@pytest.mark.parametrize('x', IMPORTED)\n"
         "def test_imported(x): pass\n"
         "@pytest.mark.parametrize('x', [*range(3)])\n"
         "def test_unpacked_call(x): pass\n"
-        "TUPLED = [1, 2, 3, 4, 5]\n"
+        f"TUPLED = {stale}\n"
         "TUPLED, OTHER = [1], 0\n"
         "@pytest.mark.parametrize('x', TUPLED)\n"
         "def test_tupled(x): pass\n",

@@ -114,8 +114,8 @@ COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _bound_names(node: ast.AST) -> Iterator[str]:
-    """Names a statement binds in its own scope: not those inside its functions, classes, lambdas
-    or comprehensions, save what a comprehension's ``:=`` binds."""
+    """Names a statement binds or deletes in its own scope: not those inside its functions,
+    classes, lambdas or comprehensions, save what a comprehension's ``:=`` binds."""
     # A stack, not recursion: an expression the parser accepts can nest deeper than Python's
     # recursion limit.
     pending: list[tuple[ast.AST, bool]] = [(node, False)]
@@ -130,10 +130,13 @@ def _bound_names(node: ast.AST) -> Iterator[str]:
             if isinstance(current.target, ast.Name):
                 yield current.target.id
             pending.append((current.value, in_comprehension))
+        elif isinstance(current, ast.AnnAssign) and current.value is None:
+            # A bare annotation binds nothing.
+            continue
         elif not isinstance(current, ast.Lambda):
             if (
                 isinstance(current, ast.Name)
-                and isinstance(current.ctx, ast.Store)
+                and isinstance(current.ctx, (ast.Store, ast.Del))
                 and not in_comprehension
             ):
                 yield current.id
