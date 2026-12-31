@@ -2926,6 +2926,13 @@ class ModelServiceEntry:
     image_input: bool | None = None
 
 
+class GatewayProviderListing(NamedTuple):
+    """What the gateway's model listing for one Model Provider Service says about its models."""
+
+    api_types: dict[str, tuple[str, ...]]
+    image_input: frozenset[str]
+
+
 def _model_service_api_types(service: dict, field: str = "supported_api_types") -> tuple[str, ...]:
     api_types = service.get(field)
     if not isinstance(api_types, list):
@@ -3042,8 +3049,8 @@ _GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlig
 _GATEWAY_LISTING_WARNED: set[tuple[str, str]] = set()
 # A launch resolves its provider service more than once; failures are kept too, so a down gateway
 # costs one timeout per service.
-_GATEWAY_PROVIDER_API_TYPES_CACHE: dict[
-    tuple[str, str, str], tuple[dict[str, tuple[str, ...]], str | None]
+_GATEWAY_PROVIDER_LISTING_CACHE: dict[
+    tuple[str, str, str], tuple[GatewayProviderListing, str | None]
 ] = {}
 
 
@@ -3066,7 +3073,7 @@ def clear_model_services_cache() -> None:
     with _GATEWAY_MODEL_LISTING_LOCK:
         _GATEWAY_MODEL_LISTING_CACHE.clear()
         _GATEWAY_LISTING_WARNED.clear()
-    _GATEWAY_PROVIDER_API_TYPES_CACHE.clear()
+    _GATEWAY_PROVIDER_LISTING_CACHE.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
     _CODEX_RELAY_LOOKUP_CACHE.clear()
@@ -3359,20 +3366,37 @@ def list_gateway_provider_api_types(
     translates a model to, not only the ones the service declares, so a model listed on Chat
     Completions is served there even when the service declares no Chat API for it.
     """
-    key = (workspace, token, service_name)
-    if (cached := _GATEWAY_PROVIDER_API_TYPES_CACHE.get(key)) is not None:
-        return dict(cached[0]), cached[1]
-    types, reason = _fetch_gateway_provider_api_types(workspace, token, service_name)
-    _GATEWAY_PROVIDER_API_TYPES_CACHE[key] = (types, reason)
-    return dict(types), reason
+    listing, reason = _gateway_provider_listing(workspace, token, service_name)
+    return dict(listing.api_types), reason
 
 
-def _fetch_gateway_provider_api_types(
+def list_gateway_provider_image_input(
     workspace: str, token: str, service_name: str
-) -> tuple[dict[str, tuple[str, ...]], str | None]:
+) -> tuple[frozenset[str], str | None]:
+    """The models of Model Provider Service ``service_name`` that the gateway's listing says take
+    image input, keyed like :func:`list_gateway_provider_api_types`, and why listing failed."""
+    listing, reason = _gateway_provider_listing(workspace, token, service_name)
+    if reason is not None:
+        _debug("gateway models", f"image input of {service_name} unknown: {reason}")
+    return listing.image_input, reason
+
+
+def _gateway_provider_listing(
+    workspace: str, token: str, service_name: str
+) -> tuple[GatewayProviderListing, str | None]:
+    key = (workspace, token, service_name)
+    if (cached := _GATEWAY_PROVIDER_LISTING_CACHE.get(key)) is None:
+        cached = _fetch_gateway_provider_listing(workspace, token, service_name)
+        _GATEWAY_PROVIDER_LISTING_CACHE[key] = cached
+    return cached
+
+
+def _fetch_gateway_provider_listing(
+    workspace: str, token: str, service_name: str
+) -> tuple[GatewayProviderListing, str | None]:
     url = f"{workspace_origin(workspace)}{_GATEWAY_MODELS_PATH}"
     # Detached so the listing's status doesn't relabel the caller's measurement, which carries on
-    # with the declared APIs when it fails.
+    # without it when it fails: with the declared APIs, and with no model taking images.
     with metrics.without_measurement():
         with metrics.http_failure_reported_by_caller():
             payload, reason = _http_get_json(
@@ -3385,17 +3409,21 @@ def _fetch_gateway_provider_api_types(
         if payload is None:
             reason = reason or "unknown error"
             metrics.failure(metrics.api_operation(url), reason, continued_with_fallback=True)
-            return {}, reason
+            return GatewayProviderListing({}, frozenset()), reason
     data = payload.get("data") if isinstance(payload, dict) else None
     types: dict[str, tuple[str, ...]] = {}
+    images: set[str] = set()
     for model in data if isinstance(data, list) else []:
         if not isinstance(model, dict) or not isinstance(model.get("query_name"), str):
             continue
         # Ids can name the model as `<service>.<model>`, as `provider_model_ids` reads them.
         model_id = model["query_name"].strip().removeprefix(f"{service_name}.")
-        if model_id:
-            types.setdefault(model_id, _model_service_api_types(model, "api_types"))
-    return types, None
+        if not model_id:
+            continue
+        types.setdefault(model_id, _model_service_api_types(model, "api_types"))
+        if _model_service_capability(model, "image_input"):
+            images.add(model_id)
+    return GatewayProviderListing(types, frozenset(images)), None
 
 
 def _is_not_found_reason(reason: str | None) -> bool:

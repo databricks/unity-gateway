@@ -2309,6 +2309,34 @@ class TestListGatewayProviderApiTypes:
             {},
             "HTTP 503 Service",
         )
+        assert db_mod.list_gateway_provider_image_input("https://ws", "tok", "main.s.openai") == (
+            frozenset(),
+            "HTTP 503 Service",
+        )
+
+    def test_says_which_models_take_images_from_the_same_request(self, monkeypatch):
+        data = [
+            {"query_name": "main.s.openai.gpt-5.5", "capabilities": {"image_input": True}},
+            {"query_name": "o3-mini", "capabilities": {"image_input": False}},
+            {"query_name": "gpt-4.1", "capabilities": None},
+            {"query_name": "gpt-5.4", "capabilities": {"image_input": "yes"}},
+            {"query_name": "gpt-4.1-mini"},
+            {"query_name": "main.s.openai.gpt-4.1-mini", "capabilities": {"image_input": True}},
+        ]
+        calls: list = []
+
+        def fake_get(url, token, **kwargs):
+            calls.append(url)
+            return {"data": data}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        images = db_mod.list_gateway_provider_image_input("https://ws", "tok", "main.s.openai")
+        types, _ = db_mod.list_gateway_provider_api_types("https://ws", "tok", "main.s.openai")
+
+        assert images == (frozenset({"gpt-5.5", "gpt-4.1-mini"}), None)
+        assert set(types) == {"gpt-5.5", "o3-mini", "gpt-4.1", "gpt-5.4", "gpt-4.1-mini"}
+        assert len(calls) == 1
 
     def test_antigravity_resolve_carries_the_gateway_types_and_other_tools_do_not_ask(
         self, monkeypatch
