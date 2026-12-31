@@ -375,3 +375,50 @@ archive/cache/old context/private reads, native UI/baseline/first-command/settin
 assertion/deadline/production/workflow/pin/cleanup changes. Actual key presence,
 consumer binding, loader mapping, visible setup and native settings acceptance
 remain pending investigation.
+
+
+Approved source review of run52942949070/70541b5d found only the bounded public
+key/string map fragment, without a receiver or filename assembly. Numeric reuse
+review found NO exported window intersecting selected-entry member/tail spans,
+with all16 slots and32KiB runtime bytes already used. Source outside those clips
+remains unknown. A second/additive window or guessed filename is not justified.
+
+The observer now offers explicit Python runtime_context_policy values key-v1
+(default) or member-v1. Omitted/explicit key-v1 returns the ENTIRE legacy report
+exactly. The member-v1 alternative is chosen before any final-stage context read,
+with a mode marker declaring key_context/not_requested and a separately named
+runtime_symbol_key_member capture/observation family instead of legacy key fields.
+It performs no key read that could be hidden/deleted, no second report/call/window,
+no environment/pin/hash/path inference and no extra scan/parse/I/O. Invalid policy
+fails before I/O without echo. Readers must distinguish explicit not_requested
+from failure.
+
+Same unique physical/logical co-occurrence selection and every old guard remain,
+including key-span eligibility; ALL selected member uses must additionally fit
+32KiB. The balanced member-centered window uses<=16KiB padding/side and clips to
+entry/map without rebalancing. Strict UTF-8 once, no retry/shift/focus fallback;
+key span may remain numeric outside with a literal key_span_in_context bool,
+while all members must be contained. Status/binding/mapping/definitions remain
+unresolved/false. Old runtime ambiguity/read/slot gates and monotonic blocking
+remain; old reads, even discarded/UTF-8-failed, prevent the alternative read.
+Total runtime remains32KiB, old TWO-stage counter semantics stay exact, and old
+entry-prefix32KiB stays separate. Later ambiguity clears only selected-mode
+provisional output without another read; unavailable maps are not reopened.
+
+Both native callers add only the approved static member-v1 keyword at their
+existing prebaseline observation. macOS has the specifically approved outer
+session.record whitespace/trailing-comma reflow. Whole journey hashes change,
+but stripping ONLY that keyword recovers entire original ASTs; all source outside
+approved spans and native assertion bodies stay byte-identical. Call/artifact
+count, prompts/sends/single baseline/first commands/model/settings assertions/
+guards/deadlines remain exact. All other protected paths stay byte-identical.
+
+The real canonical alternative before-regression failed for the absent policy
+keyword and passed after. Current375 cases/assertions remain a byte-identical
+prefix. Real fixtures verify default exactness, versioned report/counter layout,
+all selected member/HMR spans, clipping/UTF-8 failures without valid-key fallback,
+prior-read/shared-budget/16-slot/global/alias/unknown/resource/privacy cases and
+one real open/map/parse. No actual archive/cache/context/private reads, native
+execution, product/workflow/pin/cleanup change or live acceptance claim. Actual
+member-source receiver/resolver binding, map boundary, visible setup criterion
+and native settings preservation remain pending investigation.

@@ -597,11 +597,26 @@ def _plugin_runtime_key_state() -> dict:
     }
 
 
-def _plugin_runtime_key_discard(state: dict, reason: str) -> None:
+def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
+    prefix = "runtime_symbol_key_member" if policy == "member-v1" else "runtime_symbol_key"
+    return f"{prefix}_capture", f"{prefix}_observations"
+
+
+def _plugin_runtime_context_capture(policy: str) -> dict:
+    capture = _plugin_runtime_key_capture()
+    if policy == "member-v1":
+        capture["context_focus"] = "member-v1"
+    return capture
+
+
+def _plugin_runtime_key_discard(
+    state: dict, reason: str, *, runtime_context_policy: str = "key-v1"
+) -> None:
+    capture_key, observations_key = _plugin_runtime_context_fields(runtime_context_policy)
     previous = state["candidate_source"]
     if previous is not None:
-        previous["runtime_symbol_key_observations"].clear()
-        previous["runtime_symbol_key_capture"].update(
+        previous[observations_key].clear()
+        previous[capture_key].update(
             captured_count=0,
             member_occurrence_count=None,
             key_span_start=None,
@@ -623,9 +638,12 @@ def _plugin_runtime_key_observe(
     broad_state: dict,
     member_state: dict,
     state: dict | None,
+    *,
+    runtime_context_policy: str = "key-v1",
 ) -> None:
+    capture_key, observations_key = _plugin_runtime_context_fields(runtime_context_policy)
     state = _plugin_runtime_key_state() if state is None else state
-    capture = source["runtime_symbol_key_capture"]
+    capture = source[capture_key]
     capture["total_runtime_context_bytes_read"] = source["runtime_symbol_member_capture"][
         "shared_runtime_context_bytes_read"
     ]
@@ -648,20 +666,20 @@ def _plugin_runtime_key_observe(
             else "ambiguous_entry_range"
         )
         capture.update(ambiguous=True, reason=reason)
-        _plugin_runtime_key_discard(state, reason)
+        _plugin_runtime_key_discard(state, reason, runtime_context_policy=runtime_context_policy)
         return
     candidate = index["candidate"]
     if candidate is None:
         previous = state["candidate_source"]
         if (
             previous is not None
-            and previous["runtime_symbol_key_capture"]["reason"] == "old_ambiguities_required"
+            and previous[capture_key]["reason"] == "old_ambiguities_required"
             and broad_state["candidate_count"] > 1
             and member_state["physical_candidate_entries"] > 1
             and not broad_state["context_bytes_read"]
             and not member_state["context_bytes_read"]
         ):
-            previous["runtime_symbol_key_capture"]["reason"] = "candidate_map_unavailable"
+            previous[capture_key]["reason"] = "candidate_map_unavailable"
         capture.update(
             reason="target_key_absent_in_scanned_member_ranges"
             if index["ranges_searched"]
@@ -682,6 +700,13 @@ def _plugin_runtime_key_observe(
     if span > _PLUGIN_RUNTIME_CONTEXT_LIMIT:
         capture["reason"] = "key_span_limit"
         return
+    focus_start, focus_end = key_start, key_end
+    if runtime_context_policy == "member-v1":
+        focus_start, focus_end = member_start, member_end
+        span = focus_end - focus_start
+        if span > _PLUGIN_RUNTIME_CONTEXT_LIMIT:
+            capture["reason"] = "member_span_limit"
+            return
     if (
         broad_state["context_bytes_read"]
         or member_state["context_bytes_read"]
@@ -699,8 +724,8 @@ def _plugin_runtime_key_observe(
     remaining = _PLUGIN_RUNTIME_CONTEXT_LIMIT - span
     before = min(_PLUGIN_CONTEXT_SIDE, remaining // 2)
     after = min(_PLUGIN_CONTEXT_SIDE, remaining - before)
-    start = max(entry_start, key_start - before)
-    end = min(entry_end, len(data), key_end + after)
+    start = max(entry_start, focus_start - before)
+    end = min(entry_end, len(data), focus_end + after)
     capture["context_bytes_read"] = end - start
     capture["total_runtime_context_bytes_read"] += end - start
     state["context_bytes_read"] += end - start
@@ -709,36 +734,39 @@ def _plugin_runtime_key_observe(
     except UnicodeError:
         capture["reason"] = "context_utf8_unavailable"
         return
-    source["runtime_symbol_key_observations"].append(
-        {
-            "status": "unresolved",
-            "reference_kind": "public_chunk_key_member_cooccurrence",
-            "chunk_id": 525659,
-            "key_occurrence_count": index["key_occurrence_count"],
-            "key_span_start": key_start,
-            "key_span_end": key_end,
-            "member_occurrence_count": member_count,
-            "member_span_start": member_start,
-            "member_span_end": member_end,
-            "member_span_in_context": start <= member_start and member_end <= end,
-            "entry": {
-                "status": "packed_js",
-                "relative_path": name,
-                "offset": entry_start,
-                "size": entry_end - entry_start,
-            },
-            "context_start": start,
-            "context_bytes": end - start,
-            "context_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
-            "context": context,
-            "context_truncated": start > entry_start or end < entry_end,
-            "context_utf8_lossless": True,
-            "lexical_context_verified": False,
-            "runtime_binding_established": False,
-            "mapping_resolved": False,
-            "definitions_resolved": False,
-        }
-    )
+    observation = {
+        "status": "unresolved",
+        "reference_kind": "public_key_selected_member_context"
+        if runtime_context_policy == "member-v1"
+        else "public_chunk_key_member_cooccurrence",
+        "chunk_id": 525659,
+        "key_occurrence_count": index["key_occurrence_count"],
+        "key_span_start": key_start,
+        "key_span_end": key_end,
+        "member_occurrence_count": member_count,
+        "member_span_start": member_start,
+        "member_span_end": member_end,
+        "member_span_in_context": start <= member_start and member_end <= end,
+        "entry": {
+            "status": "packed_js",
+            "relative_path": name,
+            "offset": entry_start,
+            "size": entry_end - entry_start,
+        },
+        "context_start": start,
+        "context_bytes": end - start,
+        "context_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+        "context": context,
+        "context_truncated": start > entry_start or end < entry_end,
+        "context_utf8_lossless": True,
+        "lexical_context_verified": False,
+        "runtime_binding_established": False,
+        "mapping_resolved": False,
+        "definitions_resolved": False,
+    }
+    if runtime_context_policy == "member-v1":
+        observation["key_span_in_context"] = start <= key_start and key_end <= end
+    source[observations_key].append(observation)
     capture.update(
         captured_count=1,
         reason="captured_unresolved",
@@ -747,17 +775,23 @@ def _plugin_runtime_key_observe(
 
 
 def _plugin_runtime_key_summary(
-    report: dict, broad_state: dict, member_state: dict, state: dict
+    report: dict,
+    broad_state: dict,
+    member_state: dict,
+    state: dict,
+    *,
+    runtime_context_policy: str = "key-v1",
 ) -> dict:
-    capture = _plugin_runtime_key_capture()
-    sources = [source["runtime_symbol_key_capture"] for source in report["sources"]]
+    capture_key, _ = _plugin_runtime_context_fields(runtime_context_policy)
+    capture = _plugin_runtime_context_capture(runtime_context_policy)
+    sources = [source[capture_key] for source in report["sources"]]
     scanned = [source for source in sources if source["scan_performed"]]
     for key in ("key_occurrence_count", "physical_candidate_entries", "logical_candidate_entries"):
         capture[key] = state[key] if scanned else None
     for key in ("ranges_searched", "bytes_searched"):
         capture[key] = sum(source[key] for source in scanned)
     previous = state["candidate_source"]
-    candidate = previous["runtime_symbol_key_capture"] if previous is not None else None
+    candidate = previous[capture_key] if previous is not None else None
     if candidate is not None:
         for key in (
             "member_occurrence_count",
@@ -1670,7 +1704,9 @@ def _plugin_source_references(
     runtime_state: dict | None = None,
     member_state: dict | None = None,
     key_state: dict | None = None,
+    runtime_context_policy: str = "key-v1",
 ) -> dict:
+    capture_key, observations_key = _plugin_runtime_context_fields(runtime_context_policy)
     runtime_state = _plugin_runtime_symbol_state() if runtime_state is None else runtime_state
     member_state = _plugin_runtime_member_state() if member_state is None else member_state
     report = {
@@ -1697,8 +1733,8 @@ def _plugin_source_references(
         "runtime_symbol_capture": _plugin_runtime_symbol_capture(),
         "runtime_symbol_member_capture": _plugin_runtime_member_capture(),
         "runtime_symbol_member_observations": [],
-        "runtime_symbol_key_capture": _plugin_runtime_key_capture(),
-        "runtime_symbol_key_observations": [],
+        capture_key: _plugin_runtime_context_capture(runtime_context_policy),
+        observations_key: [],
     }
     try:
         current = path
@@ -1823,6 +1859,7 @@ def _plugin_source_references(
                         runtime_state,
                         member_state,
                         key_state,
+                        runtime_context_policy=runtime_context_policy,
                     )
         else:
             report["module_observations"], report["module_capture"] = _plugin_module_references(
@@ -1838,8 +1875,13 @@ def _plugin_source_references(
     return report
 
 
-def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> dict:
+def bundled_plugin_lifecycle(
+    bundle: Path, *, resources: Path | None = None, runtime_context_policy: str = "key-v1"
+) -> dict:
     """Observe public RPC literals without resolving bindings, UI state or readiness."""
+    if runtime_context_policy not in ("key-v1", "member-v1"):
+        raise ValueError("Unsupported runtime context policy")
+    capture_key, _ = _plugin_runtime_context_fields(runtime_context_policy)
     prefix_state = _plugin_entry_prefix_state()
     runtime_state = _plugin_runtime_symbol_state()
     member_state = _plugin_runtime_member_state()
@@ -1863,12 +1905,18 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         "entry_prefix_capture": _plugin_entry_prefix_capture(),
         "runtime_symbol_capture": _plugin_runtime_symbol_capture(),
         "runtime_symbol_member_capture": _plugin_runtime_member_capture(),
-        "runtime_symbol_key_capture": _plugin_runtime_key_capture(),
+        capture_key: _plugin_runtime_context_capture(runtime_context_policy),
         "asar_diagnostic_census_budget": {
             "visit_limit": _PLUGIN_ASAR_DIAGNOSTIC_VISIT_LIMIT,
             "visits": 0,
         },
     }
+    if runtime_context_policy == "member-v1":
+        report["runtime_context_selection"] = {
+            "policy": "member-v1",
+            "key_context": "not_requested",
+            "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+        }
     resources = bundle / "Contents/Resources" if resources is None else resources
     try:
         relative = resources.absolute().relative_to(bundle.absolute())
@@ -1913,6 +1961,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
                 runtime_state=runtime_state,
                 member_state=member_state,
                 key_state=key_state,
+                runtime_context_policy=runtime_context_policy,
             )
             report["sources"].append(source)
             remaining -= source["bytes_scanned"]
@@ -1977,8 +2026,12 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
     report["runtime_symbol_member_capture"] = _plugin_runtime_member_summary(
         report, runtime_state, member_state
     )
-    report["runtime_symbol_key_capture"] = _plugin_runtime_key_summary(
-        report, runtime_state, member_state, key_state
+    report[capture_key] = _plugin_runtime_key_summary(
+        report,
+        runtime_state,
+        member_state,
+        key_state,
+        runtime_context_policy=runtime_context_policy,
     )
     return report
 

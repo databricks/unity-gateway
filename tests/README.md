@@ -430,6 +430,52 @@ all-key spans, aliases, hoisted/nonmember scoped zero, strict UTF-8/partial map,
 shared prior-read/slot gates, source/discovery/byte caps and one real open/map/parse.
 No native/UI/baseline/first-command/settings assertion/deadline or product change.
 
+
+`bundled_plugin_lifecycle` now accepts the explicit Python harness keyword
+`runtime_context_policy`, with fixed values `key-v1` (default) and `member-v1`.
+An omitted or explicit `key-v1` preserves the ENTIRE legacy report exactly:
+no policy marker, alternate empty fields, changed counters or replacement window.
+Unknown policies fail before I/O without echoing arbitrary input. This is not an
+app setting/environment/workflow option and is never inferred from a pin, hash,
+path or platform.
+
+`member-v1` is an ALTERNATIVE final co-occurrence window, chosen BEFORE its only
+read. Root `runtime_context_selection` labels policy/member-v1 and
+key_context/not_requested. Instead of the legacy key-focused field family, this
+mode emits `runtime_symbol_key_member_capture` (root/source) and source
+`runtime_symbol_key_member_observations`, with context_focus/member-v1 and a distinct
+reference kind. No key window is read then deleted or relabeled. One report still
+uses at most one final window/slot under the SAME32KiB total runtime budget and16
+observations/source. Capture read counts are actual selected-window bytes; the
+THREE-stage total and old TWO-stage shared counter retain their meanings.
+Original RPC/module/loader/prefix/broad/member fields/priorities are unchanged.
+Artifact readers must honor the explicit mode marker: absent legacy key fields
+mean not_requested in member-v1, not missing source or a failed key read.
+
+Selection reuses the same unique physical/logical key/member co-occurrence entry,
+all numeric counts/spans and matching passes. Every old eligibility guard remains,
+including the key-span limit. Member mode additionally requires ALL selected-entry
+member uses to fit32KiB; its balanced member-centered window keeps<=16KiB padding
+per side, clips to entry/map and decodes strict UTF-8 once, without rebalancing,
+retry, mode fallback or second read. `member_span_in_context` must be true;
+`key_span_in_context` is a literal containment bool and may be false. Neither
+establishes binding. Both old ambiguity thresholds/read0 gates, remaining-slot
+priority, alias/global/provisional/unavailable-map refusal and separate old
+entry-prefix32KiB allowance stay unchanged. Unused bytes never fund another read.
+No extra scan, parse, open, map, member access or filename/value parser occurs.
+
+The two native journeys add ONLY a static member-v1 keyword at their existing
+prebaseline observation call, leaving call/artifact count and every native prompt,
+send, single baseline, first command, settings assertion, guard and deadline exact.
+macOS also has the approved whitespace/trailing-comma reflow of that existing
+outer record statement. Entire old journey ASTs recover after removing only the
+keyword; source outside the approved call/record spans and all assertion bodies
+remain byte-identical. Whole-file hashes intentionally change for these two files.
+Current375 component cases/assertions remain a byte-identical prefix. New real
+canonical cases verify default equality, single-window member mode, HMR/spans,
+clipping/UTF-8/no fallback, aliases/global/prior-read/slot/privacy/resource caps and
+one open/map/parse; no native acceptance or resolver/readiness claim follows.
+
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

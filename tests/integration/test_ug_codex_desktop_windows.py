@@ -276,7 +276,11 @@ def test_ug_codex_desktop_windows_session_commands(live_session, workspace, subt
     )
     session.record(
         "bundled-plugin-lifecycle.json",
-        bundled_plugin_lifecycle(app.package_root, resources=app.package_root / "app/resources"),
+        bundled_plugin_lifecycle(
+            app.package_root,
+            resources=app.package_root / "app/resources",
+            runtime_context_policy="member-v1",
+        ),
     )
     native_cli = windows_bundled_codex(
         app.package_root,
