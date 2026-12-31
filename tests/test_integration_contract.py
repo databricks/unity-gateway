@@ -3793,6 +3793,21 @@ def test_an_unrecorded_test_file_is_weighed_by_its_tests(tmp_path):
     assert sum(unit[1] == str(big) for units in shard.plan(files, 24, times) for unit in units) == 1
 
 
+def test_an_unrecorded_test_file_weighs_at_least_the_default(tmp_path):
+    """A small or unreadable new file still costs its import and collection time."""
+    from tests import shard
+
+    small = tmp_path / "test_small.py"
+    small.write_text("def test_one(): pass\n", encoding="utf-8")
+    missing = str(tmp_path / "test_missing.py")
+    files = ["tests/test_recorded.py", str(small), missing]
+    times = {"files": {"tests/test_recorded.py": [10.0, 100]}, "slow": {}}
+    assert shard.unrecorded_seconds(files, times) == {
+        str(small): shard.UNKNOWN_FILE_SECONDS,
+        missing: shard.UNKNOWN_FILE_SECONDS,
+    }
+
+
 def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tmp_path):
     from tests import shard
 
@@ -3823,15 +3838,34 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "        def test_inner(): pass\n"
         "    def helper(self): pass\n"
         "class Helper:\n"
-        "    def test_not_collected(self): pass\n",
+        "    def test_not_collected(self): pass\n"
+        "class TestWithInit:\n"
+        "    def __init__(self): pass\n"
+        "    def test_skipped(self): pass\n"
+        "class TestOptedOut:\n"
+        "    __test__ = False\n"
+        "    def test_skipped(self): pass\n"
+        "@pytest.fixture(name='shell', params=[1, 2])\n"
+        "def shell_fixture(request): return request.param\n"
+        "def test_in_each_shell(*, shell): pass\n"
+        "if True:\n"
+        "    def test_guarded(): pass\n"
+        "else:\n"
+        "    def test_otherwise(): pass\n"
+        "try:\n"
+        "    import tomllib\n"
+        "except ImportError:\n"
+        "    pass\n"
+        "else:\n"
+        "    def test_with_tomllib(): pass\n",
         encoding="utf-8",
     )
     # plain 1 + async 1 + three 3 + grid 4 + named 2 + fixture params 3 + TestCase 1
-    # + class 2 methods x 2 cases.
-    assert shard.defined_tests(str(source)) == 19
+    # + class 2 methods x 2 cases + renamed keyword-only fixture 2 + if/else 2 + try/else 1.
+    assert shard.defined_tests(str(source)) == 24
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
-    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 19
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 24
     assert shard.defined_tests(str(tmp_path / "test_missing.py")) == 0
     (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
     assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0

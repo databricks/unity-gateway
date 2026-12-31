@@ -32,7 +32,8 @@ EXCLUDED = {"tests/test_e2e.py"}
 SLOW_SECONDS = 2.0
 # The rest of a file slower than this splits into chunks.
 CHUNK_SECONDS = 4.0
-# Weight for a file the timings do not know yet, when no estimate is given.
+# Weight for a file the timings do not know yet when no estimate is given, and the least an
+# estimate gives, since importing and collecting a file costs time even with few tests.
 UNKNOWN_FILE_SECONDS = 1.0
 # Seconds per test for estimating an unrecorded file when the timings record no tests at all.
 UNKNOWN_TEST_SECONDS = 0.1
@@ -114,20 +115,47 @@ def _fixture_params(module: ast.Module, constants: dict[str, int]) -> dict[str, 
             continue
         for decorator in node.decorator_list:
             call = _decorator_call(decorator, "fixture")
-            for keyword in call.keywords if call else []:
-                count = _case_count(keyword.value, constants) if keyword.arg == "params" else None
-                if count:
-                    params[node.name] = count
+            keywords = {keyword.arg: keyword.value for keyword in call.keywords} if call else {}
+            count = _case_count(keywords.get("params"), constants)
+            name = keywords.get("name")
+            if count:
+                params[name.value if isinstance(name, ast.Constant) else node.name] = count
     return params
 
 
 def _is_test_class(node: ast.ClassDef) -> bool:
-    """A ``Test`` class, or a ``unittest.TestCase`` subclass, which pytest collects by any name."""
+    """A ``Test`` class, or a ``unittest.TestCase`` subclass, which pytest collects by any name.
+
+    pytest skips a ``Test`` class that defines ``__init__``, and any class setting
+    ``__test__ = False``.
+    """
+    for statement in node.body:
+        if isinstance(statement, ast.FunctionDef) and statement.name == "__init__":
+            return False
+        if (
+            isinstance(statement, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "__test__" for t in statement.targets)
+            and isinstance(statement.value, ast.Constant)
+            and not statement.value.value
+        ):
+            return False
     bases = [
         base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
         for base in node.bases
     ]
     return node.name.startswith("Test") or any(base.endswith("TestCase") for base in bases)
+
+
+def _nested_bodies(node: ast.stmt) -> list[list[ast.stmt]]:
+    """The blocks of an ``if``, ``try`` or ``with`` statement, whose definitions pytest sees."""
+    if isinstance(node, ast.If):
+        return [node.body, node.orelse]
+    if isinstance(node, (ast.Try, ast.TryStar)):
+        handlers = [handler.body for handler in node.handlers]
+        return [node.body, *handlers, node.orelse, node.finalbody]
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return [node.body]
+    return []
 
 
 def _defined_tests(
@@ -139,13 +167,17 @@ def _defined_tests(
             "test"
         ):
             cases = _parametrize_cases(node.decorator_list, constants)
-            for argument in node.args.args:
+            arguments = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+            for argument in arguments:
                 cases *= fixtures.get(argument.arg, 1)
             count += cases
         elif isinstance(node, ast.ClassDef) and _is_test_class(node):
             count += _defined_tests(node.body, constants, fixtures) * _parametrize_cases(
                 node.decorator_list, constants
             )
+        else:
+            for block in _nested_bodies(node):
+                count += _defined_tests(block, constants, fixtures)
     return count
 
 
@@ -177,7 +209,7 @@ def unrecorded_seconds(files: list[str], times: dict) -> dict[str, float]:
     seconds = sum(seconds for seconds, _ in recorded.values())
     tests = sum(count for _, count in recorded.values())
     per_test = seconds / tests if seconds and tests else UNKNOWN_TEST_SECONDS
-    return {path: max(defined_tests(path), 1) * per_test for path in unknown}
+    return {path: max(defined_tests(path) * per_test, UNKNOWN_FILE_SECONDS) for path in unknown}
 
 
 def plan(
