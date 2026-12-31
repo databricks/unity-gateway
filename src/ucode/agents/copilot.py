@@ -539,6 +539,8 @@ class CopilotModel:
     served_model: str | None = field(default=None, compare=False)
     # Offered because of its listing, not its name. Never a session's default over another model.
     from_listing: bool = field(default=False, compare=False)
+    # The listing says the model takes images. Copilot drops images, tool results' too, otherwise.
+    image_input: bool = field(default=False, compare=False)
 
     @property
     def catalog_name(self) -> str:
@@ -638,9 +640,20 @@ def build_copilot_catalog(
     entries = list(entries)
     pairs = ((e, ()) if isinstance(e, str) else (e.id, e.api_types) for e in entries)
     listed = {*listed, *_tool_calling_chat_models(entries)}
-    return build_catalog(
+    catalog = build_catalog(
         pairs, listed=listed, anthropic_route=anthropic_route, provider_types=provider_types
     )[0]
+    return with_image_input(catalog, _image_input_models(entries))
+
+
+def _image_input_models(entries: Iterable[ModelServiceEntry | str]) -> set[str]:
+    """The ids whose listing says the model takes images."""
+    return {entry.id for entry in entries if not isinstance(entry, str) and entry.image_input}
+
+
+def with_image_input(catalog: list[CopilotModel], models: Collection[str]) -> list[CopilotModel]:
+    """``catalog`` with the models in ``models`` marked as taking images."""
+    return [replace(model, image_input=True) if model.id in models else model for model in catalog]
 
 
 def _without_registry_prefix(model: str) -> str:
@@ -832,9 +845,11 @@ def catalog_from_listings(
     None when none answered, so the caller keeps the saved catalog; an empty catalog when they
     answered with nothing Copilot can use."""
     listed = list(entries or ())
-    gateway_models = [
-        m for m in (gateway_catalog(gateway) if gateway else []) if not is_open_model(m.id)
-    ]
+    # The Anthropic-route listing doesn't say which models take images; the UC listing does.
+    gateway_models = with_image_input(
+        [m for m in (gateway_catalog(gateway) if gateway else []) if not is_open_model(m.id)],
+        _image_input_models(listed),
+    )
     # A Gemini model the gateway lists on the Anthropic route is servable there, whatever its UC
     # entry declares.
     catalog = build_copilot_catalog(listed, anthropic_route={m.id for m in gateway_models})
@@ -878,6 +893,7 @@ def catalog_state(models: list[CopilotModel]) -> dict:
     return {
         "models": [model.id for model in models],
         "limits": {model.id: list(model.listed_limits) for model in models if model.listed_limits},
+        "image_input": [model.id for model in models if model.image_input],
         "discovered_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
@@ -1010,14 +1026,20 @@ def copilot_catalog(state: dict) -> list[CopilotModel]:
     GPT discovery lists."""
     saved = state.get(CATALOG_STATE_KEY)
     limits = _saved_limits(saved.get("limits")) if isinstance(saved, dict) else {}
+    images = set(_string_list(saved.get("image_input"))) if isinstance(saved, dict) else set()
     static = catalog_from_discovery(_string_list(state.get("copilot_static_models")), state)
     if static:
-        return [replace(model, listed_limits=limits.get(model.id)) for model in static]
+        return with_image_input(
+            [replace(model, listed_limits=limits.get(model.id)) for model in static], images
+        )
     if isinstance(saved, dict):
-        return [
-            replace(model, listed_limits=limits.get(model.id))
-            for model in catalog_from_discovery(discovered_models(state), state)
-        ]
+        return with_image_input(
+            [
+                replace(model, listed_limits=limits.get(model.id))
+                for model in catalog_from_discovery(discovered_models(state), state)
+            ],
+            images,
+        )
     claude_models = state.get("claude_models")
     legacy = list(claude_models.values()) if isinstance(claude_models, dict) else []
     return build_copilot_catalog([*_string_list(legacy), *_string_list(state.get("codex_models"))])
@@ -1227,8 +1249,13 @@ def render_providers_config(
             entry["modelId"] = catalog_id
         if limits := catalog_model_limits(model):
             entry["maxPromptTokens"], entry["maxOutputTokens"] = limits
+        supports: dict[str, Any] = {}
         if efforts := reasoning_efforts(model):
-            entry["capabilities"] = {"supports": reasoning_effort_supports(efforts)}
+            supports |= reasoning_effort_supports(efforts)
+        if model.image_input:
+            supports["vision"] = True
+        if supports:
+            entry["capabilities"] = {"supports": supports}
         models.append(entry)
     return {"providers": providers, "models": models}
 

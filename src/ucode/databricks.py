@@ -2916,12 +2916,13 @@ class ModelServiceEntry:
 
     ``api_types`` is advisory: the gateway serves some models on routes they don't list, so callers
     use it to exclude non-chat models. It picks a route only for a model of no known family that the
-    user named (Pi). ``tool_calling`` is whether the listing says the model can call tools, or None
-    when it doesn't say."""
+    user named (Pi). ``tool_calling`` and ``image_input`` are whether the listing says the model
+    can call tools and take images, or None when it doesn't say."""
 
     id: str
     api_types: tuple[str, ...] = ()
     tool_calling: bool | None = None
+    image_input: bool | None = None
 
 
 def _model_service_api_types(service: dict, field: str = "supported_api_types") -> tuple[str, ...]:
@@ -2931,10 +2932,14 @@ def _model_service_api_types(service: dict, field: str = "supported_api_types") 
     return tuple(t for t in api_types if isinstance(t, str))
 
 
-def _model_service_tool_calling(service: dict) -> bool | None:
+def _model_service_capability(service: dict, name: str) -> bool | None:
     capabilities = service.get("capabilities")
-    value = capabilities.get("function_calling") if isinstance(capabilities, dict) else None
+    value = capabilities.get(name) if isinstance(capabilities, dict) else None
     return value if isinstance(value, bool) else None
+
+
+def _model_service_tool_calling(service: dict) -> bool | None:
+    return _model_service_capability(service, "function_calling")
 
 
 def _model_service_id(service: dict, *, parent_schema: str | None = None) -> str | None:
@@ -3200,6 +3205,7 @@ def list_model_service_entries(
                         model_id,
                         _model_service_api_types(service),
                         _model_service_tool_calling(service),
+                        _model_service_capability(service, "image_input"),
                     )
         page_token = data.get("next_page_token") or None
         if not page_token:
@@ -3335,6 +3341,7 @@ def _fetch_gateway_model_entries(
                 model_id,
                 _model_service_api_types(model, "api_types"),
                 _model_service_tool_calling(model),
+                _model_service_capability(model, "image_input"),
             )
     if not entries:
         return [], "Unity Gateway model listing returned no models"

@@ -1026,6 +1026,28 @@ class TestDiscoverModelServices:
         ):
             assert [entry.tool_calling for entry in entries] == [expected]
 
+    @pytest.mark.parametrize(
+        ("capabilities", "expected"),
+        [({"image_input": True}, True), ({"image_input": False}, False), ({}, None)],
+    )
+    def test_entries_say_whether_the_model_takes_images(self, monkeypatch, capabilities, expected):
+        service = {**_model_service("system.ai.claude-haiku-5-5"), "capabilities": capabilities}
+        listed = {"query_name": "system.ai.claude-haiku-5-5", "capabilities": capabilities}
+        monkeypatch.setattr(
+            db_mod,
+            "_get_model_services_page",
+            lambda url, token: ({"model_services": [service]}, None),
+        )
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kwargs: ({"data": [listed]}, None)
+        )
+
+        for entries, _ in (
+            db_mod.list_model_service_entries(WS, "token"),
+            db_mod.list_gateway_model_entries(WS, "token"),
+        ):
+            assert [entry.image_input for entry in entries] == [expected]
+
     def test_failed_listing_is_not_cached(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_get_model_services_page", lambda url, token: (None, "HTTP 503")
