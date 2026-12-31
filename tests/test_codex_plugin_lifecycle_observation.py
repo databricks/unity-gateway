@@ -551,3 +551,456 @@ def test_module_scan_cannot_read_seventeenth_or_nonpublic_source(tmp_path, monke
     assert report["module_capture"]["uncaptured_modules"] == ["P27Z"]
     assert report["module_capture"]["scan_complete"] is False
     assert "private_value" not in json.dumps(report)
+
+
+def canonical_asar(header, payload=b"", *, json_bytes=None):
+    raw = (
+        json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode()
+        if json_bytes is None
+        else json_bytes
+    )
+    padding = b"\0" * (-len(raw) % 4)
+    header_payload = len(raw).to_bytes(4, "little", signed=True) + raw + padding
+    header_pickle = len(header_payload).to_bytes(4, "little") + header_payload
+    return (
+        (4).to_bytes(4, "little")
+        + len(header_pickle).to_bytes(4, "little")
+        + header_pickle
+        + payload
+    )
+
+
+def public_loader_body(property_source=b"{525659:'chunk-hash'}", *, rpc_count=14):
+    return (
+        b"// public source\n"
+        + b" " * 20000
+        + b'"plugin/install";' * (6 if rpc_count == 14 else 8)
+        + b'"plugin/installed";' * 8
+        + b"var modules={fGFs(e,t,n){}};var hashes="
+        + property_source
+        + b";"
+    )
+
+
+def write_loader_asar(resources, body, *, extras=None, filename="app.asar"):
+    contents = {**(extras or {}), "public/loader.js": body}
+    header = {"files": {}}
+    payload = b""
+    for name, data in contents.items():
+        parent = header
+        parts = name.split("/")
+        for part in parts[:-1]:
+            parent = parent["files"].setdefault(part, {"files": {}})
+        parent["files"][parts[-1]] = {"offset": str(len(payload)), "size": len(data)}
+        payload += data
+    archive = canonical_asar(header, payload)
+    path = resources / filename
+    path.write_bytes(archive)
+    return path, len(archive) - len(body)
+
+
+@pytest.mark.parametrize(
+    "spelling", [b"525659", b"'525659'", b'"525659"'], ids=["decimal", "single", "double"]
+)
+def test_canonical_asar_observes_only_one_unresolved_chunk_property_in_remaining_slot(
+    tmp_path, monkeypatch, spelling
+):
+    import mmap
+
+    bundle, resources = resources_for(tmp_path)
+    body = "// public π 😀\n".encode() + public_loader_body(
+        b"{" + spelling + b":'chunk-hash'}"
+    ).replace(b" " * 20000, b"")
+    path, entry_start = write_loader_asar(
+        resources,
+        body,
+        extras={
+            "private.json": b"{525659:'private-sentinel'}",
+            "unanchored.js": b"{525659:'unanchored-sentinel'}",
+        },
+    )
+    original_open, original_map = Path.open, mmap.mmap
+    opens, maps = [], []
+
+    def observed_open(candidate, *args, **kwargs):
+        assert candidate == path
+        opens.append(candidate)
+        return original_open(candidate, *args, **kwargs)
+
+    def observed_map(*args, **kwargs):
+        maps.append(args[1])
+        return original_map(*args, **kwargs)
+
+    # Observe real file/mmap boundaries; archive members must never be opened or remapped.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observed_open)
+        boundary.setattr(mmap, "mmap", observed_map)
+        report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    [candidate] = source["loader_observations"]
+    assert opens == [path]
+    assert maps == [path.stat().st_size]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["asar_header"]["excluded_non_js"] == 1
+    assert (
+        len(source["references"])
+        + len(source["module_observations"])
+        + len(source["loader_observations"])
+        == 16
+    )
+    assert candidate["offset"] == entry_start + body.index(spelling + b":")
+    assert candidate["context_start"] == entry_start
+    assert candidate["context"] == body.decode("utf-8")
+    assert candidate["context_utf8_lossless"] is True
+    assert candidate["context_start"] + candidate["context_bytes"] <= entry_start + len(body)
+    assert candidate["context_bytes"] <= 32768 + len(spelling)
+    assert candidate["entry"] == {
+        "status": "packed_js",
+        "relative_path": "public/loader.js",
+        "offset": entry_start,
+        "size": len(body),
+    }
+    assert candidate["reference_kind"] == "public_chunk_property_candidate"
+    assert candidate["lexical_context_verified"] is False
+    assert candidate["mapping_resolved"] is False
+    assert "private-sentinel" not in json.dumps(source["loader_observations"])
+    assert "unanchored-sentinel" not in json.dumps(source["loader_observations"])
+    assert report["loader_capture"]["candidate_count"] == 1
+    assert report["loader_capture"]["captured_count"] == 1
+    assert report["loader_capture"]["status"] == "unresolved"
+
+
+def test_full_observation_budget_keeps_loader_candidate_counts_without_context(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_loader_asar(resources, public_loader_body(rpc_count=16))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert len(source["references"]) == 16
+    assert source["loader_observations"] == []
+    assert report["loader_capture"]["candidate_count"] == 1
+    assert report["loader_capture"]["budget_omitted"] is True
+    assert report["loader_capture"]["omitted_candidates"] == 1
+    assert report["loader_capture"]["mapping_resolved"] is False
+
+
+@pytest.mark.parametrize("layout", ["same-entry", "separate-sources"])
+def test_multiple_property_candidates_never_choose_first_context(tmp_path, layout):
+    bundle, resources = resources_for(tmp_path)
+    body = public_loader_body(
+        b"{525659:'first',525659:'second'}" if layout == "same-entry" else b"{525659:'first'}"
+    )
+    write_loader_asar(resources, body)
+    if layout == "separate-sources":
+        write_loader_asar(resources, public_loader_body(), filename="second.asar")
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["loader_capture"]["candidate_count"] == 2
+    assert report["loader_capture"]["duplicate_candidates"] is True
+    assert report["loader_capture"]["captured_count"] == 0
+    assert report["loader_capture"]["omitted_candidates"] == 2
+    assert all(source["loader_observations"] == [] for source in report["sources"])
+
+
+def test_property_near_ids_escaped_computed_numeric_forms_and_calls_are_not_candidates(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    bad = b"{x525659:0,5256590:0,0525659:0,-525659:0,525659.0:0,5.25659e5:0,0x8055b:0,'525659x':0,\"525659':0,[525659]:0};n.e(525659);"
+    write_loader_asar(resources, public_loader_body(bad))
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["loader_capture"]["candidate_count"] == 0
+    assert report["loader_capture"]["absent_in_scanned_ranges"] is True
+    assert report["sources"][0]["loader_observations"] == []
+
+
+@pytest.mark.parametrize(
+    "source", [b"'text {525659:0}'", b"/* {525659:0} */"], ids=["string-shaped", "comment-shaped"]
+)
+def test_property_shaped_text_remains_lexically_unverified(tmp_path, source):
+    bundle, resources = resources_for(tmp_path)
+    write_loader_asar(resources, public_loader_body(source))
+    report = bundled_plugin_lifecycle(bundle)
+    [candidate] = report["sources"][0]["loader_observations"]
+    assert report["loader_capture"]["candidate_count"] == 1
+    assert candidate["lexical_context_verified"] is False
+    assert candidate["mapping_resolved"] is False
+    assert report["loader_capture"]["status"] == "unresolved"
+
+
+@pytest.mark.parametrize(
+    "kind,reason",
+    [
+        ("size-pickle", "unsupported_framing"),
+        ("header-payload", "unsupported_framing"),
+        ("negative-string", "unsupported_framing"),
+        ("padding", "unsupported_framing"),
+        ("truncated", "header_incomplete"),
+        ("utf8", "header_json"),
+        ("duplicate-json", "duplicate_json_key"),
+        ("nonfinite-json", "header_json"),
+        ("header-cap", "header_limit"),
+    ],
+)
+def test_asar_framing_json_and_header_caps_fail_without_candidate_payload(tmp_path, kind, reason):
+    bundle, resources = resources_for(tmp_path)
+    raw = canonical_asar({"files": {}})
+    if kind == "size-pickle":
+        raw = b"\x00\x00\x00\x00" + raw[4:]
+    elif kind == "header-payload":
+        raw = raw[:8] + b"\x00\x00\x00\x00" + raw[12:]
+    elif kind == "negative-string":
+        raw = raw[:12] + (-1).to_bytes(4, "little", signed=True) + raw[16:]
+    elif kind == "padding":
+        raw = canonical_asar(None, json_bytes=b'{"files":{}} ')[:-1] + b"x"
+    elif kind == "truncated":
+        raw = raw[:-1]
+    elif kind == "utf8":
+        raw = canonical_asar(None, json_bytes=b"\xff")
+    elif kind == "duplicate-json":
+        raw = canonical_asar(None, json_bytes=b'{"files":{},"files":{}}')
+    elif kind == "nonfinite-json":
+        raw = canonical_asar(None, json_bytes=b'{"files":{},"value":NaN}')
+    else:
+        raw = canonical_asar(
+            {
+                "files": {
+                    "a.js": {
+                        "offset": "0",
+                        "size": 0,
+                        "integrity": {
+                            "algorithm": "SHA256",
+                            "hash": "x" * (1024 * 1024),
+                            "blockSize": 1,
+                            "blocks": [],
+                        },
+                    }
+                }
+            }
+        )
+    (resources / "app.asar").write_bytes(raw)
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"] == {"status": "unresolved", "reason": reason}
+    assert source["loader_observations"] == []
+    assert report["loader_capture"]["candidate_count"] is None
+    assert report["loader_capture"]["mapping_resolved"] is False
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("root-type", "header_schema"),
+        ("directory-type", "entry_schema"),
+        ("unknown-entry", "entry_schema"),
+        ("bool-size", "entry_schema"),
+        ("float-size", "entry_schema"),
+        ("negative-size", "entry_schema"),
+        ("numeric-offset", "entry_offset"),
+        ("nondecimal-offset", "entry_offset"),
+        ("leading-zero-offset", "entry_offset"),
+        ("outside-range", "entry_range"),
+        ("bad-executable", "entry_schema"),
+        ("bad-unpacked", "entry_schema"),
+        ("bad-unpacked-offset", "entry_offset"),
+        ("bad-integrity", "entry_schema"),
+        ("overlap", "entry_overlap"),
+    ],
+)
+def test_asar_entry_schema_and_ranges_are_validated_before_observation(tmp_path, case, reason):
+    bundle, resources = resources_for(tmp_path)
+    entry = {"offset": "0", "size": 1}
+    header = {"files": {"a.js": entry}}
+    if case == "root-type":
+        header = []
+    elif case == "directory-type":
+        header = {"files": []}
+    elif case == "unknown-entry":
+        entry["unknown"] = True
+    elif case == "bool-size":
+        entry["size"] = True
+    elif case == "float-size":
+        entry["size"] = 1.0
+    elif case == "negative-size":
+        entry["size"] = -1
+    elif case == "numeric-offset":
+        entry["offset"] = 0
+    elif case == "nondecimal-offset":
+        entry["offset"] = "1e0"
+    elif case == "leading-zero-offset":
+        entry["offset"] = "00"
+    elif case == "outside-range":
+        entry["size"] = 1000
+    elif case == "bad-executable":
+        entry["executable"] = 1
+    elif case == "bad-unpacked":
+        entry["unpacked"] = "yes"
+    elif case == "bad-unpacked-offset":
+        entry.update(unpacked=True, offset=True)
+    elif case == "bad-integrity":
+        entry["integrity"] = {"algorithm": "SHA256", "hash": "", "blockSize": True, "blocks": []}
+    else:
+        header["files"]["b.js"] = {"offset": "0", "size": 1}
+    (resources / "app.asar").write_bytes(canonical_asar(header, b"x"))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"]["reason"] == reason
+    assert source["loader_observations"] == []
+    assert report["loader_capture"]["candidate_count"] is None
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "..",
+        ".",
+        "/root.js",
+        "C:drive.js",
+        "\\\\host",
+        "x/y.js",
+        "x\\y.js",
+        "nul\0.js",
+        "control\n.js",
+        "\ud800.js",
+    ],
+    ids=[
+        "parent",
+        "dot",
+        "absolute",
+        "drive",
+        "unc",
+        "slash",
+        "backslash",
+        "nul",
+        "control",
+        "surrogate",
+    ],
+)
+def test_asar_unsafe_member_paths_are_never_projected(tmp_path, member):
+    bundle, resources = resources_for(tmp_path)
+    header = {"files": {member: {"offset": "0", "size": 1}}}
+    (resources / "app.asar").write_bytes(
+        canonical_asar(None, b"x", json_bytes=json.dumps(header).encode())
+    )
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"]["reason"] == "entry_path"
+    assert source["loader_observations"] == []
+    assert "relative_path" not in json.dumps(source["asar_header"])
+
+
+@pytest.mark.parametrize("length", [4096, 4097], ids=["at-path-cap", "over-path-cap"])
+def test_asar_member_path_byte_cap_uses_real_header(tmp_path, length):
+    bundle, resources = resources_for(tmp_path)
+    name = "a" * (length - 3) + ".js"
+    (resources / "app.asar").write_bytes(
+        canonical_asar({"files": {name: {"offset": "0", "size": 0}}})
+    )
+    report = bundled_plugin_lifecycle(bundle)
+    header = report["sources"][0]["asar_header"]
+    assert header["status"] == ("validated" if length == 4096 else "unresolved")
+    assert header["reason"] == (None if length == 4096 else "path_limit")
+
+
+@pytest.mark.parametrize("cap", ["nodes", "depth"])
+def test_asar_json_node_and_depth_caps_use_real_nested_header(tmp_path, cap):
+    bundle, resources = resources_for(tmp_path)
+    if cap == "nodes":
+        header = {
+            "files": {
+                "a.js": {
+                    "offset": "0",
+                    "size": 0,
+                    "integrity": {
+                        "algorithm": "SHA256",
+                        "hash": "",
+                        "blockSize": 1,
+                        "blocks": [""] * 20001,
+                    },
+                }
+            }
+        }
+    else:
+        header = {"files": {}}
+        node = header
+        for _ in range(32):
+            node["files"]["d"] = {"files": {}}
+            node = node["files"]["d"]
+    (resources / "app.asar").write_bytes(canonical_asar(header))
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["sources"][0]["asar_header"]["reason"] == (
+        "node_limit" if cap == "nodes" else "depth_limit"
+    )
+    assert report["sources"][0]["loader_observations"] == []
+
+
+def test_asar_excludes_link_unpacked_directory_and_non_js_payloads(tmp_path, monkeypatch):
+    bundle, resources = resources_for(tmp_path)
+    excluded = b"{525659:'excluded-payload'}"
+    body = public_loader_body()
+    header = {
+        "files": {
+            "private.json": {"offset": "0", "size": len(excluded)},
+            "link.js": {"link": "../never-open.js"},
+            "unpacked.js": {"size": 12, "unpacked": True},
+            "unpacked-directory": {
+                "unpacked": True,
+                "files": {"child.js": {"offset": "0", "size": 12}},
+            },
+            "loader.js": {"offset": str(len(excluded)), "size": len(body), "executable": False},
+        }
+    }
+    path = resources / "app.asar"
+    path.write_bytes(canonical_asar(header, excluded + body))
+    original_open = Path.open
+
+    def guarded_open(candidate, *args, **kwargs):
+        assert candidate == path
+        return original_open(candidate, *args, **kwargs)
+
+    # Excluded archive forms cannot lead to any filesystem member access.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", guarded_open)
+        report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"]["excluded_links"] == 1
+    assert source["asar_header"]["excluded_unpacked"] == 2
+    assert source["asar_header"]["excluded_non_js"] == 1
+    assert report["loader_capture"]["candidate_count"] == 1
+    assert "excluded-payload" not in json.dumps(source["loader_observations"])
+    assert "never-open" not in json.dumps(source["asar_header"])
+
+
+def test_asar_entry_requires_complete_prior_public_context_before_candidate_scan(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_loader_asar(resources, b"var hashes={525659:'unanchored'}")
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["sources"][0]["asar_header"]["status"] == "validated"
+    assert report["loader_capture"]["candidate_count"] is None
+    assert report["sources"][0]["loader_capture"]["reason"] == "no_prior_public_context"
+
+
+def test_loader_candidate_byte_and_source_limits_reuse_existing_mmap(tmp_path, monkeypatch):
+    bundle, resources = resources_for(tmp_path)
+    body = public_loader_body(b"{}")
+    header = {"files": {"loader.js": {"offset": "0", "size": BYTE_LIMIT + 100}}}
+    prefix = canonical_asar(header)
+    path = resources / "app.asar"
+    with path.open("wb") as stream:
+        stream.write(prefix + body)
+        stream.seek(BYTE_LIMIT - 3)
+        stream.write(b"{525659:'after-prefix'}")
+        stream.truncate(len(prefix) + BYTE_LIMIT + 100)
+    next_source = resources / "next.js"
+    next_source.write_bytes(public_loader_body())
+    original_open = Path.open
+
+    def guarded_open(candidate, *args, **kwargs):
+        assert candidate != next_source
+        return original_open(candidate, *args, **kwargs)
+
+    # The ASAR header and new scan must not reopen an exhausted source budget.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", guarded_open)
+        report = bundled_plugin_lifecycle(bundle)
+    assert sum(source["bytes_scanned"] for source in report["sources"]) == BYTE_LIMIT
+    assert report["loader_capture"]["candidate_count"] == 0
+    assert report["loader_capture"]["coverage_complete"] is False
+    assert report["sources"][1]["loader_observations"] == []
+    assert report["sources"][1]["loader_capture"]["scan_performed"] is False

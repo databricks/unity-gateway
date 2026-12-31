@@ -1,5 +1,6 @@
 """Read-only evidence for the pinned app's executable selection and child processes."""
 
+import json
 import mmap
 import os
 import re
@@ -28,6 +29,341 @@ _PLUGIN_DISCOVERY_LIMIT = 20_000
 _PLUGIN_MODULES = ("P27Z", "fGFs")
 _PLUGIN_MODULE_DEFINITION = re.compile(rb"(?<=[{},])(?P<module>P27Z|fGFs)\(e,t,n\)\{")
 _PLUGIN_MODULE_CONTEXT_AFTER = 32 * 1024
+
+
+_PLUGIN_CHUNK_KEY = re.compile(
+    rb"[{,][ \t\r\n]{0,64}(?P<key>525659|'525659'|\"525659\")[ \t\r\n]{0,64}:"
+)
+_PLUGIN_ASAR_HEADER_LIMIT = 1024 * 1024
+_PLUGIN_ASAR_NODE_LIMIT = 20_000
+_PLUGIN_ASAR_DEPTH_LIMIT = 64
+_PLUGIN_ASAR_PATH_LIMIT = 4096
+_PLUGIN_ASAR_SAFE_INTEGER = (1 << 53) - 1
+
+
+class _PluginAsarInvalid(Exception):
+    pass
+
+
+def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict]:
+    metadata = {"status": "unresolved", "reason": "header_incomplete"}
+    try:
+        if len(data) < 16:
+            raise _PluginAsarInvalid("header_incomplete")
+        payload = int.from_bytes(data[:4], "little")
+        header_size = int.from_bytes(data[4:8], "little")
+        if payload != 4 or header_size < 8 or header_size % 4:
+            raise _PluginAsarInvalid("unsupported_framing")
+        if header_size > _PLUGIN_ASAR_HEADER_LIMIT:
+            raise _PluginAsarInvalid("header_limit")
+        body_start = 8 + header_size
+        if body_start > size or body_start > len(data):
+            raise _PluginAsarInvalid("header_incomplete")
+        string_size = int.from_bytes(data[12:16], "little", signed=True)
+        if (
+            int.from_bytes(data[8:12], "little") != header_size - 4
+            or string_size < 0
+            or header_size != 8 + (string_size + 3) // 4 * 4
+            or any(data[16 + string_size : body_start])
+        ):
+            raise _PluginAsarInvalid("unsupported_framing")
+
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise _PluginAsarInvalid("duplicate_json_key")
+                result[key] = value
+            return result
+
+        def invalid_constant(_value):
+            raise _PluginAsarInvalid("header_json")
+
+        try:
+            header = json.loads(
+                data[16 : 16 + string_size].decode("utf-8"),
+                object_pairs_hook=unique_object,
+                parse_constant=invalid_constant,
+            )
+        except (ValueError, UnicodeError, RecursionError):
+            raise _PluginAsarInvalid("header_json") from None
+        pending = [(header, 0)]
+        nodes = 0
+        while pending:
+            value, depth = pending.pop()
+            nodes += 1
+            if depth > _PLUGIN_ASAR_DEPTH_LIMIT:
+                raise _PluginAsarInvalid("depth_limit")
+            children = (
+                value.values()
+                if isinstance(value, dict)
+                else value
+                if isinstance(value, list)
+                else ()
+            )
+            if nodes + len(pending) + len(children) > _PLUGIN_ASAR_NODE_LIMIT:
+                raise _PluginAsarInvalid("node_limit")
+            pending.extend((child, depth + 1) for child in children)
+        if not isinstance(header, dict) or set(header) != {"files"}:
+            raise _PluginAsarInvalid("header_schema")
+        pending = [("", header, False)]
+        packed = []
+        links = unpacked = 0
+        while pending:
+            path, entry, inherited_unpacked = pending.pop()
+            if not isinstance(entry, dict):
+                raise _PluginAsarInvalid("entry_schema")
+            if "link" in entry:
+                if (
+                    set(entry) != {"link"}
+                    or not isinstance(entry["link"], str)
+                    or not entry["link"]
+                ):
+                    raise _PluginAsarInvalid("entry_schema")
+                links += 1
+                continue
+            if "unpacked" in entry and type(entry["unpacked"]) is not bool:
+                raise _PluginAsarInvalid("entry_schema")
+            excluded = inherited_unpacked or entry.get("unpacked", False)
+            if "files" in entry:
+                if set(entry) - {"files", "unpacked"} or not isinstance(entry["files"], dict):
+                    raise _PluginAsarInvalid("entry_schema")
+                for name, child in entry["files"].items():
+                    relative = f"{path}/{name}" if path else name
+                    if (
+                        not name
+                        or name in {".", ".."}
+                        or any(char in name for char in "/\\:")
+                        or any(
+                            ord(char) < 32 or ord(char) == 127 or 0xD800 <= ord(char) <= 0xDFFF
+                            for char in name
+                        )
+                    ):
+                        raise _PluginAsarInvalid("entry_path")
+                    if len(relative.encode("utf-8")) > _PLUGIN_ASAR_PATH_LIMIT:
+                        raise _PluginAsarInvalid("path_limit")
+                    pending.append((relative, child, excluded))
+                continue
+            if (
+                set(entry) - {"offset", "size", "unpacked", "executable", "integrity"}
+                or type(entry.get("size")) is not int
+                or not 0 <= entry["size"] <= _PLUGIN_ASAR_SAFE_INTEGER
+                or "executable" in entry
+                and type(entry["executable"]) is not bool
+            ):
+                raise _PluginAsarInvalid("entry_schema")
+            if "integrity" in entry:
+                integrity = entry["integrity"]
+                if (
+                    not isinstance(integrity, dict)
+                    or set(integrity) != {"algorithm", "hash", "blockSize", "blocks"}
+                    or not isinstance(integrity["algorithm"], str)
+                    or not isinstance(integrity["hash"], str)
+                    or type(integrity["blockSize"]) is not int
+                    or not 0 < integrity["blockSize"] <= _PLUGIN_ASAR_SAFE_INTEGER
+                    or not isinstance(integrity["blocks"], list)
+                    or any(not isinstance(block, str) for block in integrity["blocks"])
+                ):
+                    raise _PluginAsarInvalid("entry_schema")
+            offset = entry.get("offset")
+            if (not excluded or "offset" in entry) and (
+                not isinstance(offset, str)
+                or re.fullmatch(r"0|[1-9][0-9]{0,15}", offset) is None
+                or int(offset) > _PLUGIN_ASAR_SAFE_INTEGER
+            ):
+                raise _PluginAsarInvalid("entry_offset")
+            if excluded:
+                unpacked += 1
+                continue
+            offset = int(offset)
+            start = body_start + offset
+            end = start + entry["size"]
+            if offset > _PLUGIN_ASAR_SAFE_INTEGER or not body_start <= start <= end <= size:
+                raise _PluginAsarInvalid("entry_range")
+            packed.append((path, start, end))
+        previous_end = body_start
+        for _path, start, end in sorted(packed, key=lambda item: (item[1], item[2])):
+            if start != end:
+                if start < previous_end:
+                    raise _PluginAsarInvalid("entry_overlap")
+                previous_end = end
+        javascript = [item for item in packed if item[0].endswith(".js")]
+        metadata.update(
+            status="validated",
+            reason=None,
+            header_bytes=header_size,
+            json_nodes=nodes,
+            packed_js_entries=len(javascript),
+            excluded_links=links,
+            excluded_unpacked=unpacked,
+            excluded_non_js=len(packed) - len(javascript),
+        )
+        return javascript, metadata
+    except _PluginAsarInvalid as error:
+        metadata["reason"] = error.args[0]
+        return [], metadata
+
+
+def _plugin_loader_capture() -> dict:
+    return {
+        "status": "unresolved",
+        "chunk_id": 525659,
+        "candidate_count": None,
+        "captured_count": 0,
+        "duplicate_candidates": False,
+        "budget_omitted": False,
+        "omitted_candidates": 0,
+        "scan_performed": False,
+        "coverage_complete": False,
+        "absent_in_scanned_ranges": False,
+        "lexical_context_verified": False,
+        "mapping_resolved": False,
+        "reason": "not_scanned",
+        "truncated": True,
+    }
+
+
+def _plugin_loader_references(
+    data: bytes | mmap.mmap, size: int, path: Path, prior: list, slots: int
+) -> dict:
+    capture = _plugin_loader_capture()
+    result = {"loader_observations": [], "loader_capture": capture}
+    if path.suffix == ".asar":
+        entries, metadata = _plugin_asar_entries(data, size)
+        result["asar_header"] = metadata
+        if metadata["status"] != "validated":
+            capture["reason"] = "asar_header_unresolved"
+            return result
+    else:
+        entries = [(None, 0, size)]
+        result["asar_header"] = {"status": "not_applicable"}
+    eligible = [
+        entry
+        for entry in entries
+        if any(
+            entry[1] <= ref["context_start"]
+            and ref["context_start"] + ref["context_bytes"] <= entry[2]
+            for ref in prior
+        )
+    ]
+    if not eligible:
+        capture["reason"] = "no_prior_public_context"
+        return result
+    count = 0
+    candidate = None
+    for entry in eligible:
+        for match in _PLUGIN_CHUNK_KEY.finditer(data, entry[1], min(entry[2], len(data))):
+            count += 1
+            if count == 1:
+                candidate = (entry, match.start("key"), match.end("key"))
+    complete = len(data) == size and len(eligible) == len(entries)
+    capture.update(
+        candidate_count=count,
+        duplicate_candidates=count > 1,
+        budget_omitted=count == 1 and slots == 0,
+        omitted_candidates=count,
+        scan_performed=True,
+        coverage_complete=complete,
+        absent_in_scanned_ranges=count == 0,
+        reason="duplicate_candidates"
+        if count > 1
+        else "observation_budget"
+        if count and not slots
+        else "absent_in_scanned_ranges"
+        if not count
+        else "candidate_observed",
+    )
+    if count == 1 and slots:
+        (name, entry_start, entry_end), offset, key_end = candidate
+        start = max(entry_start, offset - _PLUGIN_CONTEXT_SIDE)
+        end = min(entry_end, len(data), key_end + _PLUGIN_CONTEXT_SIDE)
+        raw = data[start:end]
+        text = raw.decode("utf-8", errors="replace")
+        observation = {
+            "reference_kind": "public_chunk_property_candidate",
+            "chunk_id": 525659,
+            "key_spelling": "single_quoted"
+            if data[offset] == 39
+            else "double_quoted"
+            if data[offset] == 34
+            else "decimal",
+            "offset": offset,
+            "context_start": start,
+            "context_bytes": end - start,
+            "context": text,
+            "context_truncated": start > entry_start or end < entry_end,
+            "context_utf8_lossless": text.encode("utf-8") == raw,
+            "lexical_context_verified": False,
+            "mapping_resolved": False,
+            "entry": {
+                "status": "packed_js",
+                "relative_path": name,
+                "offset": entry_start,
+                "size": entry_end - entry_start,
+            }
+            if name is not None
+            else {"status": "standalone_js"},
+        }
+        result["loader_observations"].append(observation)
+        capture.update(captured_count=1, omitted_candidates=0)
+    capture["truncated"] = (
+        not complete
+        or capture["omitted_candidates"] > 0
+        or any(item["context_truncated"] for item in result["loader_observations"])
+    )
+    return result
+
+
+def _plugin_loader_summary(report: dict) -> dict:
+    capture = _plugin_loader_capture()
+    sources = report["sources"]
+    observed = [
+        source["loader_capture"] for source in sources if source["loader_capture"]["scan_performed"]
+    ]
+    count = sum(item["candidate_count"] for item in observed)
+    if count > 1:
+        for source in sources:
+            source["loader_observations"] = []
+            local = source["loader_capture"]
+            if local["scan_performed"] and local["candidate_count"]:
+                local.update(
+                    captured_count=0,
+                    omitted_candidates=local["candidate_count"],
+                    duplicate_candidates=True,
+                    reason="duplicate_candidates",
+                    truncated=True,
+                )
+    captured = sum(len(source["loader_observations"]) for source in sources)
+    complete = bool(
+        report["resource_status"] == "available"
+        and not report["source_limit_reached"]
+        and not report["discovery_truncated"]
+        and not report["linked_entries_skipped"]
+        and not report["discovery_errors"]
+        and len(observed) == len(sources)
+        and all(item["coverage_complete"] for item in observed)
+    )
+    capture.update(
+        candidate_count=count if observed else None,
+        captured_count=captured,
+        duplicate_candidates=count > 1,
+        budget_omitted=any(item["budget_omitted"] for item in observed),
+        omitted_candidates=count - captured,
+        scan_performed=bool(observed),
+        coverage_complete=complete,
+        absent_in_scanned_ranges=bool(observed) and count == 0,
+        reason="not_scanned"
+        if not observed
+        else "duplicate_candidates"
+        if count > 1
+        else "candidate_observed"
+        if captured
+        else "observation_budget"
+        if count
+        else "absent_in_scanned_ranges",
+        truncated=not complete or any(item["truncated"] for item in observed),
+    )
+    return capture
 
 
 def _plugin_module_capture() -> dict:
@@ -147,6 +483,9 @@ def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> 
         "references_omitted": False,
         "module_observations": [],
         "module_capture": _plugin_module_capture(),
+        "loader_observations": [],
+        "loader_capture": _plugin_loader_capture(),
+        "asar_header": {"status": "unresolved", "reason": "not_scanned"},
     }
     try:
         current = path
@@ -209,6 +548,14 @@ def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> 
                             - sum(len(items) for items in references.values()),
                         )
                     )
+                    prior = [item for items in references.values() for item in items] + report[
+                        "module_observations"
+                    ]
+                    report.update(
+                        _plugin_loader_references(
+                            data, info.st_size, path, prior, _PLUGIN_REFERENCE_LIMIT - len(prior)
+                        )
+                    )
         else:
             report["module_observations"], report["module_capture"] = _plugin_module_references(
                 b"", info.st_size, _PLUGIN_REFERENCE_LIMIT
@@ -240,6 +587,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         "discovery_errors": 0,
         "truncated": False,
         "module_capture": _plugin_module_capture(),
+        "loader_capture": _plugin_loader_capture(),
     }
     resources = bundle / "Contents/Resources" if resources is None else resources
     try:
@@ -334,6 +682,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         scan_complete=complete,
         truncated=not complete or any(source["truncated"] for source in sources),
     )
+    report["loader_capture"] = _plugin_loader_summary(report)
     return report
 
 

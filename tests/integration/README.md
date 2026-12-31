@@ -2610,6 +2610,25 @@ limit per source. Duplicate definitions are counted and left uncaptured within a
 source; cross-source duplicates are also explicit. Absent-in-scan, incomplete,
 budget-omitted and context-truncated states never imply a resolved definition,
 visible setup completion or readiness. No journey call or action changes.
+The `fGFs` factory was subsequently observed to hold announcement state; it does
+not itself schedule installs or provide a completion barrier. A further additive
+observation targets only decimal or quoted object-property-shaped `525659` keys.
+A unique candidate may use one slot left after existing RPC/module captures under
+the same combined 16-per-source limit; duplicates or no budget retain no context.
+It remains lexically unverified and mapping-unresolved, with no filename selection
+or loader execution. ASAR entry addressing uses only the canonical subset of the
+immutable official [archive format](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L324-L447)
+and [Pickle implementation](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/pickle.ts#L120-L229).
+The header is limited to 1 MiB, its JSON to 20,000 nodes/depth 64 and member paths
+to 4,096 UTF-8 bytes. Strict types, duplicate-key/path/range/overlap checks precede
+new candidate scanning. Only packed `.js` ranges containing a complete previously
+captured public context qualify; links, unpacked entries and other payloads are
+excluded. The one excerpt is clipped to its member and the existing prefix, with
+at most 16 KiB on each side of the key. Only its validated relative entry identity
+and numeric range may be projected. No extra open/map, outside-prefix read,
+archive extraction or `P27Z` payload capture is added. Unknown coverage and
+unsupported actual archives stay explicit. This is preparation for source review,
+not a native readiness/settings repair or a baseline change.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

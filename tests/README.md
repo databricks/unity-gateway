@@ -161,13 +161,25 @@ and source/context/shared-byte caps. Capture remains unresolved even when both
 literals are present; it establishes no UI control, callsite binding or readiness.
 It leaves executable-selection diagnostics and all native journey assertions unchanged.
 The same report additionally observes only exact compiled factory definitions for
-`P27Z` (public onboarding content) and `fGFs` (announcement scheduling). RPC
+`P27Z` (public onboarding content) and `fGFs` (announcement state). RPC
 captures keep priority within a combined limit of 16 observations per source;
 modules get at most one slot each from the remainder. Real-file cases cover
 factory/import/call distinctions, duplicate definitions, full RPC-budget refusal,
 UTF-8 offsets and following-context/source/byte limits. Duplicate definitions are
 counted without selecting a binding. Missing, incomplete and omitted evidence
 stays explicit; both module summaries and observations remain unresolved.
+An additional chunk `525659` property-shaped candidate can use only a slot left
+after RPC/module observations, with at most one excerpt globally when unique in
+scanned eligible ranges. It never resolves a loader binding or chooses a filename.
+Canonical ASAR metadata follows the immutable official
+[disk reader/writer](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L324-L447)
+and [Pickle framing](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/pickle.ts#L120-L229).
+Real archive fixtures cover strict UTF-8/JSON/schema/path/range validation,
+header/node/depth caps, excluded link/unpacked/non-JavaScript payloads, duplicate
+candidates and unchanged observation priority. New archive context is clipped to
+validated packed JavaScript entries containing an existing public context and the
+existing mapped prefix. No members are opened/extracted; malformed or unsupported
+archives remain unresolved. Pinned archive compatibility is not proved locally.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

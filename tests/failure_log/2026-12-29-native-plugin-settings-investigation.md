@@ -34,9 +34,29 @@ can dismiss before background plugin installation, plus a path that waits for
 only one selected plugin while other installs continue separately. Neither is
 an all-plugin readiness criterion or proof of the settings writer. The same
 bounded report now observes only source-backed `P27Z` and `fGFs` factory
-definitions to resolve the missing onboarding/announcement scheduling code.
+definitions to inspect the missing onboarding code and announcement state.
 Existing RPC evidence keeps priority under the unchanged combined per-source
 observation cap. Definitions remain unresolved, duplicate and omitted evidence
 is explicit, and no setup/baseline/action/assertion change is made. Local real-file
 checks establish observation boundaries only; pinned collection and settings
 acceptance remain pending.
+
+December 31 chunk-mapping observation: the captured `fGFs` factory is only an
+announcement-state wrapper, not an install scheduler or completion signal.
+The still-missing onboarding factory must not be assigned a guessed filename or
+outside-prefix location. The same report now reserves at most one remaining
+observation for a unique property-shaped chunk `525659` candidate in validated
+public JavaScript. It remains lexically unverified and mapping-unresolved.
+Canonical ASAR framing is grounded in official immutable
+[`disk.ts`](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L324-L447)
+and [`pickle.ts`](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/pickle.ts#L120-L229).
+Bounded header/schema/path/range validation excludes link, unpacked and non-JS
+payloads; existing mmap/byte/source/reference limits and old evidence priority
+remain unchanged. Real-file tests establish parser/capture boundaries, not actual
+pinned compatibility, a visible setup criterion, settings acceptance or a fix.
+
+The observer's real-file regression also rejects a boolean optional offset on an
+excluded unpacked entry. The initial header validator accepted that malformed
+type while excluding its payload; the focused before check failed and the
+canonical type guard now rejects it. This is an observation-schema correction,
+not evidence about the native settings writer or readiness.
