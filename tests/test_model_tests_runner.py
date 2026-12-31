@@ -155,7 +155,10 @@ if args[0] == "codex":
     print(json.dumps({{"type": "item.completed", "item": item}}))
 else:
     stop = "max_tokens" if counting and mode == "cutoff" else "end_turn"
-    print(json.dumps({{"type": "result", "is_error": False, "result": answer, "stop_reason": stop}}))
+    result = {{"type": "result", "is_error": False, "result": answer, "stop_reason": stop}}
+    if counting and mode == "nostop":
+        del result["stop_reason"]
+    print(json.dumps(result))
 """
 
 
@@ -462,6 +465,11 @@ def test_streaming_passes_when_the_final_message_counts_to_the_end(launch, harne
             "The answer was whole, but the harness reported the stop reason 'max_tokens', not "
             "'end_turn'.",
         ),
+        (
+            "nostop",
+            None,
+            "The answer was whole, but the harness reported no stop reason, not 'end_turn'.",
+        ),
     ],
 )
 def test_streaming_fails_on_a_cut_off_answer_or_an_abnormal_stop(launch, mode, reason, error):
@@ -499,7 +507,9 @@ def test_stop_reason_is_the_last_one_reported_or_none():
 
     assert run.stop_reason(output, spec) == "length" and not run.normal_stop(output, spec)
     assert run.stop_reason(output, {}) is None
-    assert run.stop_reason('{"type": "text"}', spec) is None and run.normal_stop("", spec)
+    assert run.stop_reason('{"type": "text"}', spec) is None
+    # Only a harness with no stop rule passes without a reason.
+    assert not run.normal_stop('{"type": "text"}', spec) and run.normal_stop("", {})
 
 
 @posix_only

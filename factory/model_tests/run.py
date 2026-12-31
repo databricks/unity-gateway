@@ -892,9 +892,10 @@ def stop_reason(output: str, spec: dict) -> str | None:
 
 
 def normal_stop(output: str, spec: dict) -> bool:
-    """Whether the turn ended normally, as far as the harness says: no reason reported counts."""
-    reason = stop_reason(output, spec)
-    return reason is None or reason in spec["stop"]["normal"]
+    """Whether the turn ended normally by the harness's `stop` rule. Only a harness without a rule
+    passes without a reason: with one, a missing terminal event is a lost end, not a normal one."""
+    rule = spec.get("stop")
+    return not rule or stop_reason(output, spec) in rule["normal"]
 
 
 def fixed(work: Path) -> bool:
@@ -1549,6 +1550,11 @@ class Runner:
                 if counted < STREAM_COUNT:
                     attempt["error"] = (
                         f"The final message counted from 1 to {counted} of {STREAM_COUNT}."
+                    )
+                elif attempt["stop_reason"] is None:
+                    attempt["error"] = (
+                        f"The answer was whole, but the harness reported no stop reason, not "
+                        f"{' or '.join(map(repr, normal))}."
                     )
                 else:
                     attempt["error"] = (

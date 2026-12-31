@@ -142,9 +142,10 @@ Every attempt starts from a fresh home and folder.
   so its `multi_turn` stays `NOT RUN` and its reason says so.
 - `streaming`: the agent replies with the numbers from 1 to 300, an answer long enough to arrive in
   many pieces. It passes when the final message holds the whole run 1 to 300 in order and the stop
-  reason the harness reports, by its `stop` rule, is a normal end. A harness that reports no stop
-  reason (Codex, Copilot and Antigravity) is judged on the answer alone. Each try records `stop_reason`, `null`
-  when none was reported. The check reads what the harness prints, not the stream on the wire.
+  reason the harness reports, by its `stop` rule, is a normal end. A harness with a `stop` rule
+  that reports no stop reason fails, since a lost terminal event isn't a normal end. A harness with
+  no rule (Codex, Copilot and Antigravity) is judged on the answer alone. Each try records
+  `stop_reason`, `null` when none was reported. The check reads what the harness prints, not the stream on the wire.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
   `notebook.ipynb`. It passes when the cell holds the requested source. Each try records
@@ -249,7 +250,8 @@ run the agent and read its output:
   `{"where": {path: value}, "text": path}`; paths are dotted, and a content list's text parts are
   joined.
 - `stop` (optional): where the agent reports why its last turn ended, for `streaming`:
-  `{"where": {path: value}, "reason": path, "normal": [reason, ...]}`. The last match counts.
+  `{"where": {path: value}, "reason": path, "normal": [reason, ...]}`. The last match counts, and
+  no match fails the check.
 - `errors`: the same kind of rules, for error messages only. If the last match is an error, the launch
   failed, even if the agent exits 0.
 - `direct`: a small request shaped like the agent's own, sent straight to the gateway after a failure.
