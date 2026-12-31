@@ -904,7 +904,7 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "one\ntwo | three"}
 
     assert run.summary([row]).splitlines()[2:] == [
-        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
+        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
     ]
 
 
@@ -3360,7 +3360,7 @@ def test_a_blocked_prompt_summary_has_its_own_column():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "ok"}
 
     assert run.summary([row]).splitlines()[0] == (
-        "| Model | Status | Prompt | Tool call | Multi-turn | Blocked prompt | Reason |"
+        "| Model | Status | Prompt | Tool call | Multi-turn | Streaming | Blocked prompt | Reason |"
     )
 
 
