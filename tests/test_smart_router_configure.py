@@ -89,6 +89,10 @@ def test_configure_router_honors_parent_scope_and_refuses_read_only(monkeypatch)
     assert observed == [True]
 
 
+# CI sets FORCE_COLOR, and Rich then splits "--profile" with ANSI codes.
+_PLAIN_TERMINAL = {"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": None}
+
+
 @pytest.mark.parametrize(
     "selector",
     [
@@ -110,7 +114,9 @@ def test_configure_router_rejects_workspace_selector_before_changing_state(
     before = state.load_state()
     for name in ("interactive", "change", "status"):
         monkeypatch.setattr(controls, name, lambda *a, **kw: pytest.fail("controls ran"))
-    result = CliRunner().invoke(cli.app, ["configure", *selector, "smart-router", *action])
+    result = CliRunner().invoke(
+        cli.app, ["configure", *selector, "smart-router", *action], env=_PLAIN_TERMINAL
+    )
     assert result.exit_code == 2, result.output
     assert selector[0] in result.output
     assert state.load_state() == before
