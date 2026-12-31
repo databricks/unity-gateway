@@ -2724,6 +2724,33 @@ observations, with incomplete overall coverage. All format/source/context limits
 I/O, normal UI flow, single baseline, first sends and acceptance assertions stay
 unchanged. Local synthetic before/after tests establish this observer correction,
 not actual pinned index validity, loader mapping or native settings acceptance.
+The report also adds an always-unresolved public entry-prefix observation. Its
+only selector is the exact known quote-constrained
+`n.e(525659).then(n.bind(n, same-quoted P27Z))` text inside ORIGINAL exported RPC
+byte windows of the same map. It does not search modules, other source regions
+or another member. Absolute byte offsets deduplicate overlapping contexts, even
+when decoding a context began mid-UTF8. A unique observed anchor must associate
+with one logical validated packed JS entry enclosing a complete supporting
+context; duplicate aliases and incomplete/unvalidated associations yield no prefix.
+The optional prefix starts at that entry's absolute offset, clipped to entry/map
+and32KiB, and follows all old RPC/module/loader priorities under the combined16
+observations/source limit. At most one provisional prefix window is read globally;
+later source ambiguity discards only its additive observation and never reads a
+later candidate prefix. Global identity is source+byte offset, not offset alone.
+A strict UTF-8 decode failure records fixed metadata and no excerpt without a retry.
+New source `entry_prefix_observations`/`entry_prefix_capture` fields and root summary
+record scoped counts, support indices, validated relative entry/range, prefix
+limits and ambiguity/omission/truncation states. `support_windows_complete` is
+limited to exported RPC windows; `coverage_complete` stays false. Every observation
+remains unresolved with definitions/mapping/lexical/loader-binding flags false.
+It may provide public code for later review; it automatically identifies no
+bootstrap, renderer, async chunk, runtime or filename rule. The old zero loader
+result is not replaced by a fallback. All original report fields, native flows,
+baseline, first commands, strict settings assertions and deadlines remain exact.
+Already validated private entries are handed to the observation in the same pass;
+no ASAR reparse, extra open/map/member/outside-prefix access or cap increase occurs.
+Synthetic fixtures verify these boundaries; actual pinned prefix/entry identity
+and any visible setup criterion still require later approved evidence.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

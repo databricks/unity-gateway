@@ -183,3 +183,32 @@ differentials retain intentional alias-format/loader-stop changes explicitly.
 No native producer intent, full pinned index validity, loader mapping, visible
 setup completion, settings repair or acceptance is inferred. All caps, UI flow,
 baseline/first commands/assertions/deadlines and production/workflows stay intact.
+
+
+Run 52908367072 validated both observer indices but found zero requested chunk-key
+property patterns in eligible mapped JS ranges, with incomplete coverage and no
+entry identity/excerpt. It established no whole-loader absence or filename rule.
+A parent-only bounded selector check in already exported RPC contexts found one
+34-byte known import literal per platform, without establishing a containing entry
+or runtime binding. That supports only a conditional additional observation.
+The report now searches that exact quote-constrained literal only within ORIGINAL
+exported RPC mapped-byte windows, deduplicating source+absolute byte offset. One
+observed anchor and one logical validated packed JS entry containing an ENTIRE
+supporting context are required; aliases are not coalesced or chosen arbitrarily.
+The lowest-priority additive prefix starts at that entry, clipped to entry/map
+and32KiB under the existing combined16/source limit. At most one provisional
+prefix window is read reportwide; later ambiguity discards only the new context,
+with no later payload read. Invalid/incomplete UTF-8 fails with a fixed reason
+and no excerpt. Scope-complete flags refer only to exported windows; coverage
+remains incomplete and definitions/mapping/lexical/loader binding stay false.
+The same already validated private entry list is reused, without another parse
+or new open/map/member/outside-prefix access. Old RPC/module/loader fields,
+contexts/counts/coverage/truncation/priorities remain identical after removing
+only additive prefix fields. The original scoped zero is preserved.
+A real canonical unique-entry regression fails before missing observation fields
+and passes afterward; other fixtures cover quote/near negatives, mid-UTF8 byte
+calibration, overlapping supports, logical aliases, full-context containment,
+global ambiguity, budget/bounds/unavailable states and excluded data with one
+open/mapping. Original188 cases/assertions stay byte-identical with no private
+return-binding migration. This is observation-only; actual entry/bootstrap/loader
+mapping, visible setup, settings repair and native acceptance remain unknown.

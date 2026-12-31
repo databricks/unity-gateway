@@ -2151,3 +2151,362 @@ def test_ambiguous_eligible_aliases_add_no_file_open_or_mapping(tmp_path, monkey
     assert source["asar_header"]["status"] == "validated"
     assert source["loader_capture"]["reason"] == "ambiguous_entry_range"
     assert source["loader_capture"]["scan_performed"] is False
+
+
+KNOWN_IMPORT = b'n.e(525659).then(n.bind(n,"P27Z"))'
+
+
+def entry_prefix_body(selector=KNOWN_IMPORT, *, rpc_count=14, prefix=b"// public entry prefix\n"):
+    return (
+        prefix
+        + b" " * 20000
+        + b"'plugin/install';" * (6 if rpc_count == 14 else 8)
+        + selector
+        + b";'plugin/installed';" * 8
+        + b"var modules={fGFs(e,t,n){}};"
+    )
+
+
+def write_prefix_archive(resources, body, *, name="app.asar", entry="public.js", aliases=1):
+    files = {entry: {"offset": "0", "size": len(body)}}
+    for index in range(1, aliases):
+        files[f"alias-{index}.js"] = {"offset": "0", "size": len(body)}
+    raw = canonical_asar({"files": files}, body)
+    (resources / name).write_bytes(raw)
+    return len(raw) - len(body)
+
+
+def test_known_import_observes_only_unique_validated_entry_prefix_without_replacing_loader(
+    tmp_path,
+):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body()
+    body_start = write_prefix_archive(resources, body)
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["loader_capture"]["candidate_count"] == 0
+    assert source["loader_capture"]["reason"] == "absent_in_scanned_ranges"
+    assert source["loader_observations"] == []
+    [observation] = source["entry_prefix_observations"]
+    assert observation["entry"] == {
+        "status": "packed_js",
+        "relative_path": "public.js",
+        "offset": body_start,
+        "size": len(body),
+    }
+    assert observation["selector_offset"] == body_start + body.index(KNOWN_IMPORT)
+    assert observation["selector_bytes"] == 34
+    assert observation["context_start"] == body_start
+    assert observation["context_bytes"] == len(body)
+    assert observation["context"].encode() == body
+    assert observation["context_limit_bytes"] == 32768
+    assert observation["status"] == "unresolved"
+    assert observation["mapping_resolved"] is False
+    assert observation["definitions_resolved"] is False
+    assert observation["lexical_context_verified"] is False
+    assert observation["loader_binding_established"] is False
+    assert source["entry_prefix_capture"]["selector_count"] == 1
+    assert source["entry_prefix_capture"]["containing_entry_count"] == 1
+    assert source["entry_prefix_capture"]["captured_count"] == 1
+    assert report["entry_prefix_capture"]["captured_count"] == 1
+    assert report["entry_prefix_capture"]["prefix_bytes_read"] <= 32768
+    assert (
+        len(source["references"])
+        + len(source["module_observations"])
+        + len(source["entry_prefix_observations"])
+        == 16
+    )
+
+
+@pytest.mark.parametrize(
+    "selector,present",
+    [
+        (b"n.e(525659).then(n.bind(n,'P27Z'))", True),
+        (b"n.e(5256590).then(n.bind(n,'P27Z'))", False),
+        (b"n.e(525659).then(n.bind(n,'P27ZX'))", False),
+        (b"n.e(525659).then(n.bind(n,'P27Z\"))", False),
+        (b"x.e(525659).then(x.bind(x,'P27Z'))", False),
+    ],
+    ids=["single-quote", "near-chunk", "near-module", "mismatched-quotes", "other-literal"],
+)
+def test_entry_prefix_selector_uses_only_grounded_exact_quoted_literal(tmp_path, selector, present):
+    bundle, resources = resources_for(tmp_path)
+    write_prefix_archive(resources, entry_prefix_body(selector))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["entry_prefix_capture"]["selector_count"] == int(present)
+    assert len(source["entry_prefix_observations"]) == int(present)
+    assert source["loader_capture"]["candidate_count"] == 0
+
+
+def test_entry_prefix_deduplicates_overlapping_rpc_windows_with_original_utf8_byte_offsets(
+    tmp_path,
+):
+    bundle, resources = resources_for(tmp_path)
+    body = bytearray(entry_prefix_body())
+    context_start = body.index(b"'plugin/install'") - 16384
+    body[context_start - 1 : context_start + 3] = "😀".encode()
+    body = bytes(body)
+    body_start = write_prefix_archive(resources, body)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert "\ufffd" in source["references"][0]["context"]
+    assert sum(KNOWN_IMPORT.decode() in ref["context"] for ref in source["references"]) == 14
+    assert source["entry_prefix_capture"]["selector_count"] == 1
+    [observation] = source["entry_prefix_observations"]
+    assert observation["selector_offset"] == body_start + body.index(KNOWN_IMPORT)
+    assert observation["supporting_reference_indices"] == list(range(14))
+    assert observation["context"].encode() == body
+
+
+def test_entry_prefix_never_searches_module_context_or_other_source_regions(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = (
+        b" " * 20000
+        + b"'plugin/install';" * 6
+        + b"'plugin/installed';" * 8
+        + b" " * 40000
+        + b"var modules={fGFs(e,t,n){"
+        + KNOWN_IMPORT
+        + b"}};"
+    )
+    write_prefix_archive(resources, body)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert all(KNOWN_IMPORT.decode() not in ref["context"] for ref in source["references"])
+    assert KNOWN_IMPORT.decode() in source["module_observations"][0]["context"]
+    assert source["entry_prefix_capture"]["selector_count"] == 0
+    assert source["entry_prefix_observations"] == []
+
+
+def test_entry_prefix_refuses_multiple_observed_selector_positions(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_prefix_archive(resources, entry_prefix_body(KNOWN_IMPORT + b";" + KNOWN_IMPORT))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["entry_prefix_capture"]["selector_count"] == 2
+    assert source["entry_prefix_capture"]["ambiguous"] is True
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+    assert source["entry_prefix_observations"] == []
+
+
+def test_entry_prefix_counts_logical_aliases_without_choosing_a_path(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_prefix_archive(resources, entry_prefix_body(), aliases=2)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["loader_capture"]["reason"] == "ambiguous_entry_range"
+    assert source["entry_prefix_capture"]["selector_count"] == 1
+    assert source["entry_prefix_capture"]["containing_entry_count"] == 2
+    assert source["entry_prefix_capture"]["reason"] == "ambiguous_containing_entries"
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+    assert source["entry_prefix_observations"] == []
+
+
+def test_entry_prefix_requires_entire_support_context_not_just_contained_selector(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body()
+    split = body.index(KNOWN_IMPORT) + len(KNOWN_IMPORT) + 2
+    header = {
+        "files": {
+            "first.js": {"offset": "0", "size": split},
+            "second.js": {"offset": str(split), "size": len(body) - split},
+        }
+    }
+    (resources / "app.asar").write_bytes(canonical_asar(header, body))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["entry_prefix_capture"]["selector_count"] == 1
+    assert source["entry_prefix_capture"]["containing_entry_count"] == 0
+    assert source["entry_prefix_capture"]["reason"] == "no_containing_validated_js_entry"
+    assert source["entry_prefix_observations"] == []
+
+
+@pytest.mark.parametrize("priority", ["full-rpc", "loader-excerpt"])
+def test_entry_prefix_keeps_original_sixteen_slot_observation_priority(tmp_path, priority):
+    bundle, resources = resources_for(tmp_path)
+    body = (
+        entry_prefix_body(rpc_count=16)
+        if priority == "full-rpc"
+        else entry_prefix_body() + b";var hashes={525659:'known'};"
+    )
+    write_prefix_archive(resources, body)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert (
+        len(source["references"])
+        + len(source["module_observations"])
+        + len(source["loader_observations"])
+        == 16
+    )
+    assert source["entry_prefix_capture"]["selector_count"] == 1
+    assert source["entry_prefix_capture"]["containing_entry_count"] == 1
+    assert source["entry_prefix_capture"]["budget_omitted"] is True
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+    assert source["entry_prefix_observations"] == []
+    if priority == "loader-excerpt":
+        assert source["loader_capture"]["candidate_count"] == 1
+        assert len(source["loader_observations"]) == 1
+
+
+@pytest.mark.parametrize(
+    "length", [32767, 32768, 50000], ids=["entry-end", "prefix-cap", "over-prefix-cap"]
+)
+def test_entry_prefix_is_clipped_to_member_and_thirty_two_kib(tmp_path, length):
+    bundle, resources = resources_for(tmp_path)
+    base = entry_prefix_body()
+    body = base + b" " * (length - len(base))
+    start = write_prefix_archive(resources, body)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    [observation] = source["entry_prefix_observations"]
+    assert observation["context_start"] == start
+    assert observation["context_bytes"] == min(length, 32768)
+    assert observation["context"].encode() == body[:32768]
+    assert observation["context_truncated"] is (length > 32768)
+    assert observation["entry"]["size"] == length
+
+
+def test_entry_prefix_uses_existing_short_mapped_prefix_without_extending_it(tmp_path):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    _bundle, resources = resources_for(tmp_path)
+    base = entry_prefix_body()
+    body = base + b" " * (60000 - len(base))
+    start = write_prefix_archive(resources, body)
+    source = _plugin_source_references(resources, resources / "app.asar", start + 25000)
+    [observation] = source["entry_prefix_observations"]
+    assert source["bytes_scanned"] == start + 25000
+    assert source["byte_limit_reached"] is True
+    assert source["loader_capture"]["coverage_complete"] is False
+    assert observation["context_bytes"] == 25000
+    assert observation["context"].encode() == body[:25000]
+    assert observation["entry"]["size"] == 60000
+    assert observation["context_truncated"] is True
+
+
+@pytest.mark.parametrize("sources", [2, 3], ids=["two-sources", "three-sources"])
+def test_later_global_selector_ambiguity_discards_only_provisional_prefix_without_rereading(
+    tmp_path, sources
+):
+    bundle, resources = resources_for(tmp_path)
+    bodies = []
+    absolute_offsets = []
+    for index in range(sources):
+        base = entry_prefix_body(prefix=f"// PREFIX_{index}_EXCLUDED\n".encode())
+        body = base + b" " * (50000 - len(base))
+        bodies.append(body)
+        start = write_prefix_archive(resources, body, name=f"{index}.asar")
+        absolute_offsets.append(start + body.index(KNOWN_IMPORT))
+    assert len(set(absolute_offsets)) == 1
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["entry_prefix_capture"]["selector_count"] == sources
+    assert report["entry_prefix_capture"]["captured_count"] == 0
+    assert report["entry_prefix_capture"]["reason"] == "global_ambiguity"
+    assert report["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    offsets = [source["entry_prefix_capture"]["selector_offset"] for source in report["sources"]]
+    assert offsets[0] is not None
+    for index, source in enumerate(report["sources"]):
+        assert source["entry_prefix_capture"]["selector_count"] == 1
+        assert source["entry_prefix_capture"]["prefix_bytes_read"] == (32768 if index == 0 else 0)
+        assert source["entry_prefix_observations"] == []
+        assert f"PREFIX_{index}_EXCLUDED" not in json.dumps(report)
+    assert all(source["loader_capture"]["candidate_count"] == 0 for source in report["sources"])
+
+
+@pytest.mark.parametrize(
+    "state", ["unvalidated", "non-js", "unpacked", "standalone", "empty", "byte-budget"]
+)
+def test_entry_prefix_has_no_excerpt_without_validated_containing_packed_js(tmp_path, state):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body()
+    if state == "standalone":
+        path = resources / "public.js"
+        path.write_bytes(body)
+    elif state == "empty":
+        path = resources / "app.asar"
+        path.touch()
+    else:
+        entry = {"offset": "0", "size": len(body)}
+        header = {"files": {"public.bin" if state == "non-js" else "public.js": entry}}
+        if state == "unvalidated":
+            header["unsupported"] = 0
+        if state == "unpacked":
+            entry.pop("offset")
+            entry["unpacked"] = True
+        path = resources / "app.asar"
+        path.write_bytes(canonical_asar(header, body))
+    source = (
+        _plugin_source_references(resources, path, 0)
+        if state == "byte-budget"
+        else bundled_plugin_lifecycle(bundle)["sources"][0]
+    )
+    assert source["entry_prefix_observations"] == []
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+    if state not in {"empty", "byte-budget"}:
+        assert source["entry_prefix_capture"]["selector_count"] == 1
+
+
+@pytest.mark.parametrize("invalid_at_cap", [False, True], ids=["invalid-prefix", "split-utf8-cap"])
+def test_entry_prefix_invalid_or_incomplete_utf8_fails_honestly_without_excerpt(
+    tmp_path, invalid_at_cap
+):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body()
+    if invalid_at_cap:
+        body += b" " * (32767 - len(body)) + "€".encode()
+    else:
+        body = b"\xff" + body
+    write_prefix_archive(resources, body)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["loader_capture"]["candidate_count"] == 0
+    assert source["entry_prefix_capture"]["reason"] == "prefix_utf8_unavailable"
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == min(len(body), 32768)
+    assert source["entry_prefix_observations"] == []
+
+
+def test_entry_prefix_reuses_one_open_mapping_and_excludes_other_member_payloads(
+    tmp_path, monkeypatch
+):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    main = entry_prefix_body() + b" " * 40000
+    excluded = b"PRIVATE_EXCLUDED_PAYLOAD"
+    header = {
+        "files": {
+            "public.js": {"offset": "0", "size": len(main)},
+            "excluded.bin": {"offset": str(len(main)), "size": len(excluded)},
+            "unpacked.js": {"size": 1, "unpacked": True},
+            "linked.js": {"link": "unpacked.js"},
+        }
+    }
+    path = resources / "app.asar"
+    raw = canonical_asar(header, main + excluded)
+    path.write_bytes(raw)
+    unpacked = resources / "app.asar.unpacked"
+    unpacked.mkdir()
+    (unpacked / "unpacked.js").write_bytes(b"PRIVATE_UNPACKED_FILE")
+    original_open = Path.open
+    original_map = codex_handoff.mmap.mmap
+    opened, mapped = [], []
+
+    def observe_open(target, *args, **kwargs):
+        assert target == path
+        opened.append(target)
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        mapped.append(args[1])
+        return original_map(*args, **kwargs)
+
+    # Real file/mapping boundaries reject attempts to open excluded member files.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        report = bundled_plugin_lifecycle(bundle)
+    assert opened == [path]
+    assert mapped == [len(raw)]
+    [source] = report["sources"]
+    assert source["entry_prefix_observations"][0]["entry"]["relative_path"] == "public.js"
+    assert source["entry_prefix_observations"][0]["context_bytes"] == 32768
+    assert "PRIVATE_EXCLUDED_PAYLOAD" not in json.dumps(report)
+    assert "PRIVATE_UNPACKED_FILE" not in json.dumps(report)

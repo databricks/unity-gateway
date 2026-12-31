@@ -40,6 +40,195 @@ _PLUGIN_ASAR_DEPTH_LIMIT = 64
 _PLUGIN_ASAR_PATH_LIMIT = 4096
 _PLUGIN_ASAR_SAFE_INTEGER = (1 << 53) - 1
 _PLUGIN_ASAR_DIAGNOSTIC_VISIT_LIMIT = 8 * 1024 * 1024
+_PLUGIN_ENTRY_PREFIX_LIMIT = 32 * 1024
+_PLUGIN_ENTRY_SELECTOR = re.compile(
+    rb"n\.e\(525659\)\.then\(n\.bind\(n,(?P<quote>['\"])P27Z(?P=quote)\)\)"
+)
+
+
+def _plugin_entry_prefix_capture() -> dict:
+    return {
+        "status": "unresolved",
+        "search_scope": "exported_rpc_byte_windows",
+        "selector_count": None,
+        "selector_offset": None,
+        "selector_bytes": None,
+        "supporting_reference_indices": [],
+        "containing_entry_count": None,
+        "support_windows_complete": False,
+        "captured_count": 0,
+        "prefix_bytes_read": 0,
+        "context_limit_bytes": _PLUGIN_ENTRY_PREFIX_LIMIT,
+        "ambiguous": False,
+        "budget_omitted": False,
+        "coverage_complete": False,
+        "truncated": True,
+        "reason": "not_scanned",
+    }
+
+
+def _plugin_entry_prefix_state() -> dict:
+    return {"selector_count": 0, "prefix_bytes_read": 0, "provisional": None, "blocked": None}
+
+
+def _plugin_entry_prefix_discard(state: dict, reason: str) -> None:
+    previous = state["provisional"]
+    if previous is not None:
+        previous["entry_prefix_observations"].clear()
+        previous["entry_prefix_capture"].update(
+            captured_count=0, reason=reason, ambiguous=reason == "global_ambiguity"
+        )
+        state["provisional"] = None
+
+
+def _plugin_entry_prefix_observe(
+    data: bytes | mmap.mmap,
+    entries: list | None,
+    prior: list,
+    slots: int,
+    source: dict,
+    state: dict | None,
+) -> None:
+    state = _plugin_entry_prefix_state() if state is None else state
+    capture = source["entry_prefix_capture"]
+    references = sorted(
+        [ref for ref in prior if ref["reference_kind"] == "public_plugin_rpc_literal"],
+        key=lambda ref: ref["offset"],
+    )
+    anchors = {}
+    window_limit = 2 * _PLUGIN_CONTEXT_SIDE + max(len(name) + 2 for name in _PLUGIN_RPC_ANCHORS)
+    for index, ref in enumerate(references):
+        start, length = ref["context_start"], ref["context_bytes"]
+        if not 0 <= start <= start + length <= len(data) or not 0 < length <= window_limit:
+            state["blocked"] = "support_context_unavailable"
+            capture["reason"] = state["blocked"]
+            _plugin_entry_prefix_discard(state, state["blocked"])
+            return
+        for match in _PLUGIN_ENTRY_SELECTOR.finditer(data, start, start + length):
+            anchors.setdefault(match.start(), set()).add(index)
+    capture.update(selector_count=len(anchors), support_windows_complete=True)
+    state["selector_count"] += len(anchors)
+    if state["selector_count"] > 1:
+        capture.update(reason="global_ambiguity", ambiguous=True)
+        _plugin_entry_prefix_discard(state, "global_ambiguity")
+        return
+    if state["blocked"] is not None:
+        capture["reason"] = state["blocked"]
+        return
+    if not anchors:
+        capture.update(containing_entry_count=0, reason="selector_absent_in_captured_contexts")
+        return
+    offset, supports = next(iter(anchors.items()))
+    capture.update(
+        selector_offset=offset, selector_bytes=34, supporting_reference_indices=sorted(supports)
+    )
+    if entries is None:
+        capture["reason"] = "unvalidated_index"
+        return
+    candidates = [
+        entry
+        for entry in entries
+        if any(
+            entry[1] <= references[index]["context_start"]
+            and references[index]["context_start"] + references[index]["context_bytes"] <= entry[2]
+            for index in supports
+        )
+    ]
+    capture["containing_entry_count"] = len(candidates)
+    if len(candidates) != 1:
+        capture.update(
+            reason="ambiguous_containing_entries"
+            if candidates
+            else "no_containing_validated_js_entry",
+            ambiguous=len(candidates) > 1,
+        )
+        return
+    if slots <= 0:
+        capture.update(reason="observation_budget", budget_omitted=True)
+        return
+    name, start, entry_end = candidates[0]
+    end = min(entry_end, len(data), start + _PLUGIN_ENTRY_PREFIX_LIMIT)
+    if end <= start:
+        capture["reason"] = "prefix_unavailable_in_mapped_bytes"
+        return
+    if state["prefix_bytes_read"]:
+        capture["reason"] = "prefix_already_read"
+        return
+    capture["prefix_bytes_read"] = end - start
+    state["prefix_bytes_read"] += end - start
+    try:
+        context = str(memoryview(data)[start:end], "utf-8")
+    except UnicodeError:
+        state["blocked"] = "prefix_utf8_unavailable"
+        capture["reason"] = state["blocked"]
+        return
+    source["entry_prefix_observations"].append(
+        {
+            "status": "unresolved",
+            "reference_kind": "public_entry_prefix",
+            "selector_offset": offset,
+            "selector_bytes": 34,
+            "supporting_reference_indices": [
+                index
+                for index in sorted(supports)
+                if start <= references[index]["context_start"]
+                and references[index]["context_start"] + references[index]["context_bytes"]
+                <= entry_end
+            ],
+            "entry": {
+                "status": "packed_js",
+                "relative_path": name,
+                "offset": start,
+                "size": entry_end - start,
+            },
+            "context_start": start,
+            "context_bytes": end - start,
+            "context_limit_bytes": _PLUGIN_ENTRY_PREFIX_LIMIT,
+            "context": context,
+            "context_truncated": end < entry_end,
+            "context_utf8_lossless": True,
+            "definitions_resolved": False,
+            "mapping_resolved": False,
+            "lexical_context_verified": False,
+            "loader_binding_established": False,
+        }
+    )
+    capture.update(captured_count=1, reason="captured_unresolved")
+    state["provisional"] = source
+
+
+def _plugin_entry_prefix_summary(report: dict, state: dict) -> dict:
+    capture = _plugin_entry_prefix_capture()
+    sources = [source["entry_prefix_capture"] for source in report["sources"]]
+    scanned = [source for source in sources if source["selector_count"] is not None]
+    anchored = [source for source in scanned if source["selector_count"]]
+    count = state["selector_count"]
+    captured = sum(source["captured_count"] for source in sources)
+    ambiguous = count > 1 or any(source["ambiguous"] for source in sources)
+    capture.update(
+        selector_count=count if scanned else None,
+        containing_entry_count=sum(source["containing_entry_count"] for source in anchored)
+        if scanned and all(source["containing_entry_count"] is not None for source in anchored)
+        else None,
+        support_windows_complete=bool(sources)
+        and all(source["support_windows_complete"] for source in sources),
+        captured_count=captured,
+        prefix_bytes_read=state["prefix_bytes_read"],
+        ambiguous=ambiguous,
+        budget_omitted=any(source["budget_omitted"] for source in sources),
+        reason="global_ambiguity"
+        if count > 1
+        else state["blocked"]
+        if state["blocked"] is not None
+        else "captured_unresolved"
+        if captured
+        else anchored[0]["reason"]
+        if anchored
+        else "selector_absent_in_captured_contexts"
+        if scanned
+        else "not_scanned",
+    )
+    return capture
 
 
 class _PluginAsarInvalid(Exception):
@@ -403,6 +592,7 @@ def _plugin_loader_references(
     slots: int,
     *,
     census_budget: dict | None = None,
+    entry_index: dict | None = None,
 ) -> dict:
     capture = _plugin_loader_capture()
     result = {
@@ -422,6 +612,8 @@ def _plugin_loader_references(
         result["asar_validation"] = validation
         result["asar_diagnostic_census"] = census
         result["asar_overlap_diagnostic"] = overlap
+        if entry_index is not None and metadata["status"] == "validated":
+            entry_index["entries"] = entries
         if metadata["status"] != "validated":
             capture["reason"] = "asar_header_unresolved"
             return result
@@ -671,7 +863,12 @@ def _plugin_source_paths(resources: Path) -> tuple[list[Path], dict]:
 
 
 def _plugin_source_references(
-    resources: Path, path: Path, byte_budget: int, *, census_budget: dict | None = None
+    resources: Path,
+    path: Path,
+    byte_budget: int,
+    *,
+    census_budget: dict | None = None,
+    prefix_state: dict | None = None,
 ) -> dict:
     report = {
         "path": path.relative_to(resources).as_posix(),
@@ -690,6 +887,8 @@ def _plugin_source_references(
         "asar_validation": None,
         "asar_diagnostic_census": None,
         "asar_overlap_diagnostic": None,
+        "entry_prefix_observations": [],
+        "entry_prefix_capture": _plugin_entry_prefix_capture(),
     }
     try:
         current = path
@@ -755,6 +954,7 @@ def _plugin_source_references(
                     prior = [item for items in references.values() for item in items] + report[
                         "module_observations"
                     ]
+                    entry_index = {}
                     report.update(
                         _plugin_loader_references(
                             data,
@@ -763,7 +963,16 @@ def _plugin_source_references(
                             prior,
                             _PLUGIN_REFERENCE_LIMIT - len(prior),
                             census_budget=census_budget,
+                            entry_index=entry_index,
                         )
+                    )
+                    _plugin_entry_prefix_observe(
+                        data,
+                        entry_index.get("entries"),
+                        prior,
+                        _PLUGIN_REFERENCE_LIMIT - len(prior) - len(report["loader_observations"]),
+                        report,
+                        prefix_state,
                     )
         else:
             report["module_observations"], report["module_capture"] = _plugin_module_references(
@@ -781,6 +990,7 @@ def _plugin_source_references(
 
 def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> dict:
     """Observe public RPC literals without resolving bindings, UI state or readiness."""
+    prefix_state = _plugin_entry_prefix_state()
     report = {
         "status": "unresolved",
         "definitions_resolved": False,
@@ -797,6 +1007,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         "truncated": False,
         "module_capture": _plugin_module_capture(),
         "loader_capture": _plugin_loader_capture(),
+        "entry_prefix_capture": _plugin_entry_prefix_capture(),
         "asar_diagnostic_census_budget": {
             "visit_limit": _PLUGIN_ASAR_DIAGNOSTIC_VISIT_LIMIT,
             "visits": 0,
@@ -838,7 +1049,11 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         remaining = _PLUGIN_BYTE_LIMIT
         for path in paths[:_PLUGIN_SOURCE_LIMIT]:
             source = _plugin_source_references(
-                resources, path, remaining, census_budget=report["asar_diagnostic_census_budget"]
+                resources,
+                path,
+                remaining,
+                census_budget=report["asar_diagnostic_census_budget"],
+                prefix_state=prefix_state,
             )
             report["sources"].append(source)
             remaining -= source["bytes_scanned"]
@@ -898,6 +1113,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         truncated=not complete or any(source["truncated"] for source in sources),
     )
     report["loader_capture"] = _plugin_loader_summary(report)
+    report["entry_prefix_capture"] = _plugin_entry_prefix_summary(report, prefix_state)
     return report
 
 

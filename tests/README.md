@@ -264,6 +264,31 @@ Real canonical tests cover two/three eligible aliases without matching, mixed JS
 non-JS and ineligible aliases, unique-range behavior, later genuine overlap and
 earlier malformed entries. No primary matcher mock or wall-clock assertion is used.
 This fixes ordinary format compatibility, not pinned index validity or readiness.
+A separate additive `entry_prefix_observations`/`entry_prefix_capture` observation
+uses only the exact source-grounded `n.e(525659).then(n.bind(n, same-quoted P27Z))`
+ASCII selector in the original exported RPC byte windows. No module context or
+other mapped region is searched for it. Absolute byte offsets deduplicate
+overlapping windows; decoded/reencoded prefixes never determine offsets. Exactly
+one observed selector and one logical validated packed JS entry containing an
+entire supporting context are required. Aliases stay distinct; no path is chosen
+when association is missing, ambiguous or unvalidated.
+Only after all original RPC/module/loader observations may one entry prefix use
+a remaining slot under the same combined16/source cap. It begins at the validated
+entry start and is clipped to the entry, existing map and32KiB. A single provisional
+window is permitted reportwide; later global ambiguity discards only the additive
+context, with no later prefix reads. Source-relative support indices and validated
+relative identity/range accompany the offset/length/truncation/limit metadata.
+Strict UTF-8 failure, including a cut code point at the cap, leaves no excerpt and
+a fixed reason. `support_windows_complete` covers only exported RPC windows;
+`coverage_complete=false` and unresolved/binding-false flags never imply a full
+package search, bootstrap/runtime identity, loader mapping or readiness.
+The validated private entry list is reused from the same parse; no new parse,
+open/map/member/outside-prefix read, filename parser or loader execution occurs.
+All old fields/contexts/counts/coverage/truncation/priorities remain identical after
+removing only additive fields. Real canonical fixtures cover before/after capture,
+quoted/near selectors, overlap-window byte dedup/mid-UTF8 starts, logical aliases,
+whole-context containment, global ambiguity,16-slot priority, entry/map/32KiB
+bounds, unavailable states and excluded payloads with one real open/mapping.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.
