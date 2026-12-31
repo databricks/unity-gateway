@@ -590,6 +590,13 @@ def _codex_owner_contract(workflow: str) -> str:
 # pointer and a 2,000-character preview, so the model never sees the rest.
 CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
 CODEX_HOOK_OUTPUT_BUDGET_BYTES = 9_000
+# Codex cuts the middle of an oversized hook output, which can drop the skill's adapter section
+# and leave only the role table's "Codex default" column, so the head restates the spawn rule.
+CODEX_SPAWN_MODEL_RULE = (
+    "Omit `model` and `reasoning_effort` on spawn_agent so routing picks the child's model; the "
+    "role table's Codex defaults are not values to pass. Set `model` only when the user, "
+    "AGENTS.md or a skill names one.\n"
+)
 
 
 def claude_workflow(role_plugin: str | None = None) -> tuple[Path, str]:
@@ -737,7 +744,8 @@ def active_context(
         else (
             f"Skill directory: {directory}\n"
             "If the workflow is truncated and not already in context, read "
-            f"{entrypoint.name} in that directory before proceeding.\n\n"
+            f"{entrypoint.name} in that directory before proceeding.\n"
+            f"{CODEX_SPAWN_MODEL_RULE if agent == AGENT_CODEX else ''}\n"
         )
     )
     header = (
