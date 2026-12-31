@@ -314,7 +314,7 @@ def test_ug_codex_desktop_macos_session_commands(live_session, workspace, subtes
     session.record("bundled-executable-selection.json", bundled_executable_selection(CHATGPT_APP))
     session.record(
         "bundled-plugin-lifecycle.json",
-        bundled_plugin_lifecycle(CHATGPT_APP, runtime_context_policy="file-v1"),
+        bundled_plugin_lifecycle(CHATGPT_APP, runtime_context_policy="read-v1"),
     )
     launcher = [str(session.binary), "chatgpt-desktop", "--native-cli", str(native_cli), "--app"]
     journey = []

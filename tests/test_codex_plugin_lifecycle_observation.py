@@ -4851,7 +4851,7 @@ def test_runtime_focus_member_mode_reuses_one_open_map_parse_and_never_reads_pri
     assert "PRIVATE_EXCLUDED_FOCUS" not in json.dumps(report)
 
 
-def test_runtime_focus_both_native_callers_explicitly_select_one_getter_file_report():
+def test_runtime_focus_both_native_callers_explicitly_select_one_getter_read_report():
     import ast
 
     root = Path(__file__).parent / "integration"
@@ -4868,7 +4868,7 @@ def test_runtime_focus_both_native_callers_explicitly_select_one_getter_file_rep
         policies = [arg.value for arg in calls[0].keywords if arg.arg == "runtime_context_policy"]
         assert len(policies) == 1
         assert isinstance(policies[0], ast.Constant)
-        assert policies[0].value == "file-v1"
+        assert policies[0].value == "read-v1"
 
 
 def test_runtime_focus_member_mode_keeps_source_cap_and_never_opens_seventeenth_source(
@@ -9273,3 +9273,761 @@ def test_runtime_file_global_record_and_physical_context_limits_remain_256(tmp_p
             c["candidate_metadata_work_remaining_units"]
             == cap["candidate_metadata_work_remaining_units"]
         )
+
+
+def write_read_archive(
+    resources,
+    body=b"export const syntheticRange=1;",
+    *,
+    gap=100000,
+    aliases=0,
+    value=b"a1b2",
+    prior=0,
+    interior=None,
+    alias_suffix=".js",
+    target_kind="packed",
+    declared_size=None,
+    owner_aliases=0,
+):
+    contents, target = file_contents(value, target_body=body)
+    if interior is not None:
+        custom = inline_map_contents(interior)
+        contents["ui/assets/owner.js"] = custom["candidate.js"]
+    if prior:
+        count = min(prior, 14)
+        contents["prior.js"] = b"'plugin/install';" * (count // 2) + b"'plugin/installed';" * (
+            count - count // 2
+        )
+        if prior >= 15:
+            contents["prior.js"] += b"var m={fGFs(e,t,n){}};"
+        if prior == 16:
+            contents["prior.js"] += b"'plugin/install';'plugin/installed';"
+    payload = bytearray()
+    files = {}
+
+    def put(name, record):
+        node = files
+        parts = name.split("/")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {"files": {}})["files"]
+        node[parts[-1]] = record
+
+    owner_record = None
+    for name, data in contents.items():
+        if name != target:
+            current = {"offset": str(len(payload)), "size": len(data)}
+            put(name, current)
+            if name == "ui/assets/owner.js":
+                owner_record = current
+            payload.extend(data)
+    record = {"offset": str(gap), "size": len(body) if declared_size is None else declared_size}
+    if target_kind == "packed":
+        put(target, record)
+    elif target_kind == "unpacked":
+        put(target, {"size": len(body), "unpacked": True})
+    elif target_kind == "link":
+        put(target, {"link": "ui/assets/owner.js"})
+    elif target_kind == "nonjs":
+        put(target + ".bin", record)
+    for index in range(owner_aliases):
+        put(f"owner-alias-{index}.js", dict(owner_record))
+    for index in range(aliases):
+        put(f"range-alias-{index}{alias_suffix}", dict(record))
+    header = canonical_asar({"files": files}, b"")
+    path = resources / "app.asar"
+    with path.open("wb") as stream:
+        stream.write(header)
+        stream.write(payload)
+        stream.seek(len(header) + gap)
+        stream.write(body)
+        stream.truncate(len(header) + gap + len(body))
+    return path, len(header) + len(payload), len(header) + gap, target
+
+
+def run_read_source(
+    tmp_path,
+    body=b"export const syntheticRange=1;",
+    *,
+    gap=100000,
+    aliases=0,
+    state=None,
+    **fixture_options,
+):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    path, limit, start, target = write_read_archive(
+        resources, body, gap=gap, aliases=aliases, **fixture_options
+    )
+    source = observer._plugin_source_references(
+        resources, path, limit, key_state=state, runtime_context_policy="read-v1"
+    )
+    return source, source["runtime_symbol_key_getter_read_capture"], start, target
+
+
+def test_runtime_read_canonical_sparse_outside_prefix_uses_same_fd_one_context(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = b"export const syntheticRange=1;"
+    _, _, start, target = write_read_archive(resources, body, gap=BYTE_LIMIT + 1024)
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="read-v1")
+    [source] = report["sources"]
+    capture = source["runtime_symbol_key_getter_read_capture"]
+    [observation] = source["runtime_symbol_key_getter_read_observations"]
+    assert capture["reason"] == "captured_unresolved"
+    assert capture["candidate_full_range_mapped"] is False
+    assert capture["range_full_entry_in_opened_file"] is True
+    assert capture["range_wholly_outside_prefix"] is True
+    assert observation["candidate_entry"]["relative_path"] == target
+    assert observation["context_start"] == start
+    assert observation["context"] == body.decode()
+    assert observation["context_bytes"] == len(body)
+    assert source["bytes_scanned"] == BYTE_LIMIT
+    assert capture["range_requested_bytes"] == capture["range_returned_bytes"] == len(body)
+    assert capture["runtime_context_read_attempts"] == capture["range_read_calls"] == 1
+    assert capture["range_snapshot_field_comparisons"] == 15
+    assert capture["range_regular_file_checks"] == 3
+    assert len(capture) == 187 and len(capture["range_limits"]) == 14
+    assert len(observation) == 92
+    assert len(report["runtime_context_selection"]) == 31
+    assert report["runtime_symbol_key_getter_read_capture"] == capture
+
+
+def observe_read_boundary(monkeypatch, path, *, failure=None, change=None, phase=2):
+    from types import SimpleNamespace
+
+    from tests.integration.utils import codex_handoff as observer
+
+    original_open, original_stat = Path.open, os.fstat
+    original_seek, original_read, original_map = os.lseek, os.read, observer.mmap.mmap
+    calls = {"opens": 0, "maps": 0, "stats": 0, "seeks": 0, "reads": 0, "fd": None}
+
+    def opened(target, *args, **kwargs):
+        stream = original_open(target, *args, **kwargs)
+        if target == path and args and args[0] == "rb":
+            calls["opens"] += 1
+            calls["fd"] = stream.fileno()
+        return stream
+
+    def snapshot(fd):
+        if fd != calls["fd"]:
+            return original_stat(fd)
+        calls["stats"] += 1
+        current = calls["stats"]
+        if (failure == "pre-stat" and current == 2) or (
+            failure in ("post-stat", "post-stat-short") and current == 3
+        ):
+            raise OSError("PRIVATE_RANGE_TEST_SECRET")
+        result = original_stat(fd)
+        if (change and current == phase) or (failure == "post-change-short" and current == 3):
+            values = {
+                key: getattr(result, key)
+                for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_mode")
+            }
+            field = change or "st_size"
+            values[field] = 0o040755 if field == "st_mode" else values[field] + 1
+            return SimpleNamespace(**values)
+        return result
+
+    def seek(fd, offset, whence):
+        if fd == calls["fd"]:
+            calls["seeks"] += 1
+            if failure == "seek":
+                raise OSError("PRIVATE_RANGE_TEST_SECRET")
+        position = original_seek(fd, offset, whence)
+        return position + 1 if fd == calls["fd"] and failure == "seek-position" else position
+
+    def read(fd, length):
+        if fd == calls["fd"]:
+            calls["reads"] += 1
+            if failure == "read":
+                raise OSError("PRIVATE_RANGE_TEST_SECRET")
+            if failure in ("short", "post-stat-short", "post-change-short"):
+                return original_read(fd, length - 1)
+            if failure == "eof":
+                return original_read(fd, 0)
+        return original_read(fd, length)
+
+    def mapped(*args, **kwargs):
+        calls["maps"] += 1
+        return original_map(*args, **kwargs)
+
+    # Inject OS-boundary faults only; archive, parser and observer remain real.
+    monkeypatch.setattr(Path, "open", opened)
+    monkeypatch.setattr(os, "fstat", snapshot)
+    monkeypatch.setattr(os, "lseek", seek)
+    monkeypatch.setattr(os, "read", read)
+    monkeypatch.setattr(observer.mmap, "mmap", mapped)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "size",
+    [1, 16384, 32767, 32768, 32769, 70000],
+    ids=["one", "half", "below", "exact", "above", "large"],
+)
+def test_runtime_read_real_partial_map_exact_prefix_and_accounting(tmp_path, size):
+    body = b"x" * size
+    source, cap, start, _ = run_read_source(tmp_path, body)
+    [obs] = source["runtime_symbol_key_getter_read_observations"]
+    n = min(size, 32768)
+    assert obs["context"] == body[:n].decode()
+    assert obs["context_start"] == cap["range_planned_context_start"] == start
+    assert cap["range_planned_context_end"] == start + n
+    assert (
+        cap["context_bytes_read"]
+        == cap["range_requested_bytes"]
+        == cap["range_returned_bytes"]
+        == n
+    )
+    assert cap["range_decode_input_bytes"] == cap["range_decoder_examined_bytes_upper_bound"] == n
+    assert cap["range_runtime_bytes_reserved"] == n
+    assert cap["range_regions_requested"] == cap["range_regions_returned"] == 1
+    assert cap["runtime_context_read_attempts"] == cap["range_decode_attempts"] == 1
+    assert obs["context_truncated"] is cap["candidate_context_truncated"] is (size > n)
+    assert cap["candidate_full_range_mapped"] is False
+    for flag in (
+        "key_span_in_context",
+        "target_value_in_context",
+        "getter_candidate_in_context",
+        "member_span_in_context",
+        "inline_table_span_in_context",
+        "js_shape_span_in_context",
+    ):
+        assert obs[flag] is False
+    assert cap["range_mapped_prefix_bytes"] == source["bytes_scanned"] < start
+    assert cap["total_runtime_context_bytes_read"] == n
+    assert source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("value", [b"0", b"babe", b"f" * 128], ids=["single", "fresh", "max-hex"])
+def test_runtime_read_rederives_fresh_synthetic_value_without_stale_path(tmp_path, value):
+    source, cap, _, target = run_read_source(tmp_path, value=value)
+    assert cap["candidate_entry"]["relative_path"] == target
+    assert cap["candidate_value_source_bytes_loaded"] == len(value)
+    assert cap["candidate_value_byte_checks"] == 4 * len(value)
+    assert len(source["runtime_symbol_key_getter_read_observations"]) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"\xff", b"x" * 32767 + b"\xc3\xa9", b"x" * 100 + b"\xfe"],
+    ids=["invalid-leading-byte", "split-utf8-boundary", "invalid-interior-byte"],
+)
+def test_runtime_read_utf8_failure_keeps_spent_bytes_and_single_attempt(tmp_path, body):
+    source, cap, _, _ = run_read_source(tmp_path, body)
+    assert cap["reason"] == "candidate_range_utf8_unavailable"
+    assert cap["range_utf8_lossless"] is False
+    assert cap["range_decode_attempts"] == cap["runtime_context_read_attempts"] == 1
+    assert cap["context_bytes_read"] == cap["range_returned_bytes"] == min(len(body), 32768)
+    assert cap["range_decode_input_bytes"] == cap["range_returned_bytes"]
+    assert cap["range_runtime_bytes_reserved"] == min(len(body), 32768)
+    assert cap["candidate_metadata_work_reserved_units"] > 0
+    assert cap["candidate_entry"] is cap["table_owner_entry"] is None
+    assert cap["inline_table_local_association_proven"] is False
+    assert cap["range_planned_context_start"] is cap["range_planned_context_end"] is None
+    assert cap["candidate_provenance_discarded"] is True
+    assert source["runtime_symbol_key_getter_read_observations"] == []
+
+
+def test_runtime_read_valid_multibyte_payload_decodes_once_without_replacement(tmp_path):
+    body = "export const publicText='π😀';".encode()
+    source, cap, _, _ = run_read_source(tmp_path, body)
+    [obs] = source["runtime_symbol_key_getter_read_observations"]
+    assert obs["context"].encode() == body
+    assert obs["context_utf8_lossless"] is True
+    assert cap["range_decode_attempts"] == 1
+
+
+@pytest.mark.parametrize(
+    "failure,reason",
+    [
+        ("pre-stat", "candidate_range_pre_stat_error"),
+        ("seek", "candidate_range_seek_error"),
+        ("seek-position", "candidate_range_seek_offset_mismatch"),
+        ("read", "candidate_range_read_error"),
+        ("post-stat", "candidate_range_post_stat_error"),
+        ("short", "candidate_range_short_read"),
+        ("eof", "candidate_range_short_read"),
+        ("post-stat-short", "candidate_range_post_stat_error"),
+        ("post-change-short", "candidate_range_post_source_changed"),
+    ],
+    ids=[
+        "pre-stat",
+        "seek",
+        "seek-offset",
+        "read",
+        "post-stat",
+        "short",
+        "eof",
+        "stat-before-short",
+        "change-before-short",
+    ],
+)
+def test_runtime_read_os_boundary_failure_counters_no_partial_export(
+    tmp_path, monkeypatch, failure, reason
+):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    body = b"public synthetic payload"
+    path, limit, _, _ = write_read_archive(resources, body)
+    state = observer._plugin_runtime_key_state()
+    with monkeypatch.context() as boundary:
+        calls = observe_read_boundary(boundary, path, failure=failure)
+        source = observer._plugin_source_references(
+            resources, path, limit, key_state=state, runtime_context_policy="read-v1"
+        )
+    cap = source["runtime_symbol_key_getter_read_capture"]
+    assert cap["reason"] == cap["candidate_failure_kind"] == cap["range_failure_kind"] == reason
+    assert calls["opens"] == calls["maps"] == 1
+    assert cap["range_pre_fstat_calls"] + cap["range_post_fstat_calls"] == calls["stats"] - 1
+    assert cap["range_seek_calls"] == calls["seeks"]
+    assert cap["range_read_calls"] == calls["reads"]
+    assert cap["runtime_context_read_attempts"] == 1 and state["range_attempted"] is True
+    assert cap["range_runtime_bytes_reserved"] == state["range_bytes_reserved"] == len(body)
+    expected = (
+        0
+        if failure in ("pre-stat", "seek", "seek-position", "read", "eof")
+        else len(body) - int("short" in failure)
+    )
+    assert cap["context_bytes_read"] == cap["range_returned_bytes"] == expected
+    assert cap["range_requested_bytes"] == (len(body) if calls["reads"] else 0)
+    assert cap["range_post_fstat_calls"] == int(
+        failure not in ("pre-stat", "seek", "seek-position", "read")
+    )
+    assert cap["range_decode_attempts"] == cap["range_decode_input_bytes"] == 0
+    assert cap["range_snapshot_field_comparisons"] == 5 * cap["range_regular_file_checks"]
+    assert cap["candidate_metadata_work_reserved_units"] > 0
+    assert cap["candidate_provenance_discarded"] is True
+    assert cap["candidate_entry"] is cap["table_owner_entry"] is None
+    assert source["runtime_symbol_key_getter_read_observations"] == []
+    assert "PRIVATE_RANGE_TEST_SECRET" not in json.dumps(source)
+    counts = (cap["range_read_calls"], cap["range_seek_calls"], cap["range_pre_fstat_calls"])
+    observer._plugin_runtime_read_observe(b"", {}, (), source, state)
+    assert cap["reason"] == "candidate_range_attempt_already_funded"
+    assert counts == (
+        cap["range_read_calls"],
+        cap["range_seek_calls"],
+        cap["range_pre_fstat_calls"],
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_mode"],
+    ids=["device", "inode", "size", "mtime", "ctime", "regular"],
+)
+@pytest.mark.parametrize("phase", [2, 3], ids=["before", "after"])
+def test_runtime_read_same_fd_snapshot_change_refuses_and_discards(
+    tmp_path, monkeypatch, field, phase
+):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    body = b"synthetic read snapshot"
+    path, limit, _, _ = write_read_archive(resources, body)
+    with monkeypatch.context() as boundary:
+        calls = observe_read_boundary(boundary, path, change=field, phase=phase)
+        source = observer._plugin_source_references(
+            resources, path, limit, runtime_context_policy="read-v1"
+        )
+    cap = source["runtime_symbol_key_getter_read_capture"]
+    assert cap["reason"] == (
+        "candidate_range_pre_source_changed"
+        if phase == 2
+        else "candidate_range_post_source_changed"
+    )
+    assert cap["runtime_context_read_attempts"] == 1
+    assert cap["range_read_calls"] == calls["reads"] == int(phase == 3)
+    assert cap["range_returned_bytes"] == len(body) * int(phase == 3)
+    assert cap["range_snapshot_field_comparisons"] == 5 * phase
+    assert cap["range_regular_file_checks"] == phase
+    assert cap["range_decode_attempts"] == 0
+    assert cap["candidate_entry"] is cap["table_owner_entry"] is None
+    assert cap["range_pre_snapshot_matches"] is cap["range_post_snapshot_matches"] is None
+    assert cap["range_runtime_bytes_reserved"] == len(body)
+    assert source["runtime_symbol_key_getter_read_observations"] == []
+
+
+@pytest.mark.parametrize("field", ["st_mtime_ns", "st_ctime_ns"], ids=["mtime", "ctime"])
+def test_runtime_read_initial_opened_timestamp_mismatch_never_funds_io(
+    tmp_path, monkeypatch, field
+):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    path, limit, _, _ = write_read_archive(resources)
+    with monkeypatch.context() as boundary:
+        calls = observe_read_boundary(boundary, path, change=field, phase=1)
+        source = observer._plugin_source_references(
+            resources, path, limit, runtime_context_policy="read-v1"
+        )
+    cap = source["runtime_symbol_key_getter_read_capture"]
+    assert cap["reason"] == "candidate_range_initial_source_changed"
+    assert calls["stats"] == 1 and calls["seeks"] == calls["reads"] == 0
+    assert cap["range_snapshot_field_comparisons"] == 5
+    assert cap["runtime_context_read_attempts"] == cap["range_runtime_bytes_reserved"] == 0
+    assert cap["candidate_metadata_preflight_performed"] is False
+    assert cap["inline_table_local_association_proven"] is False
+
+
+@pytest.mark.parametrize(
+    "placement",
+    ["inside", "straddle", "at-end", "one-gap"],
+    ids=["mapped", "straddle", "exact-outside", "one-gap"],
+)
+def test_runtime_read_only_wholly_outside_ranges_are_eligible(tmp_path, placement):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    body = b"synthetic candidate outside"
+    path, _, start, _ = write_read_archive(resources, body)
+    limit = {
+        "inside": start + len(body),
+        "straddle": start + 1,
+        "at-end": start,
+        "one-gap": start - 1,
+    }[placement]
+    source = observer._plugin_source_references(
+        resources, path, limit, runtime_context_policy="read-v1"
+    )
+    cap = source["runtime_symbol_key_getter_read_capture"]
+    permitted = placement in ("at-end", "one-gap")
+    assert cap["captured_count"] == cap["runtime_context_read_attempts"] == int(permitted)
+    assert cap["candidate_full_range_mapped"] is (placement == "inside")
+    assert cap["range_full_entry_in_opened_file"] is True
+    if not permitted:
+        assert cap["reason"] == (
+            "candidate_range_already_mapped"
+            if placement == "inside"
+            else "candidate_range_straddles_mapped_prefix"
+        )
+        assert cap["range_requested_bytes"] == cap["range_returned_bytes"] == 0
+
+
+@pytest.mark.parametrize("aliases", [1, 2, 3], ids=["one", "two", "three"])
+def test_runtime_read_complete_all_range_owner_pass_refuses_js_aliases(tmp_path, aliases):
+    source, cap, _, _ = run_read_source(tmp_path, aliases=aliases)
+    assert cap["reason"] == "candidate_entry_range_ambiguous"
+    assert cap["candidate_logical_owner_count"] == aliases + 1
+    assert cap["candidate_owner_entries_seen"] == cap["candidate_metadata_prospective_entry_count"]
+    assert cap["candidate_range_comparisons"] == 2 * cap["candidate_owner_entries_seen"]
+    assert cap["candidate_metadata_work_reserved_units"] > 0
+    assert cap["range_read_calls"] == cap["runtime_context_read_attempts"] == 0
+    assert source["runtime_symbol_key_getter_read_observations"] == []
+
+
+def test_runtime_read_nonjs_alias_does_not_become_a_logical_js_owner(tmp_path):
+    _, cap, _, _ = run_read_source(tmp_path, aliases=1, alias_suffix=".bin")
+    assert cap["candidate_logical_owner_count"] == 1
+    assert cap["captured_count"] == 1
+
+
+@pytest.mark.parametrize("prior", [14, 15, 16], ids=["two-slots", "last-slot", "no-slot"])
+def test_runtime_read_preserves_original_record_priority_and_strict_segments(tmp_path, prior):
+    source, cap, _, _ = run_read_source(tmp_path, prior=prior)
+    assert len(source["references"]) + len(source["module_observations"]) == prior
+    assert (
+        cap["combined_records_exported"]
+        == cap["combined_context_segments_exported"]
+        == min(16, prior + 1)
+    )
+    assert cap["runtime_context_read_attempts"] == int(prior < 16)
+    if prior == 16:
+        assert cap["reason"] == "observation_budget"
+        assert cap["candidate_metadata_preflight_performed"] is False
+        assert cap["range_binding_available"] is None
+
+
+@pytest.mark.parametrize("stage", ["broad", "member"], ids=["broad", "member"])
+@pytest.mark.parametrize("invalid", [False, True], ids=["valid-prior", "invalid-prior"])
+def test_runtime_read_previous_actual_runtime_read_blocks_all_new_work(tmp_path, stage, invalid):
+    bundle, resources = resources_for(tmp_path)
+    prior = (b"\xff" if invalid else b"") + (
+        b"x.__rspack_esm_ids;" if stage == "broad" else member_runtime_body()
+    )
+    write_file_archive(resources, {"prior.js": prior}, filename="0.asar")
+    write_file_archive(resources, file_contents()[0], filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="read-v1")
+    cap = report["sources"][1]["runtime_symbol_key_getter_read_capture"]
+    assert cap["reason"] == "runtime_window_already_read"
+    assert cap["range_read_calls"] == 0 and cap["probe_performed"] is False
+    assert cap["candidate_metadata_preflight_performed"] is False
+    assert cap["range_runtime_bytes_reserved"] == cap["range_pre_fstat_calls"] == 0
+
+
+@pytest.mark.parametrize(
+    "interior",
+    [
+        b'525659:"a1b2",5.25659e5:"a1b2"',
+        b'525659:"a1b2",/*comment*/1:"x"',
+        b"525659:{nested:1}",
+        b'1:"525659:a1b2"',
+        b'525659:"UPPER"',
+    ],
+    ids=["semantic-duplicate", "comment", "nested", "value-lookalike", "unsupported-value"],
+)
+def test_runtime_read_proof_or_value_refusal_never_reaches_payload_io(tmp_path, interior):
+    source, cap, _, _ = run_read_source(tmp_path, interior=interior)
+    assert cap["captured_count"] == cap["runtime_context_read_attempts"] == 0
+    assert cap["range_seek_calls"] == cap["range_read_calls"] == cap["range_pre_fstat_calls"] == 0
+    assert source["runtime_symbol_key_getter_read_observations"] == []
+
+
+@pytest.mark.parametrize("reserved", [0, 8388608], ids=["funded", "unfunded"])
+def test_runtime_read_metadata_reservation_is_separate_and_never_refunded(tmp_path, reserved):
+    from tests.integration.utils import codex_handoff as observer
+
+    state = observer._plugin_runtime_key_state()
+    state["file_metadata_reserved_units"] = reserved
+    _, cap, _, _ = run_read_source(tmp_path, state=state)
+    if reserved:
+        assert cap["reason"] == "candidate_metadata_work_limit"
+        assert cap["candidate_metadata_work_cap_fits"] is False
+        assert cap["candidate_index_entries_seen"] == cap["candidate_path_comparisons"] == 0
+        assert cap["range_runtime_bytes_reserved"] == cap["range_read_calls"] == 0
+        assert cap["candidate_path_constructed"] is False
+    else:
+        assert (
+            cap["candidate_metadata_work_reserved_units"]
+            == cap["candidate_metadata_work_actual_counter_upper_bound_units"]
+        )
+        assert (
+            cap["candidate_metadata_work_remaining_units"]
+            == 8388608 - cap["candidate_metadata_work_reserved_units"]
+        )
+    assert state["file_stage_attempted"] is True
+
+
+def test_runtime_read_later_global_ambiguity_discards_only_new_payload_and_keeps_work(tmp_path):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    state, broad, member = (
+        observer._plugin_runtime_key_state(),
+        observer._plugin_runtime_symbol_state(),
+        observer._plugin_runtime_member_state(),
+    )
+    path, limit, _, _ = write_read_archive(resources)
+    first = observer._plugin_source_references(
+        resources,
+        path,
+        limit,
+        key_state=state,
+        runtime_state=broad,
+        member_state=member,
+        runtime_context_policy="read-v1",
+    )
+    cap = first["runtime_symbol_key_getter_read_capture"]
+    spent, reserved = cap["range_returned_bytes"], cap["candidate_metadata_work_reserved_units"]
+    assert cap["captured_count"] == 1
+    other = resources / "second.asar"
+    other.write_bytes(path.read_bytes())
+    second = observer._plugin_source_references(
+        resources,
+        other,
+        limit,
+        key_state=state,
+        runtime_state=broad,
+        member_state=member,
+        runtime_context_policy="read-v1",
+    )
+    assert first["runtime_symbol_key_getter_read_observations"] == []
+    assert cap["captured_count"] == 0 and cap["ambiguous"] is True
+    assert cap["range_returned_bytes"] == cap["context_bytes_read"] == spent
+    assert cap["candidate_metadata_work_reserved_units"] == reserved
+    assert cap["candidate_entry"] is cap["key_span_start"] is cap["inline_table_span_start"] is None
+    assert cap["inline_table_local_association_proven"] is False
+    assert second["runtime_symbol_key_getter_read_capture"]["range_read_calls"] == 0
+    report = {
+        "sources": [first, second],
+        "runtime_symbol_member_capture": {"coverage_complete": False},
+    }
+    summary = observer._plugin_runtime_key_summary(
+        report, broad, member, state, runtime_context_policy="read-v1"
+    )
+    assert summary["reason"] == "global_entry_ambiguity"
+    assert summary["range_read_calls"] == summary["runtime_context_read_attempts"] == 1
+    assert summary["context_bytes_read"] == summary["range_returned_bytes"] == spent
+    assert summary["candidate_metadata_work_reserved_units"] == reserved
+    assert summary["candidate_metadata_work_remaining_units"] == 8388608 - reserved
+    assert all(
+        s["runtime_symbol_key_getter_read_capture"]["candidate_metadata_work_remaining_units"]
+        == 8388608 - reserved
+        for s in report["sources"]
+    )
+
+
+def test_runtime_read_same_open_fd_only_one_map_and_no_host_identity_serialization(
+    tmp_path, monkeypatch
+):
+    from tests.integration.utils import codex_handoff as observer
+
+    _, resources = resources_for(tmp_path)
+    path, limit, _, _ = write_read_archive(resources)
+    with monkeypatch.context() as boundary:
+        calls = observe_read_boundary(boundary, path)
+        source = observer._plugin_source_references(
+            resources, path, limit, runtime_context_policy="read-v1"
+        )
+    cap = source["runtime_symbol_key_getter_read_capture"]
+    assert calls["opens"] == calls["maps"] == calls["seeks"] == calls["reads"] == 1
+    assert calls["stats"] == 3
+    assert cap["range_pre_fstat_calls"] == cap["range_post_fstat_calls"] == 1
+    text = json.dumps(source)
+    assert str(path) not in text and str(tmp_path) not in text
+    for field in (
+        "fd",
+        "st_dev",
+        "st_ino",
+        "st_mtime_ns",
+        "st_ctime_ns",
+        "range_binding",
+        "validated_entries",
+    ):
+        assert f'"{field}"' not in text
+    assert source["asar_preflight"]["json_parse_attempted"] is True
+    assert cap["status"] == "unresolved"
+    assert all(
+        cap[key] is False
+        for key in (
+            "lexical_context_verified",
+            "runtime_binding_established",
+            "mapping_resolved",
+            "definitions_resolved",
+        )
+    )
+
+
+def test_runtime_read_empty_candidate_retains_original_empty_entry_refusal(tmp_path):
+    _, cap, _, _ = run_read_source(tmp_path, b"")
+    assert cap["reason"] == "candidate_entry_empty"
+    assert cap["runtime_context_read_attempts"] == cap["range_requested_bytes"] == 0
+
+
+def test_runtime_read_missing_resources_fixed_defaults_marker_and_old_family_absence(tmp_path):
+    report = bundled_plugin_lifecycle(tmp_path / "missing", runtime_context_policy="read-v1")
+    cap = report["runtime_symbol_key_getter_read_capture"]
+    assert len(cap) == 187 and len(cap["range_limits"]) == 14
+    assert cap["range_binding_available"] is None
+    assert (
+        cap["range_requested_bytes"]
+        == cap["range_returned_bytes"]
+        == cap["range_runtime_bytes_reserved"]
+        == 0
+    )
+    assert cap["range_read_complete"] is cap["range_utf8_lossless"] is None
+    assert cap["candidate_full_range_mapped"] is None
+    assert report["runtime_context_selection"]["file_context"] == "not_requested"
+    assert "runtime_symbol_key_getter_file_capture" not in report
+    assert (
+        report["runtime_context_selection"]["source_io_policy"]
+        == "same_open_fd_wholly_outside_prefix_v1"
+    )
+
+
+@pytest.mark.parametrize(
+    "policy", ["READ-v1", "read-v2", "untrusted-range"], ids=["case", "version", "unknown"]
+)
+def test_runtime_read_invalid_policy_raises_before_io_without_echo(tmp_path, monkeypatch, policy):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unexpected I/O")
+
+    monkeypatch.setattr(Path, "open", forbidden)
+    with pytest.raises(ValueError, match="^Unsupported runtime context policy$"):
+        bundled_plugin_lifecycle(tmp_path, runtime_context_policy=policy)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["missing", "unpacked", "link", "nonjs"],
+    ids=["missing", "unpacked", "linked", "non-js"],
+)
+def test_runtime_read_exact_candidate_path_never_falls_back_to_excluded_entries(tmp_path, kind):
+    source, cap, _, _ = run_read_source(tmp_path, target_kind=kind)
+    assert cap["reason"] == "candidate_path_absent_in_validated_packed_js_entries"
+    assert cap["candidate_lookup_complete"] is True and cap["candidate_path_match_count"] == 0
+    assert cap["candidate_owner_lookup_performed"] is False
+    assert cap["range_read_calls"] == cap["runtime_context_read_attempts"] == 0
+    assert cap["candidate_metadata_work_reserved_units"] > 0
+    assert source["runtime_symbol_key_getter_read_observations"] == []
+
+
+@pytest.mark.parametrize("count", [1, 2], ids=["one-owner-alias", "two-owner-aliases"])
+def test_runtime_read_owner_logical_aliases_refuse_before_new_probe_or_io(tmp_path, count):
+    _, cap, _, _ = run_read_source(tmp_path, owner_aliases=count)
+    assert cap["reason"] == "ambiguous_entry_range"
+    assert cap["probe_performed"] is False and cap["range_binding_available"] is None
+    assert cap["range_read_calls"] == cap["candidate_metadata_work_reserved_units"] == 0
+
+
+def test_runtime_read_entire_raw_entry_range_required_even_when_first_window_would_fit(tmp_path):
+    source, cap, _, _ = run_read_source(tmp_path, b"x" * 32768, declared_size=70000)
+    assert source["asar_header"]["status"] != "validated"
+    assert cap["runtime_context_read_attempts"] == cap["range_read_calls"] == 0
+    assert cap["candidate_entry"] is None
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["exact-remaining-work", "one-unit-over"])
+def test_runtime_read_feasible_metadata_work_preflight_before_lookup_and_io(tmp_path, over):
+    from tests.integration.utils import codex_handoff as observer
+
+    contents, target = file_contents()
+    work = len(contents) * (len(target) + 2)
+    state = observer._plugin_runtime_key_state()
+    state["file_metadata_reserved_units"] = 8388608 - work + over
+    source, cap, _, _ = run_read_source(tmp_path, state=state)
+    assert cap["candidate_metadata_prospective_work_units"] == work
+    assert cap["candidate_metadata_work_cap_fits"] is (not over)
+    assert cap["captured_count"] == int(not over)
+    if over:
+        assert (
+            cap["candidate_metadata_work_reserved_units"]
+            == cap["candidate_index_entries_seen"]
+            == 0
+        )
+        assert cap["candidate_path_constructed"] is False
+        assert cap["range_requested_bytes"] == cap["range_pre_fstat_calls"] == 0
+        reserved = state["file_metadata_reserved_units"]
+        observer._plugin_runtime_file_prepare(
+            b"", None, (), cap, state, return_candidate_for_range=True
+        )
+        assert cap["candidate_failure_kind"] == "candidate_metadata_lookup_incomplete"
+        assert state["file_metadata_reserved_units"] == reserved
+        assert source["runtime_symbol_key_getter_read_observations"] == []
+    else:
+        assert state["file_metadata_reserved_units"] == 8388608
+        assert cap["candidate_metadata_work_remaining_units"] == 0
+
+
+def test_runtime_read_missing_private_binding_cannot_reopen_or_invent_descriptor():
+    from tests.integration.utils import codex_handoff as observer
+
+    capture = observer._plugin_runtime_context_capture("read-v1")
+    source = {
+        "runtime_symbol_key_getter_read_capture": capture,
+        "runtime_symbol_key_getter_read_observations": [],
+    }
+    observer._plugin_runtime_read_observe(b"", {}, (), source, observer._plugin_runtime_key_state())
+    assert capture["reason"] == "candidate_range_binding_unavailable"
+    assert capture["range_binding_available"] is False
+    assert capture["candidate_provenance_discarded"] is True
+    assert capture["range_read_calls"] == capture["range_pre_fstat_calls"] == 0
+
+
+def test_runtime_read_mode_keeps_sixteen_source_cap_without_seventeenth_open(tmp_path, monkeypatch):
+    bundle, resources = resources_for(tmp_path)
+    for i in range(17):
+        write_file_archive(resources, file_contents()[0], filename=f"{i:02}.asar")
+    forbidden = resources / "16.asar"
+    original = Path.open
+
+    def opened(path, *args, **kwargs):
+        assert path != forbidden
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", opened)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="read-v1")
+    assert len(report["sources"]) == 16 and report["source_limit_reached"] is True
+    assert report["runtime_symbol_key_getter_read_capture"]["range_read_calls"] == 0

@@ -4764,3 +4764,64 @@ Synthetic canonical coverage validates the new resource and observation contract
 Entire reports and serialized bytes for omitted/explicit `key-v1`, `member-v1`,
 `getter-v1`, `tail-v1`, `span-v1`, `pair-v1` and `map-v1` remain exact, with no new
 file-stage work or fields in those modes.
+
+
+### Same-fd candidate range (`read-v1`)
+
+The native observer explicitly selects `read-v1`. This mode adds one non-prefix
+source-I/O region on the same already-open archive descriptor. The original
+256 MiB prefix mapping, discovery, parsing and linear scan limits stay unchanged.
+The candidate must lie wholly outside that source's mapped prefix and its entire
+nonempty range must fit the opened raw file. Mapped and straddling candidates
+refuse; `file-v1` retains its original out-of-prefix refusal.
+
+The complete owner HEAD/prefix/suffix/unique-JS-shape/flat-table proof, fresh
+lowercase-hex value validation, exact conditional path and all range owners remain
+required. The report-wide `W = J * (P + 2)` comparison reservation still precedes
+construction/lookup and never refunds. Current import base, archive URL namespace,
+outer scope, getter identity and runtime binding remain conditional and unproved.
+No application hash, opaque value, path, offset or size is hardcoded.
+
+The new context pipeline reserves `N = min(candidate_size, 32768)` and latches one
+attempt before added descriptor calls. Initial/opened and before/after same-fd
+snapshots compare regular-file status plus device, inode, size and nanosecond
+mtime/ctime. Added maxima are two `fstat` calls, one seek, one `os.read`, and one
+strict UTF-8 decode. All five snapshot equalities are counted, at most 15, plus
+three regular-file checks. No descriptor, host path, device/inode or time values
+are serialized. Endpoint checks do not establish atomic immutable content.
+
+Post-stat runs after every returned buffer, including short reads and EOF; stat
+failure or source change takes precedence over short-read refusal. Only an exact
+read and matching post-snapshot permit decoding. Errors, short/invalid UTF-8 and
+later global ambiguity export no partial text or new provenance. Spent bytes,
+call counts and full `N`/`W` reservations remain; there is no retry, reopening,
+second focus, cursor restoration, earlier key window or budget redistribution.
+The new branch returns before the unchanged old mapped read site.
+
+Prefix `bytes_scanned`, additional API-requested bytes, returned bytes and decoder
+input are distinct. Returned bytes are charged even when discarded. Decoder
+examination has only a submitted-byte upper bound; internal checks are unmeasured.
+Call counts describe Python API invocations, not exact kernel calls, physical I/O,
+CPU or RSS. Allocation adds one bounded bytes object and its decoded string.
+The original shared 32 KiB runtime limit and last free record still apply:
+16 records and 16 physical contexts per source, 256 per report. The pair-only
+17-context exception remains exclusive to `pair-v1`.
+
+The new capture has 187 fields, including 14 range limits, 11 candidate limits and
+nine lexer limits. An observation has 91 metadata fields plus its single context;
+the explicit selection marker has 31 fields. `candidate_full_range_mapped` stays
+false on successful outside-prefix reads; separate raw-fit/snapshot flags describe
+eligibility. Owner key, HEAD, table and member coordinates retain their roles;
+containment against the candidate window is literal. All legacy binding flags
+stay false and status unresolved. No target branch, live filename, mapping,
+readiness or native acceptance follows from this diagnostic.
+
+Synthetic coverage uses real archives, maps, descriptors and primary observers,
+with labeled fault injection only at the OS boundary. Cases cover full-cap sparse
+and small partial maps, identity changes, short/EOF/errors, UTF-8, guards, aliases,
+reservations, record priority, later ambiguity and privacy. New parameter IDs are
+short semantic ASCII names; all component IDs plus pytest stage suffixes must
+stay below Windows's 32,767-character environment-value limit. The three earlier
+UTF-8 test IDs, payloads and assertions remain exact. Entire reports and serialized
+bytes for all nine previous invocations, including omitted/explicit `key-v1`
+through `file-v1`, remain unchanged with no new old-mode I/O or query work.

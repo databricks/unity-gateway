@@ -606,6 +606,11 @@ def _plugin_runtime_key_state() -> dict:
 
 
 def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
+    if policy == "read-v1":
+        return (
+            "runtime_symbol_key_getter_read_capture",
+            "runtime_symbol_key_getter_read_observations",
+        )
     if policy == "file-v1":
         return (
             "runtime_symbol_key_getter_file_capture",
@@ -636,6 +641,17 @@ def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
 
 def _plugin_runtime_context_capture(policy: str) -> dict:
     capture = _plugin_runtime_key_capture()
+    if policy == "read-v1":
+        capture.update(
+            context_focus="read-v1",
+            **_plugin_runtime_getter_capture(),
+            **_plugin_runtime_tail_capture(),
+            **_plugin_runtime_other_span_capture(),
+            **_plugin_runtime_map_capture(),
+            **_plugin_runtime_file_capture(),
+            **_plugin_runtime_read_capture(),
+        )
+        capture["candidate_query_kind"] = "conditional_literal_import_map_read_v1"
     if policy == "file-v1":
         capture.update(
             context_focus="file-v1",
@@ -1017,6 +1033,336 @@ def _plugin_runtime_file_capture() -> dict:
     }
 
 
+def _plugin_runtime_read_capture() -> dict:
+    return {
+        "range_io_policy": "same_open_fd_wholly_outside_prefix_v1",
+        "range_limits": {
+            "additional_regions_report": 1,
+            "requested_bytes_report": 32768,
+            "returned_bytes_report": 32768,
+            "decode_input_bytes_report": 32768,
+            "runtime_pipeline_attempts_report": 1,
+            "pre_fstat_calls_report": 1,
+            "post_fstat_calls_report": 1,
+            "seek_calls_report": 1,
+            "read_calls_report": 1,
+            "decode_attempts_report": 1,
+            "snapshot_field_comparisons_report": 15,
+            "regular_file_checks_report": 3,
+            "records_per_source": 16,
+            "physical_segments_per_source": 16,
+        },
+        "range_binding_available": None,
+        "range_initial_snapshot_matches": None,
+        "range_mapped_prefix_bytes": None,
+        "range_opened_file_bytes": None,
+        "range_wholly_outside_prefix": None,
+        "range_full_entry_in_opened_file": None,
+        "range_planned_context_start": None,
+        "range_planned_context_end": None,
+        "range_planned_context_bytes": None,
+        "range_runtime_bytes_reserved": 0,
+        "range_pre_fstat_calls": 0,
+        "range_post_fstat_calls": 0,
+        "range_seek_calls": 0,
+        "range_read_calls": 0,
+        "range_decode_attempts": 0,
+        "range_pre_snapshot_matches": None,
+        "range_post_snapshot_matches": None,
+        "range_seek_offset_matches": None,
+        "range_requested_bytes": 0,
+        "range_returned_bytes": 0,
+        "range_decode_input_bytes": 0,
+        "range_decoder_examined_bytes_upper_bound": 0,
+        "range_read_complete": None,
+        "range_utf8_lossless": None,
+        "range_regions_requested": 0,
+        "range_regions_returned": 0,
+        "range_failure_kind": None,
+        "range_source_snapshot_kind": "same_fd_regular_dev_ino_size_mtime_ns_ctime_ns_v1",
+        "range_snapshot_field_comparisons": 0,
+        "range_regular_file_checks": 0,
+    }
+
+
+def _plugin_runtime_read_discard(capture: dict) -> None:
+    for field in (
+        "member_occurrence_count",
+        "key_span_start",
+        "key_span_end",
+        "member_span_start",
+        "member_span_end",
+        "getter_candidate_span_start",
+        "getter_candidate_span_end",
+        "prefix_span_start",
+        "prefix_span_end",
+        "prefix_verified",
+        "lookup_scan_start",
+        "lookup_scan_end",
+        "lookup_candidate_span_start",
+        "lookup_candidate_span_end",
+        "key_span_between_opener_and_lookup",
+        "lookup_other_span_start",
+        "lookup_other_span_end",
+        "lookup_other_span_bytes",
+        "lookup_other_span_within_limit",
+        "key_span_before_other_span",
+        "js_shape_span_start",
+        "js_shape_span_end",
+        "inline_table_span_start",
+        "inline_table_span_end",
+        "inline_table_span_bytes",
+        "inline_table_target_key_span_start",
+        "inline_table_target_key_span_end",
+        "inline_table_target_value_span_start",
+        "inline_table_target_value_span_end",
+        "inline_table_failure_offset",
+        "inline_table_target_span_matches_existing",
+        "table_owner_entry",
+        "candidate_entry",
+        "candidate_full_range_mapped",
+        "candidate_context_truncated",
+        "range_initial_snapshot_matches",
+        "range_mapped_prefix_bytes",
+        "range_opened_file_bytes",
+        "range_wholly_outside_prefix",
+        "range_full_entry_in_opened_file",
+        "range_planned_context_start",
+        "range_planned_context_end",
+        "range_pre_snapshot_matches",
+        "range_post_snapshot_matches",
+        "range_seek_offset_matches",
+    ):
+        capture[field] = None
+    capture.update(
+        captured_count=0,
+        inline_table_local_association_proven=False,
+        candidate_provenance_discarded=True,
+    )
+
+
+def _plugin_runtime_read_fail(capture: dict, reason: str, *, discard: bool = False) -> None:
+    _plugin_runtime_file_fail(capture, reason)
+    capture["range_failure_kind"] = reason
+    if discard:
+        _plugin_runtime_read_discard(capture)
+
+
+def _plugin_runtime_read_snapshot(
+    actual: os.stat_result, baseline: os.stat_result, capture: dict
+) -> bool:
+    checks = (
+        actual.st_dev == baseline.st_dev,
+        actual.st_ino == baseline.st_ino,
+        actual.st_size == baseline.st_size,
+        actual.st_mtime_ns == baseline.st_mtime_ns,
+        actual.st_ctime_ns == baseline.st_ctime_ns,
+    )
+    capture["range_snapshot_field_comparisons"] += 5
+    regular = stat.S_ISREG(actual.st_mode)
+    capture["range_regular_file_checks"] += 1
+    return all(checks) and regular
+
+
+def _plugin_runtime_read_observe(
+    data: bytes | mmap.mmap, index: dict, owner: tuple, source: dict, state: dict
+) -> None:
+    capture = source["runtime_symbol_key_getter_read_capture"]
+    if state.get("range_attempted"):
+        _plugin_runtime_read_fail(capture, "candidate_range_attempt_already_funded")
+        return
+    binding = index.get("range_binding")
+    capture["range_binding_available"] = isinstance(binding, tuple) and len(binding) == 3
+    if not capture["range_binding_available"]:
+        _plugin_runtime_read_fail(capture, "candidate_range_binding_unavailable", discard=True)
+        return
+    fd, info, opened = binding
+    capture.update(range_mapped_prefix_bytes=len(data), range_opened_file_bytes=opened.st_size)
+    capture["range_initial_snapshot_matches"] = _plugin_runtime_read_snapshot(opened, info, capture)
+    if not capture["range_initial_snapshot_matches"]:
+        _plugin_runtime_read_fail(capture, "candidate_range_initial_source_changed", discard=True)
+        return
+    entry = _plugin_runtime_file_prepare(
+        data, index.get("validated_entries"), owner, capture, state, return_candidate_for_range=True
+    )
+    if entry is None:
+        return
+    _, start, end = entry
+    capture["range_full_entry_in_opened_file"] = 0 <= start < end <= opened.st_size
+    capture["range_wholly_outside_prefix"] = start >= len(data)
+    if not capture["range_full_entry_in_opened_file"]:
+        _plugin_runtime_read_fail(capture, "candidate_range_outside_opened_file")
+        return
+    if not capture["range_wholly_outside_prefix"]:
+        _plugin_runtime_read_fail(
+            capture,
+            "candidate_range_already_mapped"
+            if end <= len(data)
+            else "candidate_range_straddles_mapped_prefix",
+        )
+        return
+    length = min(end - start, _PLUGIN_RUNTIME_CONTEXT_LIMIT)
+    capture.update(
+        range_planned_context_start=start,
+        range_planned_context_end=start + length,
+        range_planned_context_bytes=length,
+        candidate_context_truncated=end - start > length,
+    )
+    reserved = state.get("range_bytes_reserved", 0)
+    if length > _PLUGIN_RUNTIME_CONTEXT_LIMIT - reserved:
+        _plugin_runtime_read_fail(capture, "candidate_range_runtime_budget")
+        return
+    state["range_attempted"] = True
+    state["range_bytes_reserved"] = reserved + length
+    capture["range_runtime_bytes_reserved"] = length
+    capture["runtime_context_read_attempts"] += 1
+    capture["range_pre_fstat_calls"] += 1
+    try:
+        before = os.fstat(fd)
+    except OSError:
+        _plugin_runtime_read_fail(capture, "candidate_range_pre_stat_error", discard=True)
+        return
+    capture["range_pre_snapshot_matches"] = _plugin_runtime_read_snapshot(before, opened, capture)
+    if not capture["range_pre_snapshot_matches"]:
+        _plugin_runtime_read_fail(capture, "candidate_range_pre_source_changed", discard=True)
+        return
+    capture["range_seek_calls"] += 1
+    try:
+        position = os.lseek(fd, start, os.SEEK_SET)
+    except OSError:
+        _plugin_runtime_read_fail(capture, "candidate_range_seek_error", discard=True)
+        return
+    capture["range_seek_offset_matches"] = position == start
+    if not capture["range_seek_offset_matches"]:
+        _plugin_runtime_read_fail(capture, "candidate_range_seek_offset_mismatch", discard=True)
+        return
+    capture["range_read_calls"] += 1
+    capture["range_regions_requested"] += 1
+    capture["range_requested_bytes"] = length
+    try:
+        payload = os.read(fd, length)
+    except OSError:
+        _plugin_runtime_read_fail(capture, "candidate_range_read_error", discard=True)
+        return
+    received = len(payload)
+    capture.update(
+        range_returned_bytes=received,
+        range_regions_returned=int(received > 0),
+        range_read_complete=received == length,
+        context_bytes_read=received,
+    )
+    capture["total_runtime_context_bytes_read"] += received
+    state["context_bytes_read"] += received
+    capture["range_post_fstat_calls"] += 1
+    try:
+        after = os.fstat(fd)
+    except OSError:
+        _plugin_runtime_read_fail(capture, "candidate_range_post_stat_error", discard=True)
+        return
+    capture["range_post_snapshot_matches"] = _plugin_runtime_read_snapshot(after, opened, capture)
+    if not capture["range_post_snapshot_matches"]:
+        _plugin_runtime_read_fail(capture, "candidate_range_post_source_changed", discard=True)
+        return
+    if not capture["range_read_complete"]:
+        _plugin_runtime_read_fail(capture, "candidate_range_short_read", discard=True)
+        return
+    capture.update(
+        range_decode_attempts=1,
+        range_decode_input_bytes=received,
+        range_decoder_examined_bytes_upper_bound=received,
+    )
+    try:
+        context = payload.decode("utf-8")
+    except UnicodeError:
+        capture["range_utf8_lossless"] = False
+        _plugin_runtime_read_fail(capture, "candidate_range_utf8_unavailable", discard=True)
+        return
+    capture["range_utf8_lossless"] = True
+    observation = {
+        "status": "unresolved",
+        "reference_kind": "public_conditional_inline_map_candidate_same_fd_range",
+        "chunk_id": 525659,
+        "key_occurrence_count": capture["key_occurrence_count"],
+        "key_span_start": capture["key_span_start"],
+        "key_span_end": capture["key_span_end"],
+        "member_occurrence_count": capture["member_occurrence_count"],
+        "member_span_start": capture["member_span_start"],
+        "member_span_end": capture["member_span_end"],
+        "member_span_in_context": start <= capture["member_span_start"]
+        and capture["member_span_end"] <= start + length,
+        "entry": _plugin_runtime_file_identity(owner),
+        "context_start": start,
+        "context_bytes": received,
+        "context_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+        "context": context,
+        "context_truncated": capture["candidate_context_truncated"],
+        "context_utf8_lossless": True,
+        "lexical_context_verified": False,
+        "runtime_binding_established": False,
+        "mapping_resolved": False,
+        "definitions_resolved": False,
+    }
+    observation = _plugin_runtime_file_observation(observation, capture, start, start + length)
+    observation["reference_kind"] = "public_conditional_inline_map_candidate_same_fd_range"
+    for field in _plugin_runtime_read_capture():
+        observation[field] = capture[field]
+    source["runtime_symbol_key_getter_read_observations"].append(observation)
+    capture.update(
+        captured_count=1,
+        reason="captured_unresolved",
+        truncated=not capture["coverage_complete"] or capture["candidate_context_truncated"],
+    )
+
+
+def _plugin_runtime_read_summary(report: dict, state: dict, capture: dict) -> None:
+    key = "runtime_symbol_key_getter_read_capture"
+    _plugin_runtime_file_summary(
+        report,
+        state,
+        capture,
+        capture_key=key,
+        observations_key="runtime_symbol_key_getter_read_observations",
+    )
+    sources = [source[key] for source in report["sources"]]
+    for field in (
+        "range_runtime_bytes_reserved",
+        "range_pre_fstat_calls",
+        "range_post_fstat_calls",
+        "range_seek_calls",
+        "range_read_calls",
+        "range_decode_attempts",
+        "range_requested_bytes",
+        "range_returned_bytes",
+        "range_decode_input_bytes",
+        "range_decoder_examined_bytes_upper_bound",
+        "range_regions_requested",
+        "range_regions_returned",
+        "range_snapshot_field_comparisons",
+        "range_regular_file_checks",
+    ):
+        capture[field] = sum(source[field] for source in sources)
+    reached = [source for source in sources if source["range_binding_available"] is not None]
+    if len(reached) == 1:
+        for field in (
+            "range_binding_available",
+            "range_initial_snapshot_matches",
+            "range_mapped_prefix_bytes",
+            "range_opened_file_bytes",
+            "range_wholly_outside_prefix",
+            "range_full_entry_in_opened_file",
+            "range_planned_context_start",
+            "range_planned_context_end",
+            "range_planned_context_bytes",
+            "range_pre_snapshot_matches",
+            "range_post_snapshot_matches",
+            "range_seek_offset_matches",
+            "range_read_complete",
+            "range_utf8_lossless",
+            "range_failure_kind",
+        ):
+            capture[field] = reached[0][field]
+
+
 def _plugin_runtime_file_reserve(work: int, state: dict) -> bool:
     reserved = state.get("file_metadata_reserved_units", 0)
     if not 0 <= work <= _PLUGIN_RUNTIME_FILE_WORK_LIMIT - reserved:
@@ -1035,7 +1381,13 @@ def _plugin_runtime_file_identity(entry: tuple) -> dict:
 
 
 def _plugin_runtime_file_prepare(
-    data: bytes | mmap.mmap, entries: list | None, owner: tuple, capture: dict, state: dict
+    data: bytes | mmap.mmap,
+    entries: list | None,
+    owner: tuple,
+    capture: dict,
+    state: dict,
+    *,
+    return_candidate_for_range: bool = False,
 ) -> tuple | None:
     if state.get("file_stage_attempted"):
         _plugin_runtime_file_fail(capture, "candidate_metadata_lookup_incomplete")
@@ -1206,6 +1558,8 @@ def _plugin_runtime_file_prepare(
     if start == end:
         _plugin_runtime_file_fail(capture, "candidate_entry_empty")
         return None
+    if return_candidate_for_range:
+        return candidate
     if not fits:
         _plugin_runtime_file_fail(capture, "candidate_entry_outside_mapped_prefix")
         return None
@@ -1271,15 +1625,22 @@ def _plugin_runtime_file_observation(
     return observation
 
 
-def _plugin_runtime_file_summary(report: dict, state: dict, capture: dict) -> None:
+def _plugin_runtime_file_summary(
+    report: dict,
+    state: dict,
+    capture: dict,
+    *,
+    capture_key: str = "runtime_symbol_key_getter_file_capture",
+    observations_key: str = "runtime_symbol_key_getter_file_observations",
+) -> None:
     _plugin_runtime_map_summary(
         report,
         state,
         capture,
-        capture_key="runtime_symbol_key_getter_file_capture",
-        observations_key="runtime_symbol_key_getter_file_observations",
+        capture_key=capture_key,
+        observations_key=observations_key,
     )
-    sources = [s["runtime_symbol_key_getter_file_capture"] for s in report["sources"]]
+    sources = [s[capture_key] for s in report["sources"]]
     remaining = _PLUGIN_RUNTIME_FILE_WORK_LIMIT - state.get("file_metadata_reserved_units", 0)
     capture["candidate_metadata_work_remaining_units"] = remaining
     for source in sources:
@@ -1334,7 +1695,7 @@ def _plugin_runtime_file_summary(report: dict, state: dict, capture: dict) -> No
             capture[field] = reached[0][field]
     previous = state["candidate_source"]
     if previous is not None:
-        candidate = previous["runtime_symbol_key_getter_file_capture"]
+        candidate = previous[capture_key]
         for field in (
             "table_owner_entry",
             "candidate_entry",
@@ -1977,11 +2338,19 @@ def _plugin_runtime_key_discard(
             "pair-v1",
             "map-v1",
             "file-v1",
+            "read-v1",
         ):
             previous[capture_key].update(
                 getter_candidate_span_start=None, getter_candidate_span_end=None
             )
-        if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1", "file-v1"):
+        if runtime_context_policy in (
+            "tail-v1",
+            "span-v1",
+            "pair-v1",
+            "map-v1",
+            "file-v1",
+            "read-v1",
+        ):
             previous[capture_key].update(
                 prefix_span_start=None,
                 prefix_span_end=None,
@@ -1989,7 +2358,7 @@ def _plugin_runtime_key_discard(
                 lookup_candidate_span_end=None,
                 key_span_between_opener_and_lookup=None,
             )
-        if runtime_context_policy in ("span-v1", "pair-v1", "map-v1", "file-v1"):
+        if runtime_context_policy in ("span-v1", "pair-v1", "map-v1", "file-v1", "read-v1"):
             previous[capture_key].update(
                 lookup_other_span_start=None,
                 lookup_other_span_end=None,
@@ -1997,7 +2366,7 @@ def _plugin_runtime_key_discard(
                 lookup_other_span_within_limit=None,
                 key_span_before_other_span=None,
             )
-        if runtime_context_policy in ("map-v1", "file-v1"):
+        if runtime_context_policy in ("map-v1", "file-v1", "read-v1"):
             previous[capture_key].update(
                 inline_table_local_association_proven=False,
                 inline_table_target_span_matches_existing=None,
@@ -2036,6 +2405,8 @@ def _plugin_runtime_key_discard(
                     "planned_context_bytes",
                 ):
                     row[key] = None
+    if previous is not None and runtime_context_policy == "read-v1":
+        _plugin_runtime_read_discard(previous[capture_key])
     state["candidate_source"] = None
 
 
@@ -2079,6 +2450,9 @@ def _plugin_runtime_key_observe(
         capture.update(ambiguous=True, reason=reason)
         _plugin_runtime_key_discard(state, reason, runtime_context_policy=runtime_context_policy)
         return
+    if runtime_context_policy == "read-v1" and state.get("range_attempted"):
+        _plugin_runtime_read_fail(capture, "candidate_range_attempt_already_funded")
+        return
     candidate = index["candidate"]
     if candidate is None:
         previous = state["candidate_source"]
@@ -2120,6 +2494,7 @@ def _plugin_runtime_key_observe(
         "pair-v1",
         "map-v1",
         "file-v1",
+        "read-v1",
     ):
         focus_start, focus_end = member_start, member_end
         span = focus_end - focus_start
@@ -2147,6 +2522,7 @@ def _plugin_runtime_key_observe(
         "pair-v1",
         "map-v1",
         "file-v1",
+        "read-v1",
     ):
         capture.update(_plugin_runtime_getter_probe(data, entry_start, entry_end))
         if capture["getter_candidate_span_start"] is None:
@@ -2181,7 +2557,7 @@ def _plugin_runtime_key_observe(
         if capture["lookup_other_span_complete"]:
             _plugin_runtime_pair_observe(data, entry, slots, source, state)
         return
-    if runtime_context_policy in ("map-v1", "file-v1"):
+    if runtime_context_policy in ("map-v1", "file-v1", "read-v1"):
         capture.update(
             _plugin_runtime_tail_probe(
                 data,
@@ -2208,6 +2584,9 @@ def _plugin_runtime_key_observe(
             return
         focus_start, focus_end = key_start, key_end
         span = focus_end - focus_start
+    if runtime_context_policy == "read-v1":
+        _plugin_runtime_read_observe(data, index, entry, source, state)
+        return
     if runtime_context_policy == "file-v1":
         file_entry = _plugin_runtime_file_prepare(
             data, index.get("validated_entries"), entry, capture, state
@@ -2421,6 +2800,7 @@ def _plugin_runtime_key_summary(
         "pair-v1",
         "map-v1",
         "file-v1",
+        "read-v1",
     ):
         probed = [source for source in sources if source["probe_performed"]]
         capture.update(
@@ -2443,7 +2823,7 @@ def _plugin_runtime_key_summary(
         if candidate is not None:
             for key in ("getter_candidate_span_start", "getter_candidate_span_end"):
                 capture[key] = candidate[key]
-    if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1", "file-v1"):
+    if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1", "file-v1", "read-v1"):
         for source in sources:
             if source["prefix_check_performed"]:
                 capture["prefix_check_performed"] = True
@@ -2475,7 +2855,7 @@ def _plugin_runtime_key_summary(
                 "key_span_between_opener_and_lookup",
             ):
                 capture[key] = candidate[key]
-    if runtime_context_policy in ("span-v1", "pair-v1", "map-v1", "file-v1"):
+    if runtime_context_policy in ("span-v1", "pair-v1", "map-v1", "file-v1", "read-v1"):
         for source in sources:
             if source["lookup_other_span_complete"] is not None:
                 capture["lookup_other_span_complete"] = (
@@ -2497,6 +2877,8 @@ def _plugin_runtime_key_summary(
         _plugin_runtime_map_summary(report, state, capture)
     if runtime_context_policy == "file-v1":
         _plugin_runtime_file_summary(report, state, capture)
+    if runtime_context_policy == "read-v1":
+        _plugin_runtime_read_summary(report, state, capture)
     return capture
 
 
@@ -3514,8 +3896,10 @@ def _plugin_source_references(
                         runtime_state,
                         member_state,
                     )
-                    if runtime_context_policy == "file-v1":
+                    if runtime_context_policy in ("file-v1", "read-v1"):
                         key_index["validated_entries"] = entry_index.get("entries")
+                    if runtime_context_policy == "read-v1":
+                        key_index["range_binding"] = (stream.fileno(), info, opened)
                     _plugin_runtime_key_observe(
                         data,
                         key_index,
@@ -3552,6 +3936,12 @@ def _plugin_source_references(
             capture_key="runtime_symbol_key_getter_file_capture",
             observations_key="runtime_symbol_key_getter_file_observations",
         )
+    if runtime_context_policy == "read-v1":
+        _plugin_runtime_map_accounting(
+            report,
+            capture_key="runtime_symbol_key_getter_read_capture",
+            observations_key="runtime_symbol_key_getter_read_observations",
+        )
     return report
 
 
@@ -3568,6 +3958,7 @@ def bundled_plugin_lifecycle(
         "pair-v1",
         "map-v1",
         "file-v1",
+        "read-v1",
     ):
         raise ValueError("Unsupported runtime context policy")
     capture_key, _ = _plugin_runtime_context_fields(runtime_context_policy)
@@ -3678,6 +4069,40 @@ def bundled_plugin_lifecycle(
             "candidate_association_status": "lexically_conditional_unresolved",
             "candidate_path_basis": "conditional_ASAR_relative_directory_model_plus_accepted_parent_import_and_verified_getter_literals",
             "candidate_metadata_work_cap_units": _PLUGIN_RUNTIME_FILE_WORK_LIMIT,
+        }
+    if runtime_context_policy == "read-v1":
+        report["runtime_context_selection"] = {
+            "policy": "read-v1",
+            "key_context": "not_requested",
+            "member_context": "not_requested",
+            "getter_context": "not_requested",
+            "tail_context": "not_requested",
+            "span_context": "not_requested",
+            "pair_context": "not_requested",
+            "map_context": "not_requested",
+            "runtime_read_limit_bytes": 32768,
+            "runtime_read_attempt_limit": 1,
+            "record_budget_policy": "strict_single_context_v1",
+            "combined_record_limit_per_source": 16,
+            "combined_context_segment_limit_per_source": 16,
+            "context_entry_role": "candidate_entry",
+            "candidate_association_status": "lexically_conditional_unresolved",
+            "candidate_path_basis": "conditional_ASAR_relative_directory_model_plus_accepted_parent_import_and_verified_getter_literals",
+            "candidate_metadata_work_cap_units": 8388608,
+            "file_context": "not_requested",
+            "source_io_policy": "same_open_fd_wholly_outside_prefix_v1",
+            "additional_source_region_limit_report": 1,
+            "additional_source_requested_limit_bytes_report": 32768,
+            "additional_source_returned_limit_bytes_report": 32768,
+            "additional_source_decode_input_limit_bytes_report": 32768,
+            "new_pre_fstat_call_limit_report": 1,
+            "new_post_fstat_call_limit_report": 1,
+            "new_seek_call_limit_report": 1,
+            "new_read_call_limit_report": 1,
+            "new_decode_attempt_limit_report": 1,
+            "mapped_prefix_scan_budget_unchanged": True,
+            "report_record_limit": 256,
+            "report_context_segment_limit": 256,
         }
     resources = bundle / "Contents/Resources" if resources is None else resources
     try:
