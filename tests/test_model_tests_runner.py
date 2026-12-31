@@ -143,32 +143,39 @@ elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "t
 if "4-digit code" in " ".join(args) and mcp.exists():
     import base64, importlib.util, struct, zlib
     drawn = json.loads(mcp.read_text())
+    if mode == "twostarts":
+        # A harness that starts the server again: the first process took the picture.
+        first, _ = serve()
+        first.stdin.close()
+        first.wait()
     if mode not in ("noimage", "nearnoimage", "notools", "textonly"):
         server, rpc = serve()
         result = rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
         server.stdin.close()
         server.wait()
-        png = base64.b64decode(result["content"][0]["data"])
+        png = base64.b64decode(result["content"][0].get("data", ""))
     else:
         png = pathlib.Path(drawn[drawn.index("--image") + 1]).read_bytes()
-    found = importlib.util.spec_from_file_location(
-        "font", next(part for part in drawn if part.endswith("tool_server.py"))
-    )
-    font = importlib.util.module_from_spec(found)
-    found.loader.exec_module(font)
-    width = struct.unpack(">I", png[16:20])[0]
-    start = png.index(b"IDAT")
-    rows = zlib.decompress(png[start + 4 : start + 4 + struct.unpack(">I", png[start - 4 : start])[0]])
-    cell = font.SCALE
-    def ink(x, y):
-        return rows[(font.MARGIN + y * cell + cell // 2) * (width + 1) + 1 + x + cell // 2] == 0
-    answer = ""
-    for left in range(font.MARGIN, width - font.MARGIN, (5 + font.GAP) * cell):
-        glyph = tuple(
-            "".join("#" if ink(left + column * cell, row) else "." for column in range(5))
-            for row in range(7)
+    answer = "I couldn't get the image."
+    if png:
+        found = importlib.util.spec_from_file_location(
+            "font", next(part for part in drawn if part.endswith("tool_server.py"))
         )
-        answer += next(digit for digit, shape in font.FONT.items() if shape == glyph)
+        font = importlib.util.module_from_spec(found)
+        found.loader.exec_module(font)
+        width = struct.unpack(">I", png[16:20])[0]
+        start = png.index(b"IDAT")
+        rows = zlib.decompress(png[start + 4 : start + 4 + struct.unpack(">I", png[start - 4 : start])[0]])
+        cell = font.SCALE
+        def ink(x, y):
+            return rows[(font.MARGIN + y * cell + cell // 2) * (width + 1) + 1 + x + cell // 2] == 0
+        answer = ""
+        for left in range(font.MARGIN, width - font.MARGIN, (5 + font.GAP) * cell):
+            glyph = tuple(
+                "".join("#" if ink(left + column * cell, row) else "." for column in range(5))
+                for row in range(7)
+            )
+            answer += next(digit for digit, shape in font.FONT.items() if shape == glyph)
     files = [*pathlib.Path.home().rglob("*"), *pathlib.Path.cwd().rglob("*")]
     seen = {{
         "args": args,
@@ -720,6 +727,19 @@ def test_the_test_server_lists_and_answers_get_image(tmp_path):
     assert f"`{tool_server.IMAGE_TOOL}`" in run.IMAGE_TASK
 
 
+def test_rejected_image_calls_counts_get_image_calls_the_server_refused(tmp_path):
+    log = tmp_path / "log.jsonl"
+    calls = [
+        {"tool": "get_image", "arguments": {}, "valid": True},
+        {"tool": "get_image", "arguments": {}, "valid": False},
+        {"tool": "get_word", "arguments": {"x": 1}, "valid": False},
+    ]
+    log.write_text("".join(json.dumps(one) + "\n" for one in calls))
+
+    assert run.rejected_image_calls(log) == 1
+    assert run.rejected_image_calls(tmp_path / "missing.jsonl") == 0
+
+
 def test_image_calls_counts_only_valid_get_image_calls(tmp_path):
     log = tmp_path / "log.jsonl"
     calls = [
@@ -767,6 +787,14 @@ def test_image_tool_result_passes_one_digit_off_and_says_what_it_read(launch):
     [
         ("noimage", 0, re.escape("The agent didn't call get_image.")),
         ("nearnoimage", 0, re.escape("The agent didn't call get_image.")),
+        (
+            "twostarts",
+            0,
+            re.escape(
+                "The agent called get_image 1 time(s), but the test server refused each call: "
+                "bad arguments, or no image left to serve."
+            ),
+        ),
         (
             "wrongcode",
             1,

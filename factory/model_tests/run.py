@@ -1555,6 +1555,7 @@ class Runner:
             calc_fixed = checks_test_tools and kind == "wrong result" and fixed(work)
             hops = clue_hops(server.log) if server and check == MULTI_TURN else None
             images = image_calls(server.log) if server and check == IMAGE_CHECK else None
+            refused_images = rejected_image_calls(server.log) if server and images == 0 else 0
             read = (
                 code_read(output, self.spec["answers"], server.code) if server and images else None
             )
@@ -1614,7 +1615,13 @@ class Runner:
                 # What the agent said tells a lost image apart from a misread one.
                 said = self.clean(read_events(output, self.spec["answers"])[-1])[-200:]
                 offered = len(code_candidates(output, self.spec["answers"], len(server.code)))
-                if not images:
+                if not images and refused_images:
+                    # A second server process has no picture to serve, so say what was refused.
+                    attempt["error"] = (
+                        f"The agent called get_image {refused_images} time(s), but the test server "
+                        f"refused each call: bad arguments, or no image left to serve."
+                    )
+                elif not images:
                     attempt["error"] = "The agent didn't call get_image."
                 elif offered > 1:
                     attempt["error"] = (
@@ -1815,6 +1822,13 @@ def clue_hops(log: Path) -> int:
     """How many of the chain's clues the agent passed to next_clue, each a call of its own."""
     hops = {call.get("hop") for call in logged_calls(log) if call.get("tool") == "next_clue"}
     return len(hops & set(range(CLUE_HOPS)))
+
+
+def rejected_image_calls(log: Path) -> int:
+    """How many get_image calls the test server logged as not valid."""
+    entries = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    calls = [json.loads(line) for line in entries if line.startswith("{")]
+    return sum(call.get("tool") == "get_image" and not call.get("valid") for call in calls)
 
 
 def image_calls(log: Path) -> int:
