@@ -3,11 +3,12 @@
 import json
 import shlex
 import sys
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli, workspace
+from ucode import cli, skills, workspace
 from ucode.agents import claude
 from ucode.smart_routing import managed_native_claude as managed
 from ucode.smart_routing import native_claude as native
@@ -16,6 +17,13 @@ from ucode.smart_routing import route_validation, v2
 HOST = "https://example.cloud.databricks.com"
 MODEL = "catalog.schema.worker"
 CLI = ["smart-router", "enable", "--global", "--agents", "claude"]
+
+
+@pytest.fixture(autouse=True)
+def _checkout_skill_bundle(monkeypatch):
+    # An editable install can still hold an older wheel's copy of skills/, which lacks the
+    # session control command the managed skill rewrites.
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
 
 
 @pytest.fixture
