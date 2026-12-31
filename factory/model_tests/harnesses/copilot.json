@@ -6,7 +6,6 @@
   "env": {"COPILOT_AUTO_UPDATE": "false"},
   "not_offered": "Model '{model}' isn't available in ug copilot",
   "answers": [{"where": {"type": "assistant.message"}, "text": "data.content"}],
-  "stop": {"where": {"type": "assistant.usage"}, "reason": "data.finishReason", "normal": ["stop"]},
   "errors": [{"where": {"type": "session.error"}, "text": "data.message"}],
   "direct_route": "copilot",
   "direct": {

@@ -143,7 +143,7 @@ Every attempt starts from a fresh home and folder.
 - `streaming`: the agent replies with the numbers from 1 to 300, an answer long enough to arrive in
   many pieces. It passes when the final message holds the whole run 1 to 300 in order and the stop
   reason the harness reports, by its `stop` rule, is a normal end. A harness that reports no stop
-  reason (Codex and Antigravity) is judged on the answer alone. Each try records `stop_reason`, `null`
+  reason (Codex, Copilot and Antigravity) is judged on the answer alone. Each try records `stop_reason`, `null`
   when none was reported. The check reads what the harness prints, not the stream on the wire.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
