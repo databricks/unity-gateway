@@ -8,6 +8,7 @@ import importlib.util
 import io
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -657,30 +658,121 @@ def read_png(png: bytes) -> tuple[int, int, bytes]:
     )
 
 
+# Each digit as a person sketches it on a 3 by 5 grid, in each of its common written forms. The
+# reader matches against these, not the server's own glyphs, so a picture that a reader can't
+# make out fails even if the server and the test agree on it. The grid is coarse: a mirrored 3
+# reads as 6 and a mirrored or upside-down 5 as 2, and 0, 8, a mirrored 1 and an upside-down 3
+# look the same turned over.
+DIGIT_FORMS = {
+    "0": [("###", "#.#", "#.#", "#.#", "###")],
+    "1": [(".#.", "##.", ".#.", ".#.", "###"), (".#.", "##.", ".#.", ".#.", ".#.")],
+    "2": [("###", "..#", "###", "#..", "###"), ("###", "#.#", "..#", ".#.", "###")],
+    "3": [("###", "..#", ".##", "..#", "###")],
+    "4": [("#.#", "#.#", "###", "..#", "..#"), (".##", ".##", "#.#", "###", "..#")],
+    "5": [("###", "#..", "###", "..#", "###")],
+    "6": [("###", "#..", "###", "#.#", "###")],
+    "7": [("###", "..#", "..#", ".#.", ".#.")],
+    "8": [("###", "#.#", "###", "#.#", "###")],
+    "9": [("###", "#.#", "###", "..#", "###")],
+}
+
+
+def read_digit(cells: list[float]) -> str:
+    """The digit whose sketch best matches a 3 by 5 grid of ink shares, or ``?`` when none fits
+    clearly better than the rest."""
+
+    def fit(form: tuple[str, ...]) -> float:
+        sketch = [float(mark == "#") for row in form for mark in row]
+        mean_ink, mean_mark = sum(cells) / len(cells), sum(sketch) / len(sketch)
+        ink = [share - mean_ink for share in cells]
+        mark = [one - mean_mark for one in sketch]
+        spread = math.sqrt(sum(one * one for one in ink) * sum(one * one for one in mark))
+        return sum(a * b for a, b in zip(ink, mark, strict=True)) / spread if spread else 0.0
+
+    ranked = sorted(((max(map(fit, forms)), digit) for digit, forms in DIGIT_FORMS.items()))
+    (second, _), (best, digit) = ranked[-2:]
+    return digit if best >= 0.65 and best - second >= 0.1 else "?"
+
+
 def read_code(png: bytes, digits: int) -> str:
-    """The digits a test server's PNG shows: each digit's place must hold exactly one digit's
-    glyph, on white."""
-    margin, gap = tool_server.MARGIN, tool_server.GAP
+    """The digits a PNG shows, read left to right as black shapes on white paper, without the
+    server's glyphs. Each shape is cut into a 3 by 5 grid and matched by its ink. Digits must not
+    overlap side by side, since shapes are split at blank columns."""
     width, height, pixels = read_png(png)
-    rows = [pixels[y * width : (y + 1) * width] for y in range(height)]
-    tall, wide = len(tool_server.glyph("0")), len(tool_server.glyph("0")[0])
-    assert width == digits * wide + (digits - 1) * gap + 2 * margin
-    assert height == tall + 2 * margin
-    found = ""
-    for index in range(digits):
-        left = margin + index * (wide + gap)
-        place = tuple(row[left : left + wide] for row in rows[margin : margin + tall])
-        [digit] = [digit for digit in "0123456789" if tool_server.glyph(digit) == place]
-        found += digit
-    # Everything outside the digits is paper.
-    inked = {margin + index * (wide + gap) + x for index in range(digits) for x in range(wide)}
+
+    def ink(x: int, y: int) -> bool:
+        return pixels[y * width + x] < 128
+
+    # Any mark that isn't pure white counts, so soft edges stay with their shape and a tinted
+    # page reads as one shape.
+    def marked(x: int, y: int) -> bool:
+        return pixels[y * width + x] < 255
+
+    columns = [any(marked(x, y) for y in range(height)) for x in range(width)]
+    shapes: list[tuple[int, int, int, int]] = []
+    start = None
+    for x, inked in enumerate([*columns, False]):
+        if inked and start is None:
+            start = x
+        elif not inked and start is not None:
+            rows = [y for y in range(height) if any(marked(spot, y) for spot in range(start, x))]
+            shapes.append((start, x, rows[0], rows[-1] + 1))
+            start = None
+    assert len(shapes) == digits
+    # The digits stand on one line at one height, with paper all round.
+    assert max(top for *_, top, _ in shapes) - min(top for *_, top, _ in shapes) <= 4
+    assert max(bottom for *_, bottom in shapes) - min(bottom for *_, bottom in shapes) <= 4
     assert all(
-        rows[y][x] == 255
-        for y in range(height)
-        for x in range(width)
-        if x not in inked or not margin <= y < margin + tall
+        left >= 20 and right <= width - 20 and top >= 20 and bottom <= height - 20
+        for left, right, top, bottom in shapes
     )
+    found = ""
+    for left, right, top, bottom in shapes:
+        across, down = right - left, bottom - top
+        if down < 10:
+            found += "?"
+            continue
+        if 3 * across < down:  # A bare upright stroke, too narrow to grid; it must run unbroken.
+            fifths = [
+                range(top + down * part // 5, top + down * (part + 1) // 5) for part in range(5)
+            ]
+            shares = [
+                sum(ink(x, y) for y in ys for x in range(left, right)) / (across * len(ys))
+                for ys in fifths
+            ]
+            found += "1" if min(shares) > 0.5 else "?"
+            continue
+        cells = []
+        for row in range(5):
+            for column in range(3):
+                x0 = left + across * column // 3
+                y0 = top + down * row // 5
+                xs = range(x0, max(x0 + 1, left + across * (column + 1) // 3))
+                ys = range(y0, max(y0 + 1, top + down * (row + 1) // 5))
+                cells.append(sum(ink(x, y) for y in ys for x in xs) / (len(xs) * len(ys)))
+        found += read_digit(cells)
     return found
+
+
+def mirrored(png: bytes, *, across: bool) -> bytes:
+    """The same picture turned over left to right (``across``) or top to bottom."""
+    width, height, pixels = read_png(png)
+    rows = [bytes(pixels[y * width : (y + 1) * width]) for y in range(height)]
+    turned = [row[::-1] for row in rows] if across else rows[::-1]
+    scanlines = zlib.compress(b"".join(b"\x00" + row for row in turned))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", scanlines)
+        + chunk(b"IEND", b"")
+    )
 
 
 @pytest.mark.parametrize("code", ["4821", "9876", "0123456789"])
@@ -689,6 +781,21 @@ def test_get_image_draws_the_code_as_a_black_on_white_png(code):
 
     assert read_code(png, len(code)) == code
     assert tool_server.image_png("4822") != tool_server.image_png("4821")
+    # Black strokes with soft gray edges, not hard pixels: GPT models misread a blocky font.
+    _, _, pixels = read_png(png)
+    dark = sum(shade < 128 for shade in pixels)
+    assert pixels.count(0) > 0.5 * dark
+    assert sum(0 < shade < 255 for shade in pixels) > 0.05 * dark
+
+
+@pytest.mark.parametrize(
+    ("digit", "across"),
+    [*((digit, True) for digit in "24679"), *((digit, False) for digit in "124679")],
+)
+def test_a_digit_drawn_turned_over_reads_as_no_digit(digit, across):
+    png = mirrored(tool_server.image_png(digit), across=across)
+
+    assert read_code(png, 1) == "?"
 
 
 def test_the_masked_picture_hides_its_key():
