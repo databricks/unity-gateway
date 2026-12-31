@@ -140,16 +140,17 @@ def _bound_names(node: ast.AST) -> Iterator[str]:
             pending.extend((child, nested) for child in ast.iter_child_nodes(current))
 
 
-def _literal_lengths(module: ast.Module) -> dict[str, int]:
-    """``{name: length}`` for module-level names last bound to a literal list, tuple or set.
+def _literal_lengths(body: list[ast.stmt], outer: dict[str, int]) -> dict[str, int]:
+    """``{name: length}`` for the names a module or class body last binds to a literal list, tuple
+    or set, along with the ``outer`` (module) ones the body doesn't rebind.
 
     Unpacking may refer to names bound earlier, and ``NAME += [...]`` adds to a sized name. A
     name bound any other way (unpacked, imported, defined, or inside a block) can't be sized,
     nor can any name after ``from ... import *``. Mutating calls such as ``NAME.pop()`` aren't
     followed.
     """
-    lengths: dict[str, int] = {}
-    for node in module.body:
+    lengths = dict(outer)
+    for node in body:
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             length = _case_count(node.value, lengths)
@@ -291,10 +292,12 @@ def _test_class_kind(node: ast.ClassDef) -> str | None:
 
 @dataclasses.dataclass(frozen=True)
 class _Scope:
-    """What a block's tests are counted against: the module's case lists and fixtures, the
-    names an enclosing class parametrizes, and whether the block is a ``TestCase`` body."""
+    """What a block's tests are counted against: the case lists its decorators see and the
+    module's, the module's fixtures, the names an enclosing class parametrizes, and whether the
+    block is a ``TestCase`` body."""
 
     constants: dict[str, int]
+    module_constants: dict[str, int]
     fixtures: dict[str, int]
     autouse: set[str]
     parametrized: frozenset[str] = frozenset()
@@ -340,8 +343,11 @@ def _defined_tests(body: list[ast.stmt], scope: _Scope) -> dict[str, int]:
                     _defined_tests(node.body, dataclasses.replace(scope, unittest=True)).values()
                 )
             elif kind == "pytest":
+                # A class body sees its own names, then the module's, never an enclosing class's;
+                # the class's own decorators run in the enclosing scope.
                 inner = dataclasses.replace(
                     scope,
+                    constants=_literal_lengths(node.body, scope.module_constants),
                     parametrized=scope.parametrized | _parametrized_names(node.decorator_list),
                 )
                 tests[node.name] = sum(
@@ -388,9 +394,10 @@ def defined_tests(path: str) -> int:
     try:
         # From bytes, the parser honors a byte-order mark and a coding line, as import does.
         module = ast.parse(source)
-        constants = _literal_lengths(module)
+        constants = _literal_lengths(module.body, {})
         fixtures, autouse = _fixture_params(module, constants)
-        return sum(_defined_tests(module.body, _Scope(constants, fixtures, autouse)).values())
+        scope = _Scope(constants, constants, fixtures, autouse)
+        return sum(_defined_tests(module.body, scope).values())
     except (SyntaxError, ValueError):
         return 0
 

@@ -5,6 +5,7 @@ import functools
 import http.client
 import importlib.util
 import io
+import itertools
 import json
 import math
 import os
@@ -3717,9 +3718,12 @@ def test_unit_shards_run_every_test_exactly_once():
     nodeids = [
         f"{path}::test_{index}" for path in files for index in range(100 if "_a" in path else 10)
     ]
-    for total in (1, 3, 20, 40):
-        plan = shard.plan(files, total, times)
-        assert plan == shard.plan(list(files), total, times)  # identical on every shard
+    # Files the timings lack weigh their estimate, which splits each into chunks.
+    estimates = dict.fromkeys(files[2:], 12.0)
+    for total, unrecorded in itertools.product((1, 3, 20, 40), (None, estimates)):
+        plan = shard.plan(files, total, times, unrecorded)
+        # Identical on every shard.
+        assert plan == shard.plan(list(files), total, times, unrecorded and dict(unrecorded))
         owners = [
             [
                 index
@@ -3912,7 +3916,14 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "    def test_with_tomllib(): pass\n"
         "def test_assigned_away(): pass\n"
         "test_assigned_away = None\n"
-        "SQUARES = [CASES * CASES for CASES in range(2)]\n",
+        "SQUARES = [CASES * CASES for CASES in range(2)]\n"
+        "class TestOwnCases:\n"
+        "    CASES = [1, 2, 3]\n"
+        "    @pytest.mark.parametrize('x', CASES)\n"
+        "    def test_own(self, x): pass\n"
+        "    class TestNested:\n"
+        "        @pytest.mark.parametrize('x', CASES)\n"
+        "        def test_module_cases(self, x): pass\n",
         encoding="utf-8",
     )
     # plain 1 + async 1 + three 3 + grid 4 + named 2 + fixture params 3 + TestCase 1
@@ -3922,11 +3933,12 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # + a defaulted argument, which no fixture fills, 1 + unpacked constants 2 + 3
     # + an extended constant 3 + an unpacked empty constant 2 + a fixture redefined without
     # params 1 + a fixture rebound to a plain function 1. A test assigned away counts none, and
-    # a comprehension's own CASES leaves the module's sized.
-    assert shard.defined_tests(str(source)) == 43
+    # a comprehension's own CASES leaves the module's sized. A class's own CASES 3 sizes its
+    # methods, while a class nested in it sees the module's 2.
+    assert shard.defined_tests(str(source)) == 48
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
-    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 43
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 48
     # So does a coding line for another encoding, which import honors.
     (tmp_path / "test_latin1.py").write_bytes(
         "# -*- coding: latin-1 -*-\n# caf\u00e9\ndef test_one(): pass\n".encode("latin-1")
