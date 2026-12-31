@@ -159,10 +159,12 @@ Every attempt starts from a fresh home and folder.
   since each guess would get that chance.
   Each try records `image_calls`, the valid calls it made, and `image_read`, the code it read. A
   pass on a misread digit puts "read 7446 for 9446 (1 digit off)" in the reason, so drift stays
-  visible. The code is new for each try. A system.ai model listed in `image_input.json` reports
-  `NOT RUN`, "the model takes no image input", and doesn't count toward the status. A model goes on
-  the list only when its documentation says it takes no image input, cited in its `source`; a
-  failed run isn't proof, since a gateway can drop an image the model would read. Pi has no MCP
+  visible. The code is new for each try. A model listed in `image_input.json` reports `NOT RUN`,
+  "the model takes no image input", and doesn't count toward the status. A system.ai model is
+  listed by name; an external route by its `provider` and exact model ID, so the same name under
+  another provider still runs the check. A model goes on the list only when its documentation says
+  it takes no image input, cited in its `source`; a failed run isn't proof, since a gateway can
+  drop an image the model would read. Pi has no MCP
   server, so its `image_tool_result` stays `NOT RUN` and its reason says so.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
@@ -253,8 +255,8 @@ Anyone signed in to GitHub can read the logs and artifacts.
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
 - `providers.json`: the external services and models to test, and the `login` of any service with
   its own workspace.
-- `image_input.json`: the system.ai models that take no image input, each with the documentation
-  that says so.
+- `image_input.json`: the models that take no image input, each with the documentation that says
+  so: system.ai models by name, external routes by `provider` and exact model ID.
 - `harnesses/<harness>.json`: how to launch each agent and read its output.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 

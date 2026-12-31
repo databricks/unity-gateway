@@ -837,7 +837,8 @@ def test_image_tool_result_keeps_the_error_its_turn_ended_in(launch):
 @pytest.mark.parametrize("listed", [True, False])
 def test_only_a_model_listed_as_text_only_skips_image_tool_result(launch, monkeypatch, listed):
     # The stub model never calls get_image, as a text-only model would fail it.
-    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset({"claude-haiku-5-5"} if listed else ()))
+    listing = {(None, "claude-haiku-5-5")} if listed else set()
+    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset(listing))
     code, [row], _, _ = launch("noimage")
 
     if listed:
@@ -848,25 +849,62 @@ def test_only_a_model_listed_as_text_only_skips_image_tool_result(launch, monkey
         assert row["checks"]["image_tool_result"] == "FAIL" and row["status"] == "PARTIAL"
 
 
-def test_the_text_only_list_matches_only_system_ai_names_exactly(monkeypatch):
-    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset({"gpt-oss-20b"}))
-    external = run.External("openai", "main.x.y", "gpt-oss-20b", "responses", False)
+def test_the_text_only_list_matches_only_exact_names_and_routes(monkeypatch):
+    listing = {(None, "gpt-oss-20b"), ("bedrock_runtime", "openai.gpt-oss-20b-1:0")}
+    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset(listing))
+    route = run.External(
+        "bedrock_runtime", "main.x.y", "openai.gpt-oss-20b-1:0", "chat_completions"
+    )
 
     assert run.takes_no_image("gpt-oss-20b", None)
     assert not run.takes_no_image("gpt-oss-20b-vision", None)
-    assert not run.takes_no_image("gpt-oss-20b", external)
+    assert run.takes_no_image(route.model, route)
+    # A system.ai name doesn't cover an external route, nor one provider's ID another's.
+    assert not run.takes_no_image("gpt-oss-20b", run.External("openai", "s", "gpt-oss-20b", "x"))
+    other = run.External("bedrock_mantle", "main.x.y", "openai.gpt-oss-20b-1:0", "chat_completions")
+    assert not run.takes_no_image(other.model, other)
+
+
+@posix_only
+@pytest.mark.parametrize("on_the_list", [True, False], ids=["listed-route", "unlisted-route"])
+def test_a_listed_external_route_skips_image_tool_result_in_the_run_and_status(
+    listed, launch, monkeypatch, on_the_list
+):
+    # The stub model never calls get_image, as a text-only model would fail it.
+    monkeypatch.setattr(run, "unlisted_provider_names", lambda gateway: set())
+    route = {(HAIKU.provider, HAIKU.model)} if on_the_list else set()
+    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset({(None, HAIKU.model), *route}))
+    code, [row], _, _ = launch("noimage", provider="anthropic")
+
+    assert row["provider_service"] == HAIKU.service
+    if on_the_list:
+        assert row["checks"]["image_tool_result"] == "NOT RUN" and row["status"] == "PASS"
+        assert row["tries"]["image_tool_result"] == []
+        assert "image_tool_result: not tested, the model takes no image input." in row["reason"]
+    else:
+        # The same name listed for system.ai doesn't cover a route nobody listed: it still runs.
+        assert row["checks"]["image_tool_result"] == "FAIL" and row["status"] == "PARTIAL"
 
 
 def test_every_text_only_model_cites_its_documentation():
     path = run.HERE / "image_input.json"
     entries = json.loads(path.read_text(encoding="utf-8"))["no_image_input"]
 
-    names = [entry["model"] for entry in entries]
-    assert len(set(names)) == len(names) and frozenset(names) == run.NO_IMAGE_INPUT
+    keys = [(entry.get("provider"), entry["model"]) for entry in entries]
+    assert len(set(keys)) == len(keys) and frozenset(keys) == run.NO_IMAGE_INPUT
+    routes = {(one.provider, one.model) for one in run.EXTERNAL_MODELS}
     for entry in entries:
-        assert set(entry) == {"model", "source"}
-        assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", entry["model"]), entry
-        assert re.fullmatch(r"https://docs\.databricks\.com/\S+#\S+", entry["source"]), entry
+        if "provider" in entry:
+            # An external route names its provider's exact model ID, as providers.json lists it.
+            assert set(entry) == {"provider", "model", "source"}
+            assert (entry["provider"], entry["model"]) in routes, entry
+            assert re.fullmatch(r"https://docs\.aws\.amazon\.com/bedrock/\S+", entry["source"]), (
+                entry
+            )
+        else:
+            assert set(entry) == {"model", "source"}
+            assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", entry["model"]), entry
+            assert re.fullmatch(r"https://docs\.databricks\.com/\S+#\S+", entry["source"]), entry
 
 
 @pytest.mark.parametrize(

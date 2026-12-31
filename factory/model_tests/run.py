@@ -299,10 +299,11 @@ EXTERNAL_MODELS = [
     for model in models
 ]
 PROVIDERS = tuple(dict.fromkeys(one.provider for one in EXTERNAL_MODELS))
-# system.ai models whose documentation says they take no image input, each citing it as its source.
-# A failed run alone doesn't put a model here: a gateway can drop an image a model would read.
-NO_IMAGE_INPUT = frozenset(
-    entry["model"]
+# Models whose documentation says they take no image input, each citing it as its source: a
+# system.ai name, or an external provider with its exact model ID. A failed run alone doesn't put a
+# model here: a gateway can drop an image a model would read.
+NO_IMAGE_INPUT: frozenset[tuple[str | None, str]] = frozenset(
+    (entry.get("provider"), entry["model"])
     for entry in json.loads((HERE / "image_input.json").read_text(encoding="utf-8"))[
         "no_image_input"
     ]
@@ -1789,9 +1790,12 @@ class TestServer:
 
 
 def takes_no_image(model: str, external: External | None) -> bool:
-    """Whether ``model`` is a system.ai model listed as taking no image input. Only an exact name
-    matches, so a FAIL from a model that does take images is never hidden."""
-    return external is None and model in NO_IMAGE_INPUT
+    """Whether ``model`` is listed as taking no image input: by its system.ai name, or for an
+    external route by its provider and exact model ID. Both running the check and the row's status
+    ask this. Only an exact match counts, so a FAIL from a model that does take images, or from a
+    route nobody listed, is never hidden."""
+    key = (external.provider, external.model) if external else (None, model)
+    return key in NO_IMAGE_INPUT
 
 
 @functools.cache

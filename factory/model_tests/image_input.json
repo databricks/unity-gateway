@@ -39,6 +39,101 @@
     {
       "model": "qwen35-122b-a10b",
       "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#alibaba-cloud-qwen35-122b-a10b"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "deepseek.v3.2",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-deepseek-deepseek-v3-2.html#model-card-deepseek-deepseek-v3-2-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "minimax.minimax-m2.5",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-minimax-minimax-m2-5.html#model-card-minimax-minimax-m2-5-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "mistral.devstral-2-123b",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-devstral-2-123b.html#model-card-mistral-ai-devstral-2-123b-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "nvidia.nemotron-super-3-120b",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-nvidia-nemotron-super-3-120b.html#model-card-nvidia-nemotron-super-3-120b-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "openai.gpt-oss-120b-1:0",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-120b.html#model-card-openai-gpt-oss-120b-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "openai.gpt-oss-20b-1:0",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-20b.html#model-card-openai-gpt-oss-20b-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "qwen.qwen3-next-80b-a3b",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-next-80b-a3b.html#model-card-qwen-qwen3-next-80b-a3b-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "us.zai.glm-5.3",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-3.html#model-card-zai-glm-5-3-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "zai.glm-4.7-flash",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-4-7-flash.html#model-card-zai-glm-4-7-flash-header"
+    },
+    {
+      "provider": "bedrock_runtime",
+      "model": "zai.glm-5",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5.html#model-card-zai-glm-5-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "deepseek.v3.2",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-deepseek-deepseek-v3-2.html#model-card-deepseek-deepseek-v3-2-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "minimax.minimax-m2.5",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-minimax-minimax-m2-5.html#model-card-minimax-minimax-m2-5-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "mistral.devstral-2-123b",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-devstral-2-123b.html#model-card-mistral-ai-devstral-2-123b-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "nvidia.nemotron-super-3-120b",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-nvidia-nemotron-super-3-120b.html#model-card-nvidia-nemotron-super-3-120b-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "openai.gpt-oss-120b",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-120b.html#model-card-openai-gpt-oss-120b-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "openai.gpt-oss-20b",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-20b.html#model-card-openai-gpt-oss-20b-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "qwen.qwen3-coder-next",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-coder-next.html#model-card-qwen-qwen3-coder-next-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "qwen.qwen3-next-80b-a3b-instruct",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-next-80b-a3b.html#model-card-qwen-qwen3-next-80b-a3b-header"
+    },
+    {
+      "provider": "bedrock_mantle",
+      "model": "zai.glm-5",
+      "source": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5.html#model-card-zai-glm-5-header"
     }
   ]
 }
