@@ -84,6 +84,20 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
         raise typer.Exit(1)
 
 
+def _save_cowork_opt_out() -> None:
+    """Pin Cowork off when it is off only by default, so a later managed default can't turn it on."""
+    from ucode.agents.desktop import cowork_routing
+    from ucode.state import load_state, save_state
+
+    state = load_state()
+    if isinstance(state.get(cowork_routing.ENABLED_STATE_KEY), bool):
+        return
+    if not state.get("workspace") or not state.get("profile"):
+        return
+    state[cowork_routing.ENABLED_STATE_KEY] = False
+    save_state(state)  # Routing is already off, so the plugin needs no refresh.
+
+
 def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents: bool) -> None:
     if agents is not None and all_agents:
         raise typer.BadParameter("Choose --all or --agents.")
@@ -92,6 +106,8 @@ def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents:
         if not enabled:
             current = _enabled()
             names = [name for name in names if name in current]
+            if "cowork" not in names:
+                _save_cowork_opt_out()
         unavailable = [name for name in TARGETS if name not in SUPPORTED]
         typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
     elif agents is not None:
