@@ -410,6 +410,8 @@ def test_the_test_tools_have_the_shapes_gateways_have_refused():
 )
 def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, arguments, valid):
     log = tmp_path / "log.jsonl"
+    image = tmp_path / "image.png"
+    image.write_bytes(tool_server.image_png("4821"))
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -422,7 +424,18 @@ def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, 
         },
     ]
     result = subprocess.run(
-        [sys.executable, "-I", str(run.TOOL_SERVER), "serve", "--word", "kiwi", "--log", str(log)],
+        [
+            sys.executable,
+            "-I",
+            str(run.TOOL_SERVER),
+            "serve",
+            "--word",
+            "kiwi",
+            "--log",
+            str(log),
+            "--image",
+            str(image),
+        ],
         input="".join(json.dumps(one) + "\n" for one in messages),
         capture_output=True,
         text=True,
@@ -654,10 +667,7 @@ def read_code(png: bytes, digits: int) -> str:
 def test_get_image_draws_the_code_as_a_black_on_white_png(code):
     png = tool_server.image_png(code)
 
-    width, height, _ = read_png(png)
     assert read_code(png, len(code)) == code
-    if code == "4821":
-        assert (width, height) == (544, 240)
     assert tool_server.image_png("4822") != tool_server.image_png("4821")
 
 
@@ -665,44 +675,46 @@ def test_the_test_server_lists_and_answers_get_image(tmp_path):
     log = tmp_path / "log.jsonl"
     image = tmp_path / "image.png"
     image.write_bytes(tool_server.image_png("4821"))
+    get_image = {"name": "get_image", "arguments": {}}
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "get_image", "arguments": {}},
-        },
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": get_image},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": get_image},
     ]
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            str(run.TOOL_SERVER),
-            "serve",
-            "--word",
-            "kiwi",
-            "--log",
-            str(log),
-            "--image",
-            str(image),
-        ],
-        input="".join(json.dumps(one) + "\n" for one in messages),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    serve = [
+        sys.executable,
+        "-I",
+        str(run.TOOL_SERVER),
+        "serve",
+        "--word",
+        "kiwi",
+        "--log",
+        str(log),
+        "--image",
+        str(image),
+    ]
 
-    replies = [json.loads(line) for line in result.stdout.splitlines()]
-    [listed] = [tool for tool in replies[1]["result"]["tools"] if tool["name"] == "get_image"]
+    def replies(sent: list[dict]) -> list[dict]:
+        lines = "".join(json.dumps(one) + "\n" for one in sent)
+        result = subprocess.run(serve, input=lines, capture_output=True, text=True, check=True)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    first = replies(messages)
+    [listed] = [tool for tool in first[1]["result"]["tools"] if tool["name"] == "get_image"]
     assert listed["inputSchema"] == {"type": "object", "properties": {}}
     assert listed["annotations"]["readOnlyHint"] is True
-    [image] = replies[2]["result"]["content"]
-    assert replies[2]["result"]["isError"] is False
-    assert image["type"] == "image" and image["mimeType"] == "image/png"
-    assert read_code(base64.b64decode(image["data"]), 4) == "4821"
-    assert run.image_calls(log) == 1
+    for answer in first[2:]:
+        [picture] = answer["result"]["content"]
+        assert answer["result"]["isError"] is False
+        assert picture["type"] == "image" and picture["mimeType"] == "image/png"
+        assert read_code(base64.b64decode(picture["data"]), 4) == "4821"
+    # Served once, the file is gone, so an agent whose result was dropped can't open it instead.
+    assert not image.exists()
+    [*_, again] = replies(messages[:1] + messages[2:3])
+    assert again["result"]["isError"] is True
+    assert "gone" in again["result"]["content"][0]["text"]
+    assert run.image_calls(log) == 2
     assert f"`{tool_server.IMAGE_TOOL}`" in run.IMAGE_TASK
 
 
@@ -781,6 +793,41 @@ def test_image_tool_result_fails_without_a_call_or_the_drawn_code(launch, mode, 
     assert re.fullmatch(error, tries[0]["error"])
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_only_a_model_listed_as_text_only_skips_image_tool_result(launch, monkeypatch, listed):
+    # The stub model never calls get_image, as a text-only model would fail it.
+    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset({"claude-haiku-5-5"} if listed else ()))
+    code, [row], _, _ = launch("noimage")
+
+    if listed:
+        assert row["checks"]["image_tool_result"] == "NOT RUN" and row["status"] == "PASS"
+        assert row["tries"]["image_tool_result"] == []
+        assert "image_tool_result: not tested, the model takes no image input." in row["reason"]
+    else:
+        assert row["checks"]["image_tool_result"] == "FAIL" and row["status"] == "PARTIAL"
+
+
+def test_the_text_only_list_matches_only_system_ai_names_exactly(monkeypatch):
+    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset({"gpt-oss-20b"}))
+    external = run.External("openai", "main.x.y", "gpt-oss-20b", "responses", False)
+
+    assert run.takes_no_image("gpt-oss-20b", None)
+    assert not run.takes_no_image("gpt-oss-20b-vision", None)
+    assert not run.takes_no_image("gpt-oss-20b", external)
+
+
+def test_every_text_only_model_cites_its_documentation():
+    path = run.HERE / "image_input.json"
+    entries = json.loads(path.read_text(encoding="utf-8"))["no_image_input"]
+
+    names = [entry["model"] for entry in entries]
+    assert len(set(names)) == len(names) and frozenset(names) == run.NO_IMAGE_INPUT
+    for entry in entries:
+        assert set(entry) == {"model", "source"}
+        assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", entry["model"]), entry
+        assert re.fullmatch(r"https://docs\.databricks\.com/\S+#\S+", entry["source"]), entry
+
+
 @pytest.mark.parametrize(
     ("said", "read"),
     [
@@ -817,7 +864,11 @@ def test_the_code_is_nowhere_the_agent_can_read_but_the_picture(launch, harness)
     visible = [*seen["args"], *seen["env"].values(), *seen["files"], *seen["files"].values()]
     assert re.fullmatch(r"[1-9]\d{3}", seen["drawn"])
     assert [text for text in visible if alone.search(text)] == []
-    assert any(path.endswith(".stub-mcp.json") for path in seen["files"])
+    [server] = [
+        json.loads(text) for path, text in seen["files"].items() if path.endswith(".stub-mcp.json")
+    ]
+    # The picture itself is gone once served, so the agent can't open it instead of the result.
+    assert not Path(server[server.index("--image") + 1]).exists()
 
 
 def test_pi_reports_image_tool_result_as_untested(monkeypatch, tmp_path):

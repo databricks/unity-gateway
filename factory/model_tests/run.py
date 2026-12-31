@@ -299,6 +299,15 @@ EXTERNAL_MODELS = [
     for model in models
 ]
 PROVIDERS = tuple(dict.fromkeys(one.provider for one in EXTERNAL_MODELS))
+# system.ai models whose documentation says they take no image input, each citing it as its source.
+# A failed run alone doesn't put a model here: a gateway can drop an image a model would read.
+NO_IMAGE_INPUT = frozenset(
+    entry["model"]
+    for entry in json.loads((HERE / "image_input.json").read_text(encoding="utf-8"))[
+        "no_image_input"
+    ]
+)
+NO_IMAGE_REASON = f"{IMAGE_CHECK}: not tested, the model takes no image input."
 
 
 @dataclass
@@ -883,7 +892,7 @@ def answered(output: str, rules: list[dict], answer: str = "canberra") -> bool:
 def code_candidates(output: str, rules: list[dict], digits: int) -> list[str]:
     """The numbers in the final message as long as the code: what the agent offers as the code."""
     messages = read_events(output, rules)
-    said = re.findall(r"\d+", messages[-1].strip() if messages else "")
+    said = re.findall(r"[0-9]+", messages[-1].strip() if messages else "")
     return [number for number in said if len(number) == digits]
 
 
@@ -1354,7 +1363,9 @@ class Runner:
             # makes the pair `PARTIAL`; otherwise one that couldn't be tested leaves it `NOT RUN`.
             later = [row["checks"][STREAMING], row["checks"]["tool_call"]]
             if self.spec.get("tool_server"):
-                later += [row["checks"][MULTI_TURN], row["checks"][IMAGE_CHECK]]
+                later.append(row["checks"][MULTI_TURN])
+                if not takes_no_image(model, external):
+                    later.append(row["checks"][IMAGE_CHECK])
             if self.deferred_tool:
                 later.append(row["checks"][DEFERRED_TOOL])
             if "FAIL" in later:
@@ -1432,7 +1443,10 @@ class Runner:
         problems.append(self._check("tool_call", task, model, row))
         if self.spec.get("tool_server"):
             problems.append(self._check(MULTI_TURN, MULTI_TURN_TASK, model, row))
-            problems.append(self._check(IMAGE_CHECK, IMAGE_TASK, model, row))
+            if takes_no_image(model, external):
+                problems.append(NO_IMAGE_REASON)
+            else:
+                problems.append(self._check(IMAGE_CHECK, IMAGE_TASK, model, row))
         else:
             problems.append(
                 f"tool_call sent no MCP tools: ug can't add an MCP server to {self.harness}."
@@ -1758,6 +1772,12 @@ class TestServer:
             "--clues",
             ",".join(self.clues),
         ]
+
+
+def takes_no_image(model: str, external: External | None) -> bool:
+    """Whether ``model`` is a system.ai model listed as taking no image input. Only an exact name
+    matches, so a FAIL from a model that does take images is never hidden."""
+    return external is None and model in NO_IMAGE_INPUT
 
 
 @functools.cache

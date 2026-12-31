@@ -150,15 +150,19 @@ Every attempt starts from a fresh home and folder.
 - `image_tool_result`, for an agent whose harness file sets `tool_server`: the agent calls the test
   server's `get_image` tool, which takes no arguments and returns a PNG of a 4-digit code, drawn
   with a built-in 5x7 font so the digits are large and plain. The runner draws the PNG and passes
-  the server only its path, since the server's arguments sit in the agent's own config: the code
-  appears only in the picture. The check passes when the log shows a valid `get_image` call and
+  the server only its path, since the server's arguments sit in the agent's own config. The server
+  reads the file on the first `get_image` call and deletes it, so after that the picture is only in
+  the tool result. The check passes when the log shows a valid `get_image` call and
   the final text gives exactly one 4-digit number that is the code, or the code with one digit
   wrong: a model that got the image can misread a digit, and a made-up code is that close 0.4% of
   the time. A reply with several 4-digit numbers fails, since each guess would get that chance.
   Each try records `image_calls`, the valid calls it made, and `image_read`, the code it read. A
   pass on a misread digit puts "read 7446 for 9446 (1 digit off)" in the reason, so drift stays
-  visible. The code is new for each try. Pi has no MCP server, so its `image_tool_result` stays `NOT RUN` and
-  its reason says so.
+  visible. The code is new for each try. A system.ai model listed in `image_input.json` reports
+  `NOT RUN`, "the model takes no image input", and doesn't count toward the status. A model goes on
+  the list only when its documentation says it takes no image input, cited in its `source`; a
+  failed run isn't proof, since a gateway can drop an image the model would read. Pi has no MCP
+  server, so its `image_tool_result` stays `NOT RUN` and its reason says so.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
   `notebook.ipynb`. It passes when the cell holds the requested source. Each try records
@@ -248,6 +252,8 @@ Anyone signed in to GitHub can read the logs and artifacts.
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
 - `providers.json`: the external services and models to test, and the `login` of any service with
   its own workspace.
+- `image_input.json`: the system.ai models that take no image input, each with the documentation
+  that says so.
 - `harnesses/<harness>.json`: how to launch each agent and read its output.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 

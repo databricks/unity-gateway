@@ -1,0 +1,44 @@
+{
+  "no_image_input": [
+    {
+      "model": "amazon-ergo-1-0",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#amazon-ergo-10"
+    },
+    {
+      "model": "glm-5-2",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#zhipu-ai-glm-52-legacy"
+    },
+    {
+      "model": "glm-5-3",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#zhipu-ai-glm-53"
+    },
+    {
+      "model": "gpt-oss-120b",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#openai-gpt-oss-120b"
+    },
+    {
+      "model": "gpt-oss-20b",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#openai-gpt-oss-20b"
+    },
+    {
+      "model": "grok-4-6",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#xai-grok-46"
+    },
+    {
+      "model": "meta-llama-3-1-8b-instruct",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#meta-llama-31-8b-instruct"
+    },
+    {
+      "model": "meta-llama-3-3-70b-instruct",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#meta-llama-33-70b-instruct"
+    },
+    {
+      "model": "qwen3-next-80b-a3b-instruct",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#-alibaba-cloud-qwen3-next-80b-a3b-instruct"
+    },
+    {
+      "model": "qwen35-122b-a10b",
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#alibaba-cloud-qwen35-122b-a10b"
+    }
+  ]
+}

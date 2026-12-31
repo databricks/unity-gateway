@@ -3,4 +3,4 @@
 - kind: change detector
 - PR: #2851
 
-The summary header gained an "Image tool result" column after "Multi-turn", so the expected header includes it.
+The summary header gained an "Image tool result" column after "Streaming", so the expected header includes it.

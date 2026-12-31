@@ -153,6 +153,24 @@ def arguments_problem(tool: str, arguments: object) -> str:
     return ""
 
 
+_IMAGES: dict[Path, bytes] = {}
+
+
+def served_image(image: Path | None) -> bytes | None:
+    """The PNG get_image returns, or None if there is none. The first call reads it and deletes the
+    file: its path is in the agent's own config, so a model whose tool result was dropped could
+    otherwise open the picture itself. Later calls in this process reuse the bytes."""
+    if image is None:
+        return None
+    if image not in _IMAGES:
+        try:
+            _IMAGES[image] = image.read_bytes()
+        except OSError:
+            return None
+        image.unlink(missing_ok=True)
+    return _IMAGES[image]
+
+
 def call(
     params: dict, word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None
 ) -> dict:
@@ -172,13 +190,19 @@ def call(
         clue = cast("dict", arguments)["clue"].strip()
         hop = clues.index(clue) if clue in clues[:-1] else None
         problem = "" if hop is not None else "That isn't a clue this tool handed out."
+    png = None
+    if tool == IMAGE_TOOL and not problem:
+        png = served_image(image)
+        problem = (
+            "" if png else "The image is gone: this server was given none, or served it already."
+        )
     with log.open("a", encoding="utf-8") as file:
         entry = {"tool": tool, "arguments": arguments, "valid": not problem}
         file.write(json.dumps(entry | ({"hop": hop} if tool == CLUE_TOOL else {})) + "\n")
     if problem:
         return {"content": [{"type": "text", "text": problem}], "isError": True}
     if tool == IMAGE_TOOL:
-        data = base64.b64encode(image.read_bytes() if image else b"").decode("ascii")
+        data = base64.b64encode(cast("bytes", png)).decode("ascii")
         return {
             "content": [{"type": "image", "data": data, "mimeType": "image/png"}],
             "isError": False,
