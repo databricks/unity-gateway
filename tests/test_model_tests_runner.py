@@ -88,6 +88,9 @@ if "calc.py" in " ".join(args):
         pathlib.Path("calc.py").write_text("def add(a, b):\\n    return a + b\\n")
 answer = "Canberra"
 import re
+counting = "whole numbers from 1 to" in " ".join(args)
+if counting:
+    answer = "Sure: " + " ".join(map(str, range(1, 151 if mode == "shortcount" else 301)))
 # Claude Code's --allowedTools names next_clue on every launch, so look for the clue itself.
 first_clue = re.search(r"clue-[0-9a-f]{{8}}", " ".join(args))
 if "calc.py" in " ".join(args) and mcp.exists() and mode == "textonly":
@@ -151,7 +154,8 @@ if args[0] == "codex":
     item = {{"type": "agent_message", "text": answer}}
     print(json.dumps({{"type": "item.completed", "item": item}}))
 else:
-    print(json.dumps({{"type": "result", "is_error": False, "result": answer}}))
+    stop = "max_tokens" if counting and mode == "cutoff" else "end_turn"
+    print(json.dumps({{"type": "result", "is_error": False, "result": answer, "stop_reason": stop}}))
 """
 
 
@@ -432,6 +436,70 @@ def test_multi_turn_fails_unless_every_clue_is_passed_on_and_the_token_given(
     assert len(tries) == run.ATTEMPTS
     assert {attempt["clue_hops"] for attempt in tries} == {hops}
     assert tries[0]["error"] == error
+
+
+@posix_only
+@pytest.mark.parametrize(("harness", "reason"), [("claude", "end_turn"), ("codex", None)])
+def test_streaming_passes_when_the_final_message_counts_to_the_end(launch, harness, reason):
+    code, [row], _, _ = launch(
+        "works", "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert code == 0 and row["status"] == "PASS" and row["checks"]["streaming"] == "PASS"
+    # Codex reports no stop reason, so its answer alone is judged.
+    [attempt] = row["tries"]["streaming"]
+    assert attempt["stop_reason"] == reason
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("mode", "reason", "error"),
+    [
+        ("shortcount", "end_turn", "The final message counted from 1 to 150 of 300."),
+        (
+            "cutoff",
+            "max_tokens",
+            "The answer was whole, but the harness reported the stop reason 'max_tokens', not "
+            "'end_turn'.",
+        ),
+    ],
+)
+def test_streaming_fails_on_a_cut_off_answer_or_an_abnormal_stop(launch, mode, reason, error):
+    code, [row], _, _ = launch(mode)
+
+    assert row["checks"]["streaming"] == "FAIL" and row["status"] == "PARTIAL"
+    tries = row["tries"]["streaming"]
+    assert len(tries) == run.ATTEMPTS
+    assert {attempt["stop_reason"] for attempt in tries} == {reason}
+    assert tries[0]["error"] == error
+
+
+@pytest.mark.parametrize(
+    ("text", "count"),
+    [
+        ("Here are the numbers 1 to 300: " + " ".join(map(str, range(1, 301))), 300),
+        (", ".join(map(str, range(1, 301))), 300),
+        (" ".join(map(str, [*range(1, 40), *range(41, 301)])), 39),
+        ("1 2 3 1 2 3 4 5", 5),
+        ("Canberra", 0),
+    ],
+)
+def test_counted_to_finds_the_longest_run_from_one(text, count):
+    output = json.dumps({"type": "result", "is_error": False, "result": text})
+
+    assert run.counted_to(output, SPECS["claude"]["answers"]) == count
+
+
+def test_stop_reason_is_the_last_one_reported_or_none():
+    spec = {"stop": {"where": {"type": "step_finish"}, "reason": "part.reason", "normal": ["stop"]}}
+    steps = [
+        {"type": "step_finish", "part": {"reason": reason}} for reason in ("tool-calls", "length")
+    ]
+    output = "\n".join(["noise", *map(json.dumps, steps)])
+
+    assert run.stop_reason(output, spec) == "length" and not run.normal_stop(output, spec)
+    assert run.stop_reason(output, {}) is None
+    assert run.stop_reason('{"type": "text"}', spec) is None and run.normal_stop("", spec)
 
 
 @posix_only

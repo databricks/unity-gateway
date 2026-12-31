@@ -140,14 +140,18 @@ Every attempt starts from a fresh home and folder.
   agent can't guess them. The check passes when the log shows a valid call for each of the three
   clues and the final text holds the token. Each try records `clue_hops`, how many clues the agent passed on. Pi has no MCP server,
   so its `multi_turn` stays `NOT RUN` and its reason says so.
-- `streaming` isn't covered yet.
+- `streaming`: the agent replies with the numbers from 1 to 300, an answer long enough to arrive in
+  many pieces. It passes when the final message holds the whole run 1 to 300 in order and the stop
+  reason the harness reports, by its `stop` rule, is a normal end. A harness that reports no stop
+  reason (Codex and Antigravity) is judged on the answer alone. Each try records `stop_reason`, `null`
+  when none was reported. The check reads what the harness prints, not the stream on the wire.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
   `notebook.ipynb`. It passes when the cell holds the requested source. Each try records
   `tool_search`, whether the saved session shows a `ToolSearch` call, as a hint: the edit is the test.
 
-`status` is `PASS` when every check run passes, `PARTIAL` when the prompt passes and `tool_call`,
-`multi_turn` or `deferred_tool` fails, `FAIL` when the prompt fails, and `NOT RUN` otherwise, when a check couldn't
+`status` is `PASS` when every check run passes, `PARTIAL` when the prompt passes and `streaming`,
+`tool_call`, `multi_turn` or `deferred_tool` fails, `FAIL` when the prompt fails, and `NOT RUN` otherwise, when a check couldn't
 be tested. `checks` shows which.
 
 `NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
@@ -244,6 +248,8 @@ run the agent and read its output:
 - `answers`: which JSON events hold the agent's messages. The last match is graded. Each rule is
   `{"where": {path: value}, "text": path}`; paths are dotted, and a content list's text parts are
   joined.
+- `stop` (optional): where the agent reports why its last turn ended, for `streaming`:
+  `{"where": {path: value}, "reason": path, "normal": [reason, ...]}`. The last match counts.
 - `errors`: the same kind of rules, for error messages only. If the last match is an error, the launch
   failed, even if the agent exits 0.
 - `direct`: a small request shaped like the agent's own, sent straight to the gateway after a failure.
