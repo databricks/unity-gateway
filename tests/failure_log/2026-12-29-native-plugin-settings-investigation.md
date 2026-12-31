@@ -238,3 +238,41 @@ bounds, privacy and one open/mapping. No unreachable overlapping-index geometry
 is presented as valid. Original216 cases/assertions remain byte-identical. This
 is an observation only; actual geometry, loader binding, visible setup completion,
 settings repair and native acceptance require later approved evidence.
+
+
+Run52919739323 at11cadb7c still failed both native command journeys and their
+aggregates. Approved source review reused only a derived30,253-byte slice already
+inside exported reference13, beginning at a unique validated JS entry. Both
+platform slices had SHA256
+`3e2b20ef782a96876e44a9a0c777f406382d5bf0967f810cbeded677e9540578`.
+The observed ESM exports advertise chunk192380 and a module table, not a mapping
+for requested chunk525659. An exact query of already exported contexts found only
+producer-declaration-shaped occurrences of `__rspack_esm_ids`, so no consumer
+source was available. An associated-prefix implementation was unnecessary.
+
+The additive `runtime_symbol_capture`/`runtime_symbol_observations` stage searches
+that exact ASCII-bounded public symbol over all already validated packed JS ranges
+in the existing map. This explicitly adds one matching pass independent of old
+loader eligibility, without changing any prior zero result or report field.
+A bounded physical-range/owner map avoids rescanning aliases; byte counts cannot
+exceed the existing mapped prefix because strict index validation already rejects
+partial overlaps. Logical alias counts are preserved. Exact entry-start
+`export const __rspack_esm_ids` is labeled only as a known producer-prefix shape;
+all other occurrences remain unverified lexical candidates, including strings
+and comments. No filename grammar or consumer binding is inferred.
+
+Only a single observed OTHER position globally with one logical JS owner may
+capture a new excerpt in a slot left after ALL old observations. The explicitly
+additional runtime-context budget is32KiB reportwide, separate from the old32KiB
+entry-prefix budget, with16KiB per side and the same combined16/source cap.
+At most one new provisional context is read, clipped to entry/map; later global
+ambiguity discards only it without another context read. Alias ambiguity exposes
+no selected path, strict UTF-8 failure has no replacement/retry, and incomplete
+coverage/missing/budget/index/identifier-boundary states remain explicit.
+Real canonical before-regression failed on the absent field; new fixtures exercise
+the real observer rather than a primary-subject mock. All original235 cases and
+assertions remain intact. Whole-report differential checks strip only the new
+fields. No archive/header/private runtime reads, reparse, extra open/map, UI gate,
+baseline, first send, native assertion, timeout, production or pin change occurs.
+This remains pending investigation: runtime-consumer source, actual loader mapping,
+a visible completion criterion and strict native settings preservation are unproven.

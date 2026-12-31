@@ -44,6 +44,247 @@ _PLUGIN_ENTRY_PREFIX_LIMIT = 32 * 1024
 _PLUGIN_ENTRY_SELECTOR = re.compile(
     rb"n\.e\(525659\)\.then\(n\.bind\(n,(?P<quote>['\"])P27Z(?P=quote)\)\)"
 )
+_PLUGIN_RUNTIME_SYMBOL = re.compile(rb"__rspack_esm_ids")
+_PLUGIN_RUNTIME_PRODUCER = b"export const "
+_PLUGIN_RUNTIME_CONTEXT_LIMIT = 32 * 1024
+
+
+def _plugin_runtime_symbol_capture() -> dict:
+    return {
+        "status": "unresolved",
+        "symbol": "__rspack_esm_ids",
+        "search_scope": "validated_packed_js_mapped_ranges",
+        "symbol_count": None,
+        "producer_prefix_count": None,
+        "candidate_count": None,
+        "candidate_logical_entries": None,
+        "logical_js_entries": None,
+        "physical_ranges": None,
+        "ranges_searched": 0,
+        "bytes_searched": 0,
+        "boundary_omitted_count": 0,
+        "scan_performed": False,
+        "coverage_complete": False,
+        "captured_count": 0,
+        "context_bytes_read": 0,
+        "context_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+        "context_side_limit_bytes": _PLUGIN_CONTEXT_SIDE,
+        "ambiguous": False,
+        "budget_omitted": False,
+        "truncated": True,
+        "reason": "not_scanned",
+        "lexical_context_verified": False,
+        "runtime_binding_established": False,
+        "mapping_resolved": False,
+        "definitions_resolved": False,
+    }
+
+
+def _plugin_runtime_symbol_state() -> dict:
+    return {"candidate_count": 0, "context_bytes_read": 0, "provisional": None}
+
+
+def _plugin_runtime_symbol_discard(state: dict) -> None:
+    previous = state["provisional"]
+    if previous is not None:
+        previous["runtime_symbol_observations"].clear()
+        previous["runtime_symbol_capture"].update(
+            captured_count=0, reason="global_ambiguity", ambiguous=True, truncated=True
+        )
+        state["provisional"] = None
+
+
+def _plugin_runtime_symbol_observe(
+    data: bytes | mmap.mmap,
+    entries: list | None,
+    slots: int,
+    source: dict,
+    state: dict | None,
+) -> None:
+    state = _plugin_runtime_symbol_state() if state is None else state
+    capture = source["runtime_symbol_capture"]
+    if entries is None:
+        capture["reason"] = (
+            "not_applicable"
+            if source["asar_header"]["status"] == "not_applicable"
+            else "unvalidated_index"
+        )
+        return
+    ranges = {}
+    for entry in entries:
+        interval = entry[1], entry[2]
+        if interval[0] == interval[1]:
+            continue
+        owners, _unique = ranges.get(interval, (0, None))
+        ranges[interval] = (owners + 1, entry if owners == 0 else None)
+    symbols = producers = candidates = omitted = searched = bytes_searched = 0
+    candidate = None
+    complete = True
+    for (entry_start, entry_end), (owners, entry) in ranges.items():
+        end = min(entry_end, len(data))
+        complete = complete and entry_end <= len(data)
+        if entry_start >= end:
+            continue
+        searched += 1
+        bytes_searched += end - entry_start
+        for match in _PLUGIN_RUNTIME_SYMBOL.finditer(data, entry_start, end):
+            start, stop = match.span()
+            if start > entry_start and (
+                65 <= data[start - 1] <= 90
+                or 97 <= data[start - 1] <= 122
+                or 48 <= data[start - 1] <= 57
+                or data[start - 1] in (36, 95)
+            ):
+                continue
+            if stop < entry_end:
+                if stop == end:
+                    omitted += 1
+                    continue
+                if (
+                    65 <= data[stop] <= 90
+                    or 97 <= data[stop] <= 122
+                    or 48 <= data[stop] <= 57
+                    or data[stop] in (36, 95)
+                ):
+                    continue
+            symbols += 1
+            if (
+                start == entry_start + len(_PLUGIN_RUNTIME_PRODUCER)
+                and memoryview(data)[entry_start:start] == _PLUGIN_RUNTIME_PRODUCER
+            ):
+                producers += 1
+                continue
+            candidates += 1
+            candidate = (owners, entry, start) if candidates == 1 else None
+    capture.update(
+        symbol_count=symbols,
+        producer_prefix_count=producers,
+        candidate_count=candidates,
+        candidate_logical_entries=candidate[0] if candidate is not None else None,
+        logical_js_entries=len(entries),
+        physical_ranges=len(ranges),
+        ranges_searched=searched,
+        bytes_searched=bytes_searched,
+        boundary_omitted_count=omitted,
+        scan_performed=True,
+        coverage_complete=complete and not omitted,
+        truncated=not complete or bool(omitted) or bool(candidates),
+    )
+    state["candidate_count"] += candidates
+    if state["candidate_count"] > 1:
+        capture.update(reason="global_ambiguity", ambiguous=True)
+        _plugin_runtime_symbol_discard(state)
+        return
+    if candidate is None:
+        capture["reason"] = (
+            "identifier_boundary_unavailable" if omitted else "absent_in_scanned_ranges"
+        )
+        return
+    owners, entry, offset = candidate
+    if owners != 1:
+        capture.update(reason="ambiguous_entry_range", ambiguous=True)
+        return
+    if slots <= 0:
+        capture.update(reason="observation_budget", budget_omitted=True)
+        return
+    if state["context_bytes_read"]:
+        capture["reason"] = "context_already_read"
+        return
+    name, entry_start, entry_end = entry
+    start = max(entry_start, offset - _PLUGIN_CONTEXT_SIDE)
+    end = min(
+        entry_end,
+        len(data),
+        offset + len("__rspack_esm_ids") + _PLUGIN_CONTEXT_SIDE,
+        start + _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+    )
+    capture["context_bytes_read"] = end - start
+    state["context_bytes_read"] += end - start
+    try:
+        context = str(memoryview(data)[start:end], "utf-8")
+    except UnicodeError:
+        capture["reason"] = "context_utf8_unavailable"
+        return
+    source["runtime_symbol_observations"].append(
+        {
+            "status": "unresolved",
+            "reference_kind": "public_runtime_symbol_candidate",
+            "candidate_kind": "other_symbol_occurrence",
+            "symbol": "__rspack_esm_ids",
+            "offset": offset,
+            "symbol_bytes": len("__rspack_esm_ids"),
+            "entry": {
+                "status": "packed_js",
+                "relative_path": name,
+                "offset": entry_start,
+                "size": entry_end - entry_start,
+            },
+            "context_start": start,
+            "context_bytes": end - start,
+            "context_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+            "context": context,
+            "context_truncated": start > entry_start or end < entry_end,
+            "context_utf8_lossless": True,
+            "lexical_context_verified": False,
+            "runtime_binding_established": False,
+            "mapping_resolved": False,
+            "definitions_resolved": False,
+        }
+    )
+    capture.update(
+        captured_count=1,
+        reason="captured_unresolved",
+        truncated=not capture["coverage_complete"] or start > entry_start or end < entry_end,
+    )
+    state["provisional"] = source
+
+
+def _plugin_runtime_symbol_summary(report: dict, state: dict) -> dict:
+    capture = _plugin_runtime_symbol_capture()
+    sources = [source["runtime_symbol_capture"] for source in report["sources"]]
+    scanned = [source for source in sources if source["scan_performed"]]
+    candidates = [source for source in scanned if source["candidate_count"]]
+    count = state["candidate_count"]
+    captured = sum(source["captured_count"] for source in sources)
+    complete = bool(
+        bool(sources)
+        and report["resource_status"] == "available"
+        and not report["source_limit_reached"]
+        and not report["discovery_truncated"]
+        and not report["linked_entries_skipped"]
+        and not report["discovery_errors"]
+        and len(scanned) == len(sources)
+        and all(source["coverage_complete"] for source in scanned)
+    )
+    for name in ("symbol_count", "producer_prefix_count", "logical_js_entries", "physical_ranges"):
+        capture[name] = sum(source[name] for source in scanned) if scanned else None
+    for name in ("ranges_searched", "bytes_searched", "boundary_omitted_count"):
+        capture[name] = sum(source[name] for source in scanned)
+    capture.update(
+        candidate_count=count if scanned else None,
+        candidate_logical_entries=candidates[0]["candidate_logical_entries"]
+        if count == 1
+        else None,
+        scan_performed=bool(scanned),
+        coverage_complete=complete,
+        captured_count=captured,
+        context_bytes_read=state["context_bytes_read"],
+        ambiguous=count > 1 or any(source["ambiguous"] for source in sources),
+        budget_omitted=any(source["budget_omitted"] for source in sources),
+        truncated=not complete or any(source["truncated"] for source in scanned),
+        reason="global_ambiguity"
+        if count > 1
+        else "captured_unresolved"
+        if captured
+        else candidates[0]["reason"]
+        if candidates
+        else "identifier_boundary_unavailable"
+        if any(source["boundary_omitted_count"] for source in scanned)
+        else "absent_in_scanned_ranges"
+        if scanned
+        else "not_scanned",
+    )
+    return capture
 
 
 def _plugin_entry_prefix_capture() -> dict:
@@ -915,6 +1156,7 @@ def _plugin_source_references(
     *,
     census_budget: dict | None = None,
     prefix_state: dict | None = None,
+    runtime_state: dict | None = None,
 ) -> dict:
     report = {
         "path": path.relative_to(resources).as_posix(),
@@ -936,6 +1178,8 @@ def _plugin_source_references(
         "entry_prefix_observations": [],
         "entry_prefix_capture": _plugin_entry_prefix_capture(),
         "entry_prefix_anchor_relation": None,
+        "runtime_symbol_observations": [],
+        "runtime_symbol_capture": _plugin_runtime_symbol_capture(),
     }
     try:
         current = path
@@ -1021,6 +1265,16 @@ def _plugin_source_references(
                         report,
                         prefix_state,
                     )
+                    _plugin_runtime_symbol_observe(
+                        data,
+                        entry_index.get("entries"),
+                        _PLUGIN_REFERENCE_LIMIT
+                        - len(prior)
+                        - len(report["loader_observations"])
+                        - len(report["entry_prefix_observations"]),
+                        report,
+                        runtime_state,
+                    )
         else:
             report["module_observations"], report["module_capture"] = _plugin_module_references(
                 b"", info.st_size, _PLUGIN_REFERENCE_LIMIT
@@ -1038,6 +1292,7 @@ def _plugin_source_references(
 def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> dict:
     """Observe public RPC literals without resolving bindings, UI state or readiness."""
     prefix_state = _plugin_entry_prefix_state()
+    runtime_state = _plugin_runtime_symbol_state()
     report = {
         "status": "unresolved",
         "definitions_resolved": False,
@@ -1055,6 +1310,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         "module_capture": _plugin_module_capture(),
         "loader_capture": _plugin_loader_capture(),
         "entry_prefix_capture": _plugin_entry_prefix_capture(),
+        "runtime_symbol_capture": _plugin_runtime_symbol_capture(),
         "asar_diagnostic_census_budget": {
             "visit_limit": _PLUGIN_ASAR_DIAGNOSTIC_VISIT_LIMIT,
             "visits": 0,
@@ -1101,6 +1357,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
                 remaining,
                 census_budget=report["asar_diagnostic_census_budget"],
                 prefix_state=prefix_state,
+                runtime_state=runtime_state,
             )
             report["sources"].append(source)
             remaining -= source["bytes_scanned"]
@@ -1161,6 +1418,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
     )
     report["loader_capture"] = _plugin_loader_summary(report)
     report["entry_prefix_capture"] = _plugin_entry_prefix_summary(report, prefix_state)
+    report["runtime_symbol_capture"] = _plugin_runtime_symbol_summary(report, runtime_state)
     return report
 
 

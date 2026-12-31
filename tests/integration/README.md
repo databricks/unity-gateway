@@ -2749,8 +2749,9 @@ result is not replaced by a fallback. All original report fields, native flows,
 baseline, first commands, strict settings assertions and deadlines remain exact.
 Already validated private entries are handed to the observation in the same pass;
 no ASAR reparse, extra open/map/member/outside-prefix access or cap increase occurs.
-Synthetic fixtures verify these boundaries; actual pinned prefix/entry identity
-and any visible setup criterion still require later approved evidence.
+Synthetic fixtures verify these boundaries. Approved bounded source review later
+verified an ESM module-table prefix already present in an exported RPC window;
+entry identity and any visible setup criterion remain unestablished.
 If the unchanged full-support-context predicate finds zero entries, an additive
 `source.entry_prefix_anchor_relation` records a numeric diagnosis only. It reuses
 the existing unique34-byte anchor, original support bounds and validated JS
@@ -2767,6 +2768,40 @@ all previous report fields stay exact; every other state has a null relation.
 Even a unique anchor container with measured overhang does not relax the original
 whole-context guard or establish runtime binding/readiness. This increment adds
 no new prefix capture, baseline action, first send or settings assertion change.
+
+An additive public runtime-symbol candidate stage now searches the exact
+ASCII-identifier-bounded `__rspack_esm_ids` symbol in all already validated packed
+JavaScript ranges inside the existing map. This is a separate, explicitly broader
+search scope; old loader eligibility and its scoped zero result stay unchanged.
+The source-grounded producer shape is only the exact entry-start prefix
+`export const __rspack_esm_ids`. Every other bounded symbol occurrence is a lexical
+candidate, including appearances in comments or strings; no parser, consumer or
+runtime binding is claimed. Counts use physical byte positions. Exact physical
+ranges are searched once through a bounded range/owner map while logical aliases
+remain separate. A shared JS range can contribute one physical match but cannot
+provide an arbitrary entry identity or excerpt. Non-JS, linked and unpacked payloads
+are excluded, and no archive parse, file open, mapping or outside-prefix read is added.
+
+Only one observed OTHER occurrence reportwide, owned by exactly one logical
+validated JS entry, may use a remaining combined16/source slot after every old
+RPC/module/loader/entry-prefix observation. The new stage has its own explicit
+32KiB reportwide window allowance, separate from the existing entry-prefix32KiB
+allowance. Each side is at most16KiB, total at most32KiB, clipped to the validated
+entry and existing map. At most one provisional new window is read; a later
+physical candidate discards only that new context and permits no later context
+read. Strict UTF-8 failure produces a fixed reason without replacement or retry.
+Source `runtime_symbol_observations`/`runtime_symbol_capture` and root capture
+record physical/logical counts, bytes/ranges searched, partial coverage, uncertain
+identifier boundaries at the map edge, ambiguity, omitted slots and read budgets.
+All observations remain unresolved with lexical/runtime-binding/mapping/definition
+flags false. A uniquely observed candidate in incomplete mapped coverage is not a
+claim of global uniqueness, a loader mapping, setup readiness or native acceptance.
+All previous report fields remain identical after removing only these additive
+fields. Real canonical fixtures cover aliases, entry boundaries, UTF-8, partial and
+shared byte caps, source count, strict index refusals, all16-slot priorities and
+single real open/map/parse behavior. No native journey, baseline, first command,
+settings assertion, deadline, production code or pin changes.
+
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

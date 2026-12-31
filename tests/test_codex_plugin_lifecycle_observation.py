@@ -2829,3 +2829,473 @@ def test_numeric_anchor_relation_reuses_all_sixteen_supports_without_affecting_c
     assert source["entry_prefix_capture"]["budget_omitted"] is False
     assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
     assert source["entry_prefix_observations"] == []
+
+
+def test_public_runtime_symbol_candidate_is_independent_of_old_loader_eligibility(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    producer = b"export const __rspack_esm_ids=[192380];export const __webpack_modules__={};"
+    consumer = b"function register(chunk){return chunk.__rspack_esm_ids;}"
+    write_loader_asar(resources, consumer, extras={"producer.js": producer})
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["loader_capture"]["reason"] == "no_prior_public_context"
+    assert source["loader_capture"]["candidate_count"] is None
+    capture = source["runtime_symbol_capture"]
+    assert capture["symbol_count"] == 2
+    assert capture["producer_prefix_count"] == 1
+    assert capture["candidate_count"] == 1
+    assert capture["logical_js_entries"] == 2
+    assert capture["physical_ranges"] == capture["ranges_searched"] == 2
+    assert capture["bytes_searched"] == len(producer) + len(consumer)
+    assert capture["coverage_complete"] is True
+    assert capture["captured_count"] == 1
+    [observation] = source["runtime_symbol_observations"]
+    assert observation["entry"]["relative_path"] == "public/loader.js"
+    assert observation["context"] == consumer.decode()
+    assert observation["status"] == "unresolved"
+    assert observation["lexical_context_verified"] is False
+    assert observation["runtime_binding_established"] is False
+    assert observation["mapping_resolved"] is False
+    assert observation["definitions_resolved"] is False
+    assert report["runtime_symbol_capture"]["candidate_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "body,producers,candidates",
+    [
+        (b"export const __rspack_esm_ids=[1];", 1, 0),
+        (b" export const __rspack_esm_ids=[1];", 0, 1),
+        (b"export  const __rspack_esm_ids=[1];", 0, 1),
+        (b"/* __rspack_esm_ids */", 0, 1),
+        (b'"__rspack_esm_ids"', 0, 1),
+        (b"__rspack_esm_ids", 0, 1),
+        (b"a__rspack_esm_ids", 0, 0),
+        (b"$__rspack_esm_ids", 0, 0),
+        (b"0__rspack_esm_ids", 0, 0),
+        (b"__rspack_esm_ids_", 0, 0),
+        (b"__rspack_esm_ids9", 0, 0),
+        (b"__rspack_esm_ids$", 0, 0),
+        (b"__RSPACK_ESM_IDS", 0, 0),
+        ("π.__rspack_esm_ids;".encode(), 0, 1),
+    ],
+    ids=[
+        "exact-entry-producer",
+        "noninitial-export",
+        "different-spacing",
+        "comment-candidate",
+        "string-candidate",
+        "both-entry-boundaries",
+        "leading-letter",
+        "leading-dollar",
+        "leading-digit",
+        "trailing-underscore",
+        "trailing-digit",
+        "trailing-dollar",
+        "case-sensitive",
+        "utf8-before-symbol",
+    ],
+)
+def test_runtime_symbol_classification_is_only_ascii_lexical_shape(
+    tmp_path, body, producers, candidates
+):
+    bundle, resources = resources_for(tmp_path)
+    start = write_prefix_archive(resources, body)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    capture = source["runtime_symbol_capture"]
+    assert capture["symbol_count"] == producers + candidates
+    assert capture["producer_prefix_count"] == producers
+    assert capture["candidate_count"] == candidates
+    assert capture["captured_count"] == candidates
+    assert capture["lexical_context_verified"] is False
+    if candidates:
+        [observation] = source["runtime_symbol_observations"]
+        assert observation["offset"] == start + body.index(b"__rspack_esm_ids")
+        assert observation["context"] == body.decode()
+        assert observation["runtime_binding_established"] is False
+    else:
+        assert source["runtime_symbol_observations"] == []
+        assert capture["context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("producer", [False, True], ids=["other-aliases", "producer-aliases"])
+def test_runtime_symbol_physical_ranges_are_scanned_once_and_alias_paths_never_chosen(
+    tmp_path, producer
+):
+    bundle, resources = resources_for(tmp_path)
+    body = b"export const __rspack_esm_ids=[1];" if producer else b"chunk.__rspack_esm_ids;"
+    write_prefix_archive(resources, body, aliases=3)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    capture = source["runtime_symbol_capture"]
+    assert source["asar_header"]["packed_js_entries"] == capture["logical_js_entries"] == 3
+    assert capture["physical_ranges"] == capture["ranges_searched"] == 1
+    assert capture["bytes_searched"] == len(body)
+    assert capture["symbol_count"] == 1
+    assert capture["producer_prefix_count"] == int(producer)
+    assert capture["candidate_count"] == int(not producer)
+    assert capture["candidate_logical_entries"] == (None if producer else 3)
+    assert capture["reason"] == (
+        "absent_in_scanned_ranges" if producer else "ambiguous_entry_range"
+    )
+    assert capture["context_bytes_read"] == capture["captured_count"] == 0
+    assert source["runtime_symbol_observations"] == []
+    assert "relative_path" not in json.dumps(capture)
+
+
+@pytest.mark.parametrize("layout", ["same-entry", "distinct-entries", "distinct-sources"])
+def test_runtime_symbol_multiple_physical_candidates_never_choose_a_context(tmp_path, layout):
+    bundle, resources = resources_for(tmp_path)
+    body = b"chunk.__rspack_esm_ids;"
+    if layout == "same-entry":
+        write_prefix_archive(resources, body * 2)
+    elif layout == "distinct-entries":
+        write_loader_asar(resources, body, extras={"other.js": body})
+    else:
+        for index in range(3):
+            write_prefix_archive(resources, body, name=f"{index}.asar")
+    report = bundled_plugin_lifecycle(bundle)
+    capture = report["runtime_symbol_capture"]
+    assert capture["candidate_count"] == (3 if layout == "distinct-sources" else 2)
+    assert capture["reason"] == "global_ambiguity"
+    assert capture["ambiguous"] is True
+    assert capture["captured_count"] == 0
+    assert capture["context_bytes_read"] == (len(body) if layout == "distinct-sources" else 0)
+    for index, source in enumerate(report["sources"]):
+        assert source["runtime_symbol_observations"] == []
+        assert source["runtime_symbol_capture"]["context_bytes_read"] == (
+            len(body) if layout == "distinct-sources" and index == 0 else 0
+        )
+        assert source["runtime_symbol_capture"]["reason"] == "global_ambiguity"
+        assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+
+
+def test_runtime_symbol_producers_across_sources_do_not_create_consumer_ambiguity(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    producer = b"export const __rspack_esm_ids=[192380];"
+    for index in range(2):
+        write_prefix_archive(resources, producer, name=f"{index}.asar")
+    consumer = b"chunk.__rspack_esm_ids;"
+    write_prefix_archive(resources, consumer, name="2.asar")
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["runtime_symbol_capture"]["producer_prefix_count"] == 2
+    assert report["runtime_symbol_capture"]["candidate_count"] == 1
+    assert report["runtime_symbol_capture"]["captured_count"] == 1
+    assert report["runtime_symbol_capture"]["context_bytes_read"] == len(consumer)
+
+
+@pytest.mark.parametrize("priority", ["rpc", "modules", "loader", "entry-prefix"])
+def test_runtime_symbol_cannot_displace_any_original_observation(tmp_path, priority):
+    bundle, resources = resources_for(tmp_path)
+    if priority == "rpc":
+        body = entry_prefix_body(rpc_count=16)
+    elif priority == "modules":
+        body = public_loader_body(b"{}") + b"var modules={P27Z(e,t,n){}};"
+    elif priority == "loader":
+        body = public_loader_body()
+    else:
+        body = entry_prefix_body()
+    body += b";chunk.__rspack_esm_ids;"
+    write_prefix_archive(resources, body)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    prior_count = sum(
+        len(source[name])
+        for name in (
+            "references",
+            "module_observations",
+            "loader_observations",
+            "entry_prefix_observations",
+        )
+    )
+    assert prior_count == 16
+    assert source["runtime_symbol_capture"]["candidate_count"] == 1
+    assert source["runtime_symbol_capture"]["reason"] == "observation_budget"
+    assert source["runtime_symbol_capture"]["budget_omitted"] is True
+    assert source["runtime_symbol_capture"]["context_bytes_read"] == 0
+    assert source["runtime_symbol_observations"] == []
+
+
+def test_runtime_symbol_has_one_separate_funded_window_after_original_entry_prefix(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body().replace(b"var modules={fGFs(e,t,n){}};", b"")
+    body += b" " * 30000 + b"chunk.__rspack_esm_ids;" + b" " * 40000
+    write_prefix_archive(resources, body)
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert len(source["references"]) == 14
+    assert source["entry_prefix_capture"]["captured_count"] == 1
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    assert source["runtime_symbol_capture"]["captured_count"] == 1
+    assert source["runtime_symbol_capture"]["context_bytes_read"] == 32768
+    assert report["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    assert report["runtime_symbol_capture"]["context_bytes_read"] == 32768
+    [observation] = source["runtime_symbol_observations"]
+    assert observation["offset"] - observation["context_start"] == 16384
+    assert (
+        observation["context_start"]
+        + observation["context_bytes"]
+        - (observation["offset"] + observation["symbol_bytes"])
+        <= 16384
+    )
+    assert observation["context_truncated"] is True
+
+
+@pytest.mark.parametrize("damage", ["inside", "start", "end"])
+def test_runtime_symbol_strict_utf8_has_no_replacement_or_second_read(tmp_path, damage):
+    bundle, resources = resources_for(tmp_path)
+    body = bytearray(b"a" * 19999 + b";__rspack_esm_ids;" + b"a" * 40000)
+    window_start = 20000 - 16384
+    if damage == "inside":
+        body[10000] = 255
+    elif damage == "start":
+        body[window_start - 1 : window_start + 1] = "π".encode()
+    else:
+        body[window_start + 32767 : window_start + 32769] = "π".encode()
+    write_prefix_archive(resources, bytes(body))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["runtime_symbol_capture"]["candidate_count"] == 1
+    assert source["runtime_symbol_capture"]["reason"] == "context_utf8_unavailable"
+    assert source["runtime_symbol_capture"]["context_bytes_read"] == 32768
+    assert report["runtime_symbol_capture"]["context_bytes_read"] == 32768
+    assert source["runtime_symbol_observations"] == []
+
+
+@pytest.mark.parametrize("cut", ["candidate-context", "symbol-boundary", "before-symbol"])
+def test_runtime_symbol_respects_existing_partial_mapping_and_unknown_identifier_boundary(
+    tmp_path, cut
+):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    _bundle, resources = resources_for(tmp_path)
+    body = b" " * 200 + b"chunk.__rspack_esm_ids;" + b" " * 40000
+    origin = write_prefix_archive(resources, body)
+    symbol_start = body.index(b"__rspack_esm_ids")
+    mapped_body = (
+        300
+        if cut == "candidate-context"
+        else symbol_start + len(b"__rspack_esm_ids")
+        if cut == "symbol-boundary"
+        else 100
+    )
+    source = _plugin_source_references(resources, resources / "app.asar", origin + mapped_body)
+    capture = source["runtime_symbol_capture"]
+    assert capture["scan_performed"] is True
+    assert capture["coverage_complete"] is False
+    assert capture["bytes_searched"] == mapped_body
+    assert capture["ranges_searched"] == 1
+    assert capture["physical_ranges"] == 1
+    assert capture["candidate_count"] == int(cut == "candidate-context")
+    assert capture["boundary_omitted_count"] == int(cut == "symbol-boundary")
+    if cut == "candidate-context":
+        [observation] = source["runtime_symbol_observations"]
+        assert observation["context_start"] == origin
+        assert observation["context_bytes"] == mapped_body
+        assert observation["context"].encode() == body[:mapped_body]
+        assert observation["entry"]["size"] == len(body)
+        assert observation["context_truncated"] is True
+    else:
+        assert capture["context_bytes_read"] == 0
+        assert source["runtime_symbol_observations"] == []
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "standalone", "invalid-index", "overlap"])
+def test_runtime_symbol_missing_unsupported_and_unvalidated_sources_never_search(tmp_path, state):
+    bundle, resources = resources_for(tmp_path)
+    body = b"chunk.__rspack_esm_ids;"
+    if state == "standalone":
+        (resources / "public.js").write_bytes(body)
+    elif state == "empty":
+        (resources / "app.asar").write_bytes(b"")
+    elif state == "invalid-index":
+        (resources / "app.asar").write_bytes(
+            canonical_asar({"files": {"../bad.js": {"offset": "0", "size": len(body)}}}, body)
+        )
+    elif state == "overlap":
+        (resources / "app.asar").write_bytes(
+            canonical_asar(
+                {
+                    "files": {
+                        "one.js": {"offset": "0", "size": len(body)},
+                        "two.js": {"offset": "1", "size": len(body) - 1},
+                    }
+                },
+                body,
+            )
+        )
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["runtime_symbol_capture"]["candidate_count"] is None
+    assert report["runtime_symbol_capture"]["scan_performed"] is False
+    assert report["runtime_symbol_capture"]["coverage_complete"] is False
+    assert report["runtime_symbol_capture"]["context_bytes_read"] == 0
+    for source in report["sources"]:
+        assert source["runtime_symbol_observations"] == []
+        assert source["runtime_symbol_capture"]["candidate_count"] is None
+        assert source["runtime_symbol_capture"]["logical_js_entries"] is None
+
+
+def test_runtime_symbol_zero_js_and_empty_js_ranges_have_complete_empty_scope(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = b"PRIVATE_NOT_JS __rspack_esm_ids"
+    raw = canonical_asar(
+        {
+            "files": {
+                "empty.js": {"offset": "0", "size": 0},
+                "private.bin": {"offset": "0", "size": len(body)},
+            }
+        },
+        body,
+    )
+    (resources / "app.asar").write_bytes(raw)
+    report = bundled_plugin_lifecycle(bundle)
+    capture = report["runtime_symbol_capture"]
+    assert capture["logical_js_entries"] == 1
+    assert capture["physical_ranges"] == capture["ranges_searched"] == 0
+    assert capture["bytes_searched"] == capture["symbol_count"] == capture["candidate_count"] == 0
+    assert capture["coverage_complete"] is True
+    assert "PRIVATE_NOT_JS" not in json.dumps(report)
+
+
+def test_runtime_symbol_reuses_single_open_map_parse_and_excludes_non_js_and_unpacked_payloads(
+    tmp_path, monkeypatch
+):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    body = b"chunk.__rspack_esm_ids;"
+    secret = b"PRIVATE_NONJS __rspack_esm_ids"
+    header = {
+        "files": {
+            "public.js": {"offset": "0", "size": len(body)},
+            "shared.bin": {"offset": "0", "size": len(body)},
+            "private.bin": {"offset": str(len(body)), "size": len(secret)},
+            "unpacked.js": {"size": 1, "unpacked": True},
+            "linked.js": {"link": "unpacked.js"},
+        }
+    }
+    raw = canonical_asar(header, body + secret)
+    path = resources / "app.asar"
+    path.write_bytes(raw)
+    original_open, original_map, original_json = Path.open, codex_handoff.mmap.mmap, json.loads
+    opened, mapped, parsed = [], [], []
+
+    def observe_open(target, *args, **kwargs):
+        assert target == path
+        opened.append(target)
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        mapped.append(args[1])
+        return original_map(*args, **kwargs)
+
+    def observe_json(*args, **kwargs):
+        parsed.append(1)
+        return original_json(*args, **kwargs)
+
+    # Forward real file/mapping/stdlib parser boundaries; never replace the observer or its data.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        boundary.setattr(codex_handoff.json, "loads", observe_json)
+        report = bundled_plugin_lifecycle(bundle)
+    assert opened == [path]
+    assert mapped == [len(raw)]
+    assert parsed == [1]
+    [source] = report["sources"]
+    capture = source["runtime_symbol_capture"]
+    assert capture["logical_js_entries"] == 1
+    assert capture["physical_ranges"] == 1
+    assert capture["bytes_searched"] == len(body)
+    assert capture["candidate_count"] == 1
+    [observation] = source["runtime_symbol_observations"]
+    assert observation["entry"]["relative_path"] == "public.js"
+    assert observation["context"] == body.decode()
+    assert "PRIVATE_NONJS" not in json.dumps(report)
+
+
+def test_runtime_symbol_does_not_open_seventeenth_source_or_claim_complete_coverage(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    producer = b"export const __rspack_esm_ids=[192380];"
+    for index in range(16):
+        write_prefix_archive(resources, producer, name=f"{index:02}.asar")
+    forbidden = resources / "16.asar"
+    write_prefix_archive(resources, b"PRIVATE_17TH chunk.__rspack_esm_ids;", name=forbidden.name)
+    original_open = Path.open
+
+    def bounded_open(target, *args, **kwargs):
+        assert target != forbidden
+        return original_open(target, *args, **kwargs)
+
+    # The source-count boundary is observed at the real file open.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle)
+    assert report["source_limit_reached"] is True
+    assert len(report["sources"]) == 16
+    assert report["runtime_symbol_capture"]["producer_prefix_count"] == 16
+    assert report["runtime_symbol_capture"]["candidate_count"] == 0
+    assert report["runtime_symbol_capture"]["bytes_searched"] == 16 * len(producer)
+    assert report["runtime_symbol_capture"]["coverage_complete"] is False
+    assert "PRIVATE_17TH" not in json.dumps(report)
+
+
+def test_runtime_symbol_shared_real_byte_cap_never_scans_or_opens_later_payload(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    producer = b"export const __rspack_esm_ids=[192380];"
+    payload_size = BYTE_LIMIT + 256
+    framed_header = canonical_asar({"files": {"public.js": {"offset": "0", "size": payload_size}}})
+    first = resources / "app.asar"
+    with first.open("wb") as stream:
+        stream.write(framed_header + producer)
+        stream.seek(BYTE_LIMIT + 1)
+        stream.write(b"PRIVATE_AFTER_MAP chunk.__rspack_esm_ids;")
+        stream.truncate(len(framed_header) + payload_size)
+    later = resources / "later.asar"
+    write_prefix_archive(resources, b"PRIVATE_LATER chunk.__rspack_esm_ids;", name=later.name)
+    original_open = Path.open
+
+    def bounded_open(target, *args, **kwargs):
+        assert target != later
+        return original_open(target, *args, **kwargs)
+
+    # Use the actual shared 256 MiB budget with a sparse real file.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle)
+    first_source, later_source = report["sources"]
+    assert first_source["bytes_scanned"] == BYTE_LIMIT
+    assert first_source["runtime_symbol_capture"]["bytes_searched"] == BYTE_LIMIT - len(
+        framed_header
+    )
+    assert first_source["runtime_symbol_capture"]["producer_prefix_count"] == 1
+    assert first_source["runtime_symbol_capture"]["candidate_count"] == 0
+    assert first_source["runtime_symbol_capture"]["coverage_complete"] is False
+    assert later_source["read_status"] == "byte_budget"
+    assert later_source["runtime_symbol_capture"]["scan_performed"] is False
+    assert later_source["runtime_symbol_capture"]["candidate_count"] is None
+    assert report["runtime_symbol_capture"]["context_bytes_read"] == 0
+    assert report["runtime_symbol_capture"]["coverage_complete"] is False
+    assert "PRIVATE_AFTER_MAP" not in json.dumps(report)
+    assert "PRIVATE_LATER" not in json.dumps(report)
+
+
+def test_runtime_symbol_discard_preserves_existing_prefix_and_other_observations(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body().replace(b"var modules={fGFs(e,t,n){}};", b"")
+    body += b" " * 30000 + b"chunk.__rspack_esm_ids;" + b" " * 40000
+    write_prefix_archive(resources, body, name="0.asar")
+    write_prefix_archive(resources, b"chunk.__rspack_esm_ids;", name="1.asar")
+    report = bundled_plugin_lifecycle(bundle)
+    first, second = report["sources"]
+    assert report["runtime_symbol_capture"]["candidate_count"] == 2
+    assert report["runtime_symbol_capture"]["captured_count"] == 0
+    assert report["runtime_symbol_capture"]["context_bytes_read"] == 32768
+    assert first["runtime_symbol_observations"] == second["runtime_symbol_observations"] == []
+    assert first["entry_prefix_capture"]["captured_count"] == 1
+    assert first["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    assert len(first["entry_prefix_observations"]) == 1
+    assert len(first["references"]) == 14
+    assert first["loader_capture"]["candidate_count"] == 0
+    assert second["runtime_symbol_capture"]["context_bytes_read"] == 0
