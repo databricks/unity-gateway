@@ -1761,6 +1761,70 @@ class TestRenderProvidersConfig:
         assert len({f"{m['provider']}/{m['id']}" for m in config["models"]}) == 3
 
 
+class TestImageInput:
+    """Copilot drops an image, a tool result's too, unless the model's row says it takes images."""
+
+    HAIKU = "system.ai.claude-haiku-5-5"
+    MINI = "system.ai.gpt-5-4-mini"
+
+    def listings(self) -> tuple[list[ModelServiceEntry], AnthropicModelCatalog]:
+        entries = [
+            ModelServiceEntry(self.HAIKU, image_input=True),
+            ModelServiceEntry(self.MINI, image_input=True),
+            ModelServiceEntry(GPT, image_input=False),
+            ModelServiceEntry(SONNET),
+        ]
+        gateway = AnthropicModelCatalog(
+            model_ids=[self.HAIKU, SONNET],
+            model_id_to_display_name={},
+            model_id_to_limits={self.HAIKU: (1_000_000, 128_000)},
+        )
+        return entries, gateway
+
+    def test_rows_say_vision_for_the_models_the_listing_says_take_images(self):
+        entries, gateway = self.listings()
+        state = {
+            "copilot_catalog": copilot.catalog_state(
+                copilot.catalog_from_listings(entries, [], gateway)
+            )
+        }
+
+        config = copilot.render_providers_config(copilot.copilot_catalog(state), PROXY, "secret")
+
+        supports = {
+            m["wireModel"]: m.get("capabilities", {}).get("supports", {}) for m in config["models"]
+        }
+        assert supports[self.HAIKU] == {
+            "reasoningEffort": True,
+            "reasoning_effort": ["low", "medium", "high", "xhigh", "max"],
+            "vision": True,
+        }
+        assert supports[self.MINI]["vision"] is True
+        assert "vision" not in supports[GPT]
+        assert "vision" not in supports[SONNET]
+
+    def test_a_managed_list_takes_what_discovery_saw(self):
+        entries, gateway = self.listings()
+        discovered = copilot.catalog_from_listings(entries, [], gateway)
+        state = {
+            "copilot_static_models": [self.MINI, SONNET],
+            "copilot_catalog": copilot.catalog_state(discovered),
+        }
+
+        assert {m.id: m.image_input for m in copilot.copilot_catalog(state)} == {
+            self.MINI: True,
+            SONNET: False,
+        }
+
+    def test_a_catalog_saved_without_image_input_takes_no_images(self):
+        saved = copilot.catalog_state(catalog(self.HAIKU))
+        del saved["image_input"]
+
+        [model] = copilot.copilot_catalog({"copilot_catalog": saved})
+
+        assert model.image_input is False
+
+
 class TestBuildRuntimeEnv:
     def test_points_copilot_at_the_registry(self, tmp_path):
         env = copilot.build_runtime_env(tmp_path / "providers.json", catalog(GPT)[0])
