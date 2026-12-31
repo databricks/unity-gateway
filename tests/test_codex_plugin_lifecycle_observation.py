@@ -4851,7 +4851,7 @@ def test_runtime_focus_member_mode_reuses_one_open_map_parse_and_never_reads_pri
     assert "PRIVATE_EXCLUDED_FOCUS" not in json.dumps(report)
 
 
-def test_runtime_focus_both_native_callers_explicitly_select_one_getter_span_report():
+def test_runtime_focus_both_native_callers_explicitly_select_one_getter_pair_report():
     import ast
 
     root = Path(__file__).parent / "integration"
@@ -4868,7 +4868,7 @@ def test_runtime_focus_both_native_callers_explicitly_select_one_getter_span_rep
         policies = [arg.value for arg in calls[0].keywords if arg.arg == "runtime_context_policy"]
         assert len(policies) == 1
         assert isinstance(policies[0], ast.Constant)
-        assert policies[0].value == "span-v1"
+        assert policies[0].value == "pair-v1"
 
 
 def test_runtime_focus_member_mode_keeps_source_cap_and_never_opens_seventeenth_source(
@@ -6960,3 +6960,709 @@ def test_runtime_span_source_cap_does_not_open_seventeenth_candidate(tmp_path, m
     assert report["source_limit_reached"] is True and len(report["sources"]) == 16
     cap = report["runtime_symbol_key_getter_other_span_capture"]
     assert cap["lookup_other_span_complete"] is None and cap["context_bytes_read"] == 0
+
+
+def test_runtime_pair_two_funded_segments_expose_16_records_and_17_excerpts(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents = span_contents(50069, padding=60000)
+    contents["prior.js"] = (
+        b"'plugin/install';" * 7 + b"'plugin/installed';" * 7 + b"var modules={fGFs(e,t,n){}};"
+    )
+    starts = write_coquery_archive(resources, contents)
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    assert report["runtime_context_selection"] == {
+        "policy": "pair-v1",
+        "key_context": "not_requested",
+        "member_context": "not_requested",
+        "getter_context": "not_requested",
+        "tail_context": "not_requested",
+        "span_context": "not_requested",
+        "runtime_read_limit_bytes": 32768,
+        "pair_segment_limit_bytes": 16384,
+        "pair_segment_count_limit": 2,
+        "pair_read_attempt_limit": 2,
+        "record_budget_policy": "pair_entry_group_exception_v1",
+    }
+    [source] = report["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert len(cap) == 88
+    assert len(source["references"]) == 14 and len(source["module_observations"]) == 1
+    assert cap["record_budget_policy"] == "pair_entry_group_exception_v1"
+    assert cap["combined_records_exported"] == 16
+    assert cap["combined_context_segments_exported"] == 17
+    assert cap["combined_record_limit_per_source"] == 16
+    assert cap["combined_context_segment_limit_per_source"] == 17
+    assert cap["pair_record_slot_cost"] == 1 and cap["pair_context_segment_cost"] == 2
+    assert cap["pair_read_attempts"] == cap["pair_decoded_segment_count"] == 2
+    assert cap["pair_captured_segment_count"] == cap["pair_planned_segment_count"] == 2
+    assert cap["captured_count"] == 1
+    assert cap["context_bytes_read"] == cap["total_runtime_context_bytes_read"] == 32768
+    assert cap["lookup_other_span_bytes"] == 50069
+    assert cap["lookup_other_span_within_limit"] is False
+    assert cap["lookup_candidate_span_start"] is cap["key_span_between_opener_and_lookup"] is None
+    assert cap["ambiguous"] is False and cap["pair_eligible"] is True
+    [group] = source["runtime_symbol_key_getter_other_pair_observations"]
+    assert "context" not in group and group["reference_kind"] == "public_p_u_exact_two_other_pair"
+    assert group["all_other_tokens_covered"] is True
+    assert group["full_other_span_context_covered"] is False
+    segments = group["segments"]
+    assert len(segments) == 2
+    a = starts["candidate.js"] + contents["candidate.js"].index(b"})[e]")
+    expected = [(a, a + 5), (a + 50064, a + 50069)]
+    for i, (segment, (lo, hi), row) in enumerate(
+        zip(segments, expected, cap["pair_segments"], strict=True)
+    ):
+        assert segment["segment_index"] == i
+        assert segment["token_span_start"] == lo and segment["token_span_end"] == hi
+        assert segment["context_start"] == lo - 8189
+        assert segment["context_bytes"] == segment["context_limit_bytes"] == 16384
+        assert segment["token_in_context"] is segment["context_utf8_lossless"] is True
+        assert segment["context"].encode()[8189:8194] == b"})[e]"
+        assert row["context_bytes_read"] == 16384 and row["read_attempted"] is True
+        assert row["utf8_status"] == "lossless" and "context" not in row
+    assert (
+        segments[0]["context_start"] + segments[0]["context_bytes"] <= segments[1]["context_start"]
+    )
+    assert group["pair_context_gap_bytes"] > 0
+    for key in (
+        "lexical_context_verified",
+        "runtime_binding_established",
+        "mapping_resolved",
+        "definitions_resolved",
+    ):
+        assert group[key] is False
+    root = report["runtime_symbol_key_getter_other_pair_capture"]
+    for key in (
+        "pair_read_attempts",
+        "context_bytes_read",
+        "combined_records_exported",
+        "combined_context_segments_exported",
+        "pair_captured_segment_count",
+    ):
+        assert root[key] == cap[key]
+
+
+def pair_contents(length=50069, *, padding=60000, after=b" " * 40000):
+    return span_contents(length, padding=padding, after=after)
+
+
+@pytest.mark.parametrize("count", [0, 1, 3, 7])
+def test_runtime_pair_requires_exactly_two_and_never_uses_extrema_subset(tmp_path, count):
+    bundle, resources = resources_for(tmp_path)
+    suffix = b" ; ".join([b"})[e]"] * count) + b";" if count else b'})[e]+".css",'
+    write_coquery_archive(resources, tail_contents(suffix))
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["lookup_other_count"] == count
+    assert cap["reason"] == "pair_requires_exactly_two_other"
+    assert cap["pair_eligible"] is False and cap["pair_planned_segment_count"] == 0
+    assert (
+        cap["pair_read_attempts"]
+        == cap["pair_captured_segment_count"]
+        == cap["context_bytes_read"]
+        == 0
+    )
+    assert source["runtime_symbol_key_getter_other_pair_observations"] == []
+    assert all(row["token_span_start"] is None for row in cap["pair_segments"])
+
+
+@pytest.mark.parametrize("length", [10, 100, 32767, 32768, 32769, 50069, 90000])
+def test_runtime_pair_wide_boundary_and_disjoint_independent_caps(tmp_path, length):
+    bundle, resources = resources_for(tmp_path)
+    contents = pair_contents(length)
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["lookup_other_span_bytes"] == length
+    assert cap["lookup_other_span_within_limit"] is (length <= 32768)
+    if length <= 32768:
+        assert cap["reason"] == "pair_requires_wide_span"
+        assert cap["pair_read_attempts"] == cap["context_bytes_read"] == 0
+        assert source["runtime_symbol_key_getter_other_pair_observations"] == []
+    else:
+        [group] = source["runtime_symbol_key_getter_other_pair_observations"]
+        first, second = group["segments"]
+        assert cap["pair_read_attempts"] == cap["pair_decoded_segment_count"] == 2
+        assert cap["pair_captured_segment_count"] == 2 and cap["captured_count"] == 1
+        assert (
+            cap["context_bytes_read"] == sum(s["context_bytes"] for s in group["segments"]) == 32768
+        )
+        assert first["context_start"] + first["context_bytes"] <= second["context_start"]
+        assert group["full_other_span_context_covered"] is False
+        assert (
+            group["pair_context_gap_bytes"]
+            == second["context_start"] - first["context_start"] - first["context_bytes"]
+        )
+        assert (
+            cap["lookup_candidate_span_start"] is cap["key_span_between_opener_and_lookup"] is None
+        )
+        assert (
+            cap["combined_records_exported"] == 1 and cap["combined_context_segments_exported"] == 2
+        )
+        for segment in group["segments"]:
+            assert segment["context_bytes"] <= 16384
+            assert segment["token_in_context"] is True
+
+
+@pytest.mark.parametrize("ending", [b"", b" " * 100, b" " * 8190])
+def test_runtime_pair_second_clip_never_borrows_first_or_unused_bytes(tmp_path, ending):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(resources, pair_contents(after=ending))
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    [group] = source["runtime_symbol_key_getter_other_pair_observations"]
+    first, second = group["segments"]
+    assert first["context_bytes"] == 16384
+    assert second["context_bytes"] == min(16384, 8189 + 5 + 1 + len(ending))
+    assert cap["context_bytes_read"] == first["context_bytes"] + second["context_bytes"] <= 32768
+    assert cap["pair_read_attempts"] == 2
+    assert (
+        second["context_start"] + second["context_bytes"]
+        <= group["entry"]["offset"] + group["entry"]["size"]
+    )
+
+
+@pytest.mark.parametrize("failed_segment", [0, 1])
+@pytest.mark.parametrize("damage", ["invalid", "start", "end"])
+def test_runtime_pair_utf8_failures_are_two_funded_attempts_not_retry_or_partial_export(
+    tmp_path, failed_segment, damage
+):
+    bundle, resources = resources_for(tmp_path)
+    contents = pair_contents()
+    body = contents["candidate.js"]
+    first = body.index(b"})[e]")
+    token = first if failed_segment == 0 else first + 50064
+    at = (
+        token - 100
+        if damage == "invalid"
+        else token - 8190
+        if damage == "start"
+        else token + 5 + 8189
+    )
+    replacement = b"\xff" if damage == "invalid" else "π".encode()
+    body = body[:at] + replacement + body[at + len(replacement) :]
+    marker = b"PRIVATE_FIRST_PAIR_SEGMENT"
+    body = body[: first + 100] + marker + body[first + 100 + len(marker) :]
+    contents["candidate.js"] = body
+    write_coquery_archive(resources, contents)
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    [source] = report["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["reason"] == (
+        "pair_first_context_utf8_unavailable"
+        if failed_segment == 0
+        else "pair_second_context_utf8_unavailable"
+    )
+    assert cap["pair_eligible"] is True and cap["pair_planned_segment_count"] == 2
+    assert cap["pair_read_attempts"] == failed_segment + 1
+    assert cap["pair_decoded_segment_count"] == failed_segment
+    assert (
+        cap["context_bytes_read"]
+        == cap["total_runtime_context_bytes_read"]
+        == (failed_segment + 1) * 16384
+    )
+    assert cap["captured_count"] == cap["pair_captured_segment_count"] == 0
+    assert source["runtime_symbol_key_getter_other_pair_observations"] == []
+    assert "PRIVATE_FIRST_PAIR_SEGMENT" not in json.dumps(report)
+    for i, row in enumerate(cap["pair_segments"]):
+        assert "context" not in row
+        assert row["read_attempted"] is (i <= failed_segment)
+        assert row["context_bytes_read"] == (16384 if i <= failed_segment else 0)
+        assert row["utf8_status"] == (
+            "unavailable"
+            if i == failed_segment
+            else "lossless"
+            if i < failed_segment
+            else "not_attempted"
+        )
+    assert cap["combined_records_exported"] == cap["combined_context_segments_exported"] == 0
+    root = report["runtime_symbol_key_getter_other_pair_capture"]
+    for key in (
+        "pair_read_attempts",
+        "pair_decoded_segment_count",
+        "pair_captured_segment_count",
+        "context_bytes_read",
+    ):
+        assert root[key] == cap[key]
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_runtime_pair_full_classification_required_before_any_segment_read(tmp_path, known):
+    bundle, resources = resources_for(tmp_path)
+    suffix = b" " * 40000 + b'})[e];x=({1:2})[e];y=({3:4})[e]+".c' if known else b'})[e]+".c'
+    write_coquery_archive(resources, tail_contents(suffix))
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["lookup_classification_complete"] is False
+    assert cap["lookup_other_span_complete"] is False
+    assert cap["reason"] == "lookup_scan_or_classification_incomplete"
+    assert cap["pair_planned_segment_count"] == 0 and cap["pair_read_attempts"] == 0
+    assert all(row["token_span_start"] is None for row in cap["pair_segments"])
+
+
+@pytest.mark.parametrize("prior", [0, 14, 15, 16])
+def test_runtime_pair_record_and_segment_accounting_never_hides_second_excerpt(tmp_path, prior):
+    bundle, resources = resources_for(tmp_path)
+    contents = pair_contents()
+    if prior:
+        rpc = min(prior, 14)
+        contents["prior.js"] = b"'plugin/install';" * (rpc // 2) + b"'plugin/installed';" * (
+            rpc - rpc // 2
+        )
+        if prior == 15:
+            contents["prior.js"] += b"var m={fGFs(e,t,n){}};"
+        elif prior == 16:
+            contents["prior.js"] += b"'plugin/install';'plugin/installed';"
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert len(source["references"]) + len(source["module_observations"]) == prior
+    if prior == 16:
+        assert cap["reason"] == "observation_budget"
+        assert cap["pair_read_attempts"] == 0 and cap["lookup_scan_performed"] is False
+        assert cap["combined_records_exported"] == cap["combined_context_segments_exported"] == 16
+    else:
+        assert cap["combined_records_exported"] == prior + 1 <= 16
+        assert cap["combined_context_segments_exported"] == prior + 2 <= 17
+        assert cap["pair_read_attempts"] == cap["pair_captured_segment_count"] == 2
+        assert len(source["runtime_symbol_key_getter_other_pair_observations"]) == 1
+
+
+def test_runtime_pair_global_report_caps_are_256_records_but_257_segments(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents = pair_contents()
+    contents["prior.js"] = (
+        b"'plugin/install';" * 7 + b"'plugin/installed';" * 7 + b"var m={fGFs(e,t,n){}};"
+    )
+    write_coquery_archive(resources, contents, filename="00.asar")
+    for i in range(1, 16):
+        write_coquery_archive(
+            resources,
+            {"prior.js": b"'plugin/install';" * 8 + b"'plugin/installed';" * 8},
+            filename=f"{i:02}.asar",
+        )
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    cap = report["runtime_symbol_key_getter_other_pair_capture"]
+    assert len(report["sources"]) == 16
+    assert cap["combined_records_exported"] == 256
+    assert cap["combined_context_segments_exported"] == 257
+    assert cap["pair_read_attempts"] == cap["pair_captured_segment_count"] == 2
+    assert cap["captured_count"] == 1
+    for source in report["sources"]:
+        current = source["runtime_symbol_key_getter_other_pair_capture"]
+        assert current["combined_records_exported"] <= 16
+        assert current["combined_context_segments_exported"] <= 17
+
+
+def test_runtime_pair_first_clip_does_not_fund_a_larger_second_segment(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(resources, pair_contents(padding=0))
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    [group] = source["runtime_symbol_key_getter_other_pair_observations"]
+    first, second = group["segments"]
+    assert first["context_start"] == group["entry"]["offset"]
+    assert first["context_bytes"] < 16384 and second["context_bytes"] == 16384
+    assert source["runtime_symbol_key_getter_other_pair_capture"]["pair_read_attempts"] == 2
+
+
+@pytest.mark.parametrize("sources", [2, 3])
+@pytest.mark.parametrize("failed_segment", [None, 0, 1])
+def test_runtime_pair_later_global_ambiguity_clears_only_new_group_and_never_reads_again(
+    tmp_path, sources, failed_segment
+):
+    bundle, resources = resources_for(tmp_path)
+    for i in range(sources):
+        contents = pair_contents()
+        if i == 0 and failed_segment is not None:
+            body = contents["candidate.js"]
+            a = body.index(b"})[e]") + (50064 if failed_segment else 0)
+            contents["candidate.js"] = body[: a - 100] + b"\xff" + body[a - 99 :]
+        write_coquery_archive(resources, contents, filename=f"{i}.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    root = report["runtime_symbol_key_getter_other_pair_capture"]
+    attempts = 2 if failed_segment is None else failed_segment + 1
+    decoded = 2 if failed_segment is None else failed_segment
+    assert root["reason"] == "global_entry_ambiguity" and root["pair_eligible"] is False
+    assert root["pair_read_attempts"] == attempts
+    assert root["pair_decoded_segment_count"] == decoded
+    assert root["context_bytes_read"] == attempts * 16384
+    assert root["captured_count"] == root["pair_captured_segment_count"] == 0
+    assert root["combined_records_exported"] == root["combined_context_segments_exported"] == 0
+    for i, source in enumerate(report["sources"]):
+        cap = source["runtime_symbol_key_getter_other_pair_capture"]
+        assert source["runtime_symbol_key_getter_other_pair_observations"] == []
+        assert cap["pair_read_attempts"] == (attempts if i == 0 else 0)
+        for row in cap["pair_segments"]:
+            for key in (
+                "token_span_start",
+                "token_span_end",
+                "context_start",
+                "context_end",
+                "planned_context_bytes",
+            ):
+                assert row[key] is None
+        assert cap["lookup_other_span_start"] is cap["getter_candidate_span_start"] is None
+        assert source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("aliases", [2, 3])
+def test_runtime_pair_logical_aliases_refuse_without_planning_or_path_selection(tmp_path, aliases):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(
+        resources,
+        pair_contents(),
+        aliases={f"alias-{i}.js": "candidate.js" for i in range(aliases - 1)},
+    )
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["reason"] == "ambiguous_entry_range"
+    assert cap["physical_candidate_entries"] == 1 and cap["logical_candidate_entries"] == aliases
+    assert cap["probe_performed"] is False and cap["pair_eligible"] is False
+    assert cap["pair_read_attempts"] == 0
+    assert all(row["token_span_start"] is None for row in cap["pair_segments"])
+
+
+@pytest.mark.parametrize("guard", ["key-span", "member-span", "old-ambiguity"])
+def test_runtime_pair_original_length_and_ambiguity_guards_precede_inventory(tmp_path, guard):
+    bundle, resources = resources_for(tmp_path)
+    contents = pair_contents()
+    if guard == "key-span":
+        contents["candidate.js"] += b";var m={525659:2};"
+    elif guard == "member-span":
+        contents["candidate.js"] += member_runtime_body()
+    else:
+        contents = {"candidate.js": entry_prefix_body(rpc_count=16) + contents["candidate.js"]}
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["reason"] == (
+        "key_span_limit"
+        if guard == "key-span"
+        else "member_span_limit"
+        if guard == "member-span"
+        else "old_ambiguities_required"
+    )
+    assert cap["lookup_scan_performed"] is False and cap["pair_planned_segment_count"] == 0
+    assert cap["pair_read_attempts"] == 0
+
+
+@pytest.mark.parametrize("priority", ["rpc", "modules", "loader", "entry-prefix"])
+def test_runtime_pair_record_exception_never_displaces_prior_observations(tmp_path, priority):
+    bundle, resources = resources_for(tmp_path)
+    base = (
+        entry_prefix_body(rpc_count=16)
+        if priority == "rpc"
+        else public_loader_body(b"{}") + b"var m={P27Z(e,t,n){}};"
+        if priority == "modules"
+        else public_loader_body()
+        if priority == "loader"
+        else entry_prefix_body()
+    )
+    contents = pair_contents()
+    if priority == "loader":
+        contents = tail_contents(
+            b" " * 60000 + b"})[e];" + b" " * 50000 + b"x=({1:2})[e];",
+            before=base,
+            map_body=b"1:2",
+            after=b" " * 60000,
+        )
+    elif priority == "entry-prefix":
+        contents["baseline.js"] = base + b" " * (60000 - len(base))
+    else:
+        contents["candidate.js"] = base + contents["candidate.js"]
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["reason"] == "observation_budget" and cap["budget_omitted"] is True
+    assert cap["lookup_scan_performed"] is False and cap["pair_read_attempts"] == 0
+    assert cap["combined_records_exported"] == cap["combined_context_segments_exported"] == 16
+
+
+@pytest.mark.parametrize("stage", ["broad", "member"])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_runtime_pair_any_spent_old_runtime_read_blocks_both_attempts(tmp_path, stage, invalid):
+    bundle, resources = resources_for(tmp_path)
+    body = (b"\xff" if invalid else b"") + (
+        b"x.__rspack_esm_ids;" if stage == "broad" else member_runtime_body()
+    )
+    write_coquery_archive(resources, {"prior.js": body}, filename="0.asar")
+    write_coquery_archive(resources, pair_contents(), filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    first, last = report["sources"]
+    assert (
+        first["runtime_symbol_capture" if stage == "broad" else "runtime_symbol_member_capture"][
+            "context_bytes_read"
+        ]
+        > 0
+    )
+    cap = last["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["reason"] == "runtime_window_already_read"
+    assert cap["probe_performed"] is False and cap["pair_read_attempts"] == 0
+    assert (
+        report["runtime_symbol_key_getter_other_pair_capture"]["total_runtime_context_bytes_read"]
+        > 0
+    )
+
+
+def test_runtime_pair_separate_prefix_budget_survives_pair_global_discard(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents = pair_contents()
+    prior = entry_prefix_body(rpc_count=14).replace(b"var modules={fGFs(e,t,n){}};", b"")
+    contents["prefix.js"] = prior + b" " * 60000
+    write_coquery_archive(resources, contents, filename="0.asar")
+    write_coquery_archive(resources, pair_contents(), filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    first = report["sources"][0]
+    assert len(first["references"]) == 14 and len(first["entry_prefix_observations"]) == 1
+    assert first["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    cap = first["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["pair_read_attempts"] == 2 and cap["context_bytes_read"] == 32768
+    assert cap["combined_records_exported"] == cap["combined_context_segments_exported"] == 15
+    assert first["runtime_symbol_key_getter_other_pair_observations"] == []
+
+
+def test_runtime_pair_partial_or_earlier_unavailable_map_never_reopens(tmp_path):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    bundle, resources = resources_for(tmp_path)
+    body = pair_contents()["candidate.js"]
+    contents = {f"other-{i}.js": member_runtime_body() for i in range(3)}
+    contents["candidate.js"] = body
+    starts = write_coquery_archive(resources, contents)
+    source = _plugin_source_references(
+        resources,
+        resources / "app.asar",
+        starts["candidate.js"] + body.index(b"})[e]") + 5,
+        runtime_context_policy="pair-v1",
+    )
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["probe_scan_complete"] is False and cap["lookup_scan_performed"] is False
+    assert cap["pair_read_attempts"] == 0 and cap["pair_planned_segment_count"] == 0
+    (resources / "app.asar").unlink()
+    write_coquery_archive(
+        resources, {"candidate.js": entry_prefix_body(rpc_count=16) + body}, filename="0.asar"
+    )
+    write_coquery_archive(
+        resources, {f"other-{i}.js": member_runtime_body() for i in range(3)}, filename="1.asar"
+    )
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    assert (
+        report["runtime_symbol_key_getter_other_pair_capture"]["reason"]
+        == "candidate_map_unavailable"
+    )
+    assert report["runtime_symbol_key_getter_other_pair_capture"]["pair_read_attempts"] == 0
+
+
+def test_runtime_pair_reuses_one_open_map_parse_and_excludes_other_entry_payloads(
+    tmp_path, monkeypatch
+):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    contents = pair_contents()
+    contents["other-0.js"] += b";x=({1:2})[e];y=({3:4})[e];"
+    contents["private.bin"] = b"PRIVATE_PAIR_NONJS })[e];"
+    files, payload = {}, b""
+    for name, body in contents.items():
+        files[name] = {"offset": str(len(payload)), "size": len(body)}
+        payload += body
+    files["nonjs-alias.bin"] = dict(files["candidate.js"])
+    files["unpacked.js"] = {"size": 1, "unpacked": True}
+    files["linked.js"] = {"link": "unpacked.js"}
+    raw = canonical_asar({"files": files}, payload)
+    path = resources / "app.asar"
+    path.write_bytes(raw)
+    original_open, original_map, original_json = Path.open, codex_handoff.mmap.mmap, json.loads
+    opened, mapped, parsed = [], [], []
+
+    def observe_open(target, *args, **kwargs):
+        assert target == path
+        opened.append(target)
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        mapped.append(args[1])
+        return original_map(*args, **kwargs)
+
+    def observe_json(*args, **kwargs):
+        parsed.append(1)
+        return original_json(*args, **kwargs)
+
+    # Forward real filesystem/mmap/parser boundaries; primary pair matching/reads stay real.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        boundary.setattr(codex_handoff.json, "loads", observe_json)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    assert opened == [path] and mapped == [len(raw)] and parsed == [1]
+    [source] = report["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["probe_bytes_searched"] == len(contents["candidate.js"])
+    assert cap["lookup_other_count"] == 2 and cap["pair_read_attempts"] == 2
+    [group] = source["runtime_symbol_key_getter_other_pair_observations"]
+    assert group["entry"]["relative_path"] == "candidate.js"
+    assert "PRIVATE_PAIR_NONJS" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("policy", [None, "key-v1", "member-v1", "getter-v1", "tail-v1", "span-v1"])
+def test_runtime_pair_old_selections_have_no_group_planning_fields_or_family(tmp_path, policy):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(resources, pair_contents())
+    report = bundled_plugin_lifecycle(
+        bundle, **({"runtime_context_policy": policy} if policy else {})
+    )
+    assert "runtime_symbol_key_getter_other_pair_capture" not in report
+    [source] = report["sources"]
+    assert "runtime_symbol_key_getter_other_pair_capture" not in source
+    assert "runtime_symbol_key_getter_other_pair_observations" not in source
+    family = (
+        "runtime_symbol_key_getter_other_span"
+        if policy == "span-v1"
+        else "runtime_symbol_key_getter_tail"
+        if policy == "tail-v1"
+        else "runtime_symbol_key_getter"
+        if policy == "getter-v1"
+        else "runtime_symbol_key_member"
+        if policy == "member-v1"
+        else "runtime_symbol_key"
+    )
+    assert "pair_segments" not in source[family + "_capture"]
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "nonasar", "unsafe", "overlap"])
+def test_runtime_pair_unparsed_sources_keep_work_unperformed_and_no_payload(tmp_path, state):
+    bundle, resources = resources_for(tmp_path)
+    if state == "empty":
+        (resources / "app.asar").write_bytes(b"")
+    elif state == "nonasar":
+        (resources / "app.js").write_bytes(b"PRIVATE_PAIR_NONASAR })[e];")
+    elif state != "missing":
+        files = {"target.js": {"offset": "0", "size": 9}}
+        if state == "unsafe":
+            files = {"../target.js": {"offset": "0", "size": 9}}
+        else:
+            files["other.js"] = {"offset": "1", "size": 8}
+        (resources / "app.asar").write_bytes(canonical_asar({"files": files}, b"p.u=xxxx;"))
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    for cap in [report["runtime_symbol_key_getter_other_pair_capture"]] + [
+        s["runtime_symbol_key_getter_other_pair_capture"] for s in report["sources"]
+    ]:
+        assert len(cap) == 88
+        assert (
+            cap["pair_read_attempts"]
+            == cap["pair_decoded_segment_count"]
+            == cap["pair_captured_segment_count"]
+            == 0
+        )
+        assert len(cap["pair_segments"]) == 2
+        for row in cap["pair_segments"]:
+            assert row["token_span_start"] is row["context_start"] is None
+            assert row["context_bytes_read"] == 0 and row["utf8_status"] == "not_attempted"
+
+
+@pytest.mark.parametrize("policy", ["PAIR-v1", "pair-v2", "UNTRUSTED_PAIR_POLICY"])
+def test_runtime_pair_invalid_policy_rejects_before_io_without_echo(tmp_path, monkeypatch, policy):
+    bundle, _ = resources_for(tmp_path)
+
+    def forbidden_stat(*args, **kwargs):
+        raise AssertionError("Invalid policy must precede filesystem IO")
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "stat", forbidden_stat)
+        with pytest.raises(ValueError, match="^Unsupported runtime context policy$"):
+            bundled_plugin_lifecycle(bundle, runtime_context_policy=policy)
+
+
+def test_runtime_pair_real_map_cap_does_not_plan_partial_entry_or_open_later_source(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    other = member_runtime_body()
+    selected = pair_contents()["candidate.js"]
+    files = {f"other-{i}.js": {"offset": str(i * len(other)), "size": len(other)} for i in range(3)}
+    files["candidate.js"] = {"offset": str(3 * len(other)), "size": BYTE_LIMIT + 256}
+    framed = canonical_asar({"files": files})
+    path = resources / "app.asar"
+    with path.open("wb") as stream:
+        stream.write(framed + other * 3 + selected)
+        stream.seek(BYTE_LIMIT + 1)
+        stream.write(b"PRIVATE_PAIR_AFTER_MAP })[e];")
+        stream.truncate(len(framed) + 3 * len(other) + BYTE_LIMIT + 256)
+    later = resources / "later.asar"
+    write_coquery_archive(resources, pair_contents(), filename=later.name)
+    original_open = Path.open
+
+    def bounded_open(target, *args, **kwargs):
+        assert target != later
+        return original_open(target, *args, **kwargs)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    first, unread = report["sources"]
+    cap = first["runtime_symbol_key_getter_other_pair_capture"]
+    assert first["bytes_scanned"] == BYTE_LIMIT
+    assert cap["probe_bytes_searched"] == BYTE_LIMIT - len(framed) - 3 * len(other)
+    assert cap["probe_scan_complete"] is False and cap["pair_read_attempts"] == 0
+    assert unread["read_status"] == "byte_budget"
+    assert "PRIVATE_PAIR_AFTER_MAP" not in json.dumps(report)
+
+
+def test_runtime_pair_source_cap_does_not_open_seventeenth_candidate(tmp_path, monkeypatch):
+    bundle, resources = resources_for(tmp_path)
+    for i in range(16):
+        write_coquery_archive(
+            resources, {"public.js": b"export const __rspack_esm_ids=[1];"}, filename=f"{i:02}.asar"
+        )
+    later = resources / "16.asar"
+    write_coquery_archive(resources, pair_contents(), filename=later.name)
+    original_open = Path.open
+
+    def bounded_open(target, *args, **kwargs):
+        assert target != later
+        return original_open(target, *args, **kwargs)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")
+    assert report["source_limit_reached"] is True and len(report["sources"]) == 16
+    assert report["runtime_symbol_key_getter_other_pair_capture"]["pair_read_attempts"] == 0
+
+
+def test_runtime_pair_information_only_order_does_not_drop_early_token(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = b"n=({1:2})[e];" + b" " * 40000 + b",525659:1"
+    contents = tail_contents(b" " * 10000 + b"})[e];" + b" " * 40000, map_body=body)
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["key_span_before_other_span"] is False
+    assert cap["lookup_other_count"] == 2 and cap["lookup_other_span_bytes"] > 32768
+    assert cap["lookup_candidate_span_start"] is cap["key_span_between_opener_and_lookup"] is None
+    [group] = source["runtime_symbol_key_getter_other_pair_observations"]
+    assert group["key_span_before_other_span"] is False
+    assert group["segments"][0]["token_span_start"] < cap["key_span_start"]
+    assert group["segments"][1]["token_span_start"] > cap["key_span_end"]
+    assert group["all_other_tokens_covered"] is True
+
+
+def test_runtime_pair_comments_and_strings_are_not_semantic_closers(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    suffix = (
+        b" " * 60000
+        + b"/* })[e]; */"
+        + b" " * 50000
+        + b'"})[e];"'
+        + b'c=({1:2})[e]+".css",'
+        + b" " * 40000
+    )
+    write_coquery_archive(resources, tail_contents(suffix))
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="pair-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_pair_capture"]
+    assert cap["lookup_raw_token_match_count"] == 3
+    assert cap["lookup_known_css_shape_count"] == 1 and cap["lookup_other_count"] == 2
+    assert cap["lookup_classification_byte_checks"] == 9
+    [group] = source["runtime_symbol_key_getter_other_pair_observations"]
+    assert group["lexical_context_verified"] is group["definitions_resolved"] is False
+    assert group["mapping_resolved"] is group["runtime_binding_established"] is False
+    assert group["full_other_span_context_covered"] is False

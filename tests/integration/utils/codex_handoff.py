@@ -51,6 +51,7 @@ _PLUGIN_RUNTIME_GETTER_TOKEN = re.compile(rb"p\.u")
 _PLUGIN_RUNTIME_GETTER_PREFIX = b'p.u=e=>"assets/async/"+e+"."+({'
 _PLUGIN_RUNTIME_GETTER_LOOKUP = re.compile(rb"\}\)\[e\]")
 _PLUGIN_RUNTIME_CSS_CONTINUATION = b'+".css"'
+_PLUGIN_RUNTIME_PAIR_SEGMENT_LIMIT = 16 * 1024
 
 
 def _plugin_runtime_symbol_capture() -> dict:
@@ -602,6 +603,11 @@ def _plugin_runtime_key_state() -> dict:
 
 
 def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
+    if policy == "pair-v1":
+        return (
+            "runtime_symbol_key_getter_other_pair_capture",
+            "runtime_symbol_key_getter_other_pair_observations",
+        )
     if policy == "span-v1":
         return (
             "runtime_symbol_key_getter_other_span_capture",
@@ -620,6 +626,14 @@ def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
 
 def _plugin_runtime_context_capture(policy: str) -> dict:
     capture = _plugin_runtime_key_capture()
+    if policy == "pair-v1":
+        capture.update(
+            context_focus="pair-v1",
+            **_plugin_runtime_getter_capture(),
+            **_plugin_runtime_tail_capture(),
+            **_plugin_runtime_other_span_capture(),
+            **_plugin_runtime_pair_capture(),
+        )
     if policy == "span-v1":
         capture.update(
             context_focus="span-v1",
@@ -880,6 +894,237 @@ def _plugin_runtime_other_span_capture() -> dict:
     }
 
 
+def _plugin_runtime_pair_capture() -> dict:
+    return {
+        "pair_query_kind": "exact_two_wide_other_extrema_segments",
+        "pair_segment_limit_bytes": _PLUGIN_RUNTIME_PAIR_SEGMENT_LIMIT,
+        "pair_segment_count_limit": 2,
+        "pair_read_attempt_limit": 2,
+        "pair_record_slot_cost": 1,
+        "pair_context_segment_cost": 2,
+        "combined_record_limit_per_source": _PLUGIN_REFERENCE_LIMIT,
+        "combined_context_segment_limit_per_source": _PLUGIN_REFERENCE_LIMIT + 1,
+        "pair_eligible": None,
+        "pair_planned_segment_count": None,
+        "pair_read_attempts": 0,
+        "pair_decoded_segment_count": 0,
+        "pair_captured_segment_count": 0,
+        "pair_segments": [
+            {
+                "segment_index": index,
+                "token_span_start": None,
+                "token_span_end": None,
+                "context_start": None,
+                "context_end": None,
+                "planned_context_bytes": None,
+                "context_bytes_read": 0,
+                "read_attempted": False,
+                "utf8_status": "not_attempted",
+            }
+            for index in range(2)
+        ],
+        "combined_records_exported": 0,
+        "combined_context_segments_exported": 0,
+        "pair_context_gap_bytes": None,
+        "record_budget_policy": "pair_entry_group_exception_v1",
+    }
+
+
+def _plugin_runtime_pair_accounting(source: dict) -> None:
+    groups = source["runtime_symbol_key_getter_other_pair_observations"]
+    prior = sum(
+        len(source[key])
+        for key in (
+            "references",
+            "module_observations",
+            "loader_observations",
+            "entry_prefix_observations",
+            "runtime_symbol_observations",
+            "runtime_symbol_member_observations",
+        )
+    )
+    source["runtime_symbol_key_getter_other_pair_capture"].update(
+        combined_records_exported=prior + len(groups),
+        combined_context_segments_exported=prior + sum(len(g["segments"]) for g in groups),
+    )
+
+
+def _plugin_runtime_pair_observe(
+    data: bytes | mmap.mmap, entry: tuple, slots: int, source: dict, state: dict
+) -> None:
+    capture = source["runtime_symbol_key_getter_other_pair_capture"]
+    if capture["lookup_other_count"] != 2:
+        capture["reason"] = "pair_requires_exactly_two_other"
+        return
+    if capture["lookup_other_span_bytes"] <= _PLUGIN_RUNTIME_CONTEXT_LIMIT:
+        capture["reason"] = "pair_requires_wide_span"
+        return
+    if state.get("pair_read_attempts", 0):
+        capture["reason"] = "runtime_window_already_read"
+        return
+    if slots < 1 or _PLUGIN_REFERENCE_LIMIT - slots + 2 > _PLUGIN_REFERENCE_LIMIT + 1:
+        capture.update(reason="pair_observation_budget", budget_omitted=True)
+        return
+    name, entry_start, entry_end = entry
+    first, last = capture["lookup_other_span_start"], capture["lookup_other_span_end"]
+    tokens = ((first, first + 5), (last - 5, last))
+    remaining = _PLUGIN_RUNTIME_PAIR_SEGMENT_LIMIT - 5
+    before = min(_PLUGIN_CONTEXT_SIDE, remaining // 2)
+    after = min(_PLUGIN_CONTEXT_SIDE, remaining - before)
+    plans = tuple(
+        (a, z, max(entry_start, a - before), min(entry_end, len(data), z + after))
+        for a, z in tokens
+    )
+    if any(
+        not (entry_start <= a < z <= min(entry_end, len(data)) and lo <= a < z <= hi)
+        or hi - lo > _PLUGIN_RUNTIME_PAIR_SEGMENT_LIMIT
+        for a, z, lo, hi in plans
+    ):
+        capture["reason"] = "pair_segments_unavailable"
+        return
+    if plans[0][3] > plans[1][2]:
+        capture["reason"] = "pair_segments_not_disjoint"
+        return
+    capture.update(
+        pair_eligible=True,
+        pair_planned_segment_count=2,
+        pair_context_gap_bytes=plans[1][2] - plans[0][3],
+    )
+    for row, (a, z, lo, hi) in zip(capture["pair_segments"], plans, strict=True):
+        row.update(
+            token_span_start=a,
+            token_span_end=z,
+            context_start=lo,
+            context_end=hi,
+            planned_context_bytes=hi - lo,
+        )
+    segments = []
+    for index, (row, (a, z, lo, hi)) in enumerate(
+        zip(capture["pair_segments"], plans, strict=True)
+    ):
+        size = hi - lo
+        capture["pair_read_attempts"] += 1
+        state["pair_read_attempts"] = state.get("pair_read_attempts", 0) + 1
+        capture["context_bytes_read"] += size
+        capture["total_runtime_context_bytes_read"] += size
+        state["context_bytes_read"] += size
+        row.update(read_attempted=True, context_bytes_read=size)
+        try:
+            context = str(memoryview(data)[lo:hi], "utf-8")
+        except UnicodeError:
+            row["utf8_status"] = "unavailable"
+            capture["reason"] = (
+                "pair_first_context_utf8_unavailable"
+                if index == 0
+                else "pair_second_context_utf8_unavailable"
+            )
+            return
+        row["utf8_status"] = "lossless"
+        capture["pair_decoded_segment_count"] += 1
+        segments.append(
+            {
+                "segment_index": index,
+                "token_span_start": a,
+                "token_span_end": z,
+                "context_start": lo,
+                "context_bytes": size,
+                "context_limit_bytes": _PLUGIN_RUNTIME_PAIR_SEGMENT_LIMIT,
+                "context": context,
+                "context_utf8_lossless": True,
+                "context_truncated": lo > entry_start or hi < entry_end,
+                "token_in_context": lo <= a and z <= hi,
+                "getter_candidate_in_context": lo <= capture["getter_candidate_span_start"]
+                and capture["getter_candidate_span_end"] <= hi,
+                "key_span_in_context": lo <= capture["key_span_start"]
+                and capture["key_span_end"] <= hi,
+                "member_span_in_context": lo <= capture["member_span_start"]
+                and capture["member_span_end"] <= hi,
+            }
+        )
+    group = {
+        "status": "unresolved",
+        "reference_kind": "public_p_u_exact_two_other_pair",
+        "chunk_id": 525659,
+        "entry": {
+            "status": "packed_js",
+            "relative_path": name,
+            "offset": entry_start,
+            "size": entry_end - entry_start,
+        },
+        "all_other_tokens_covered": True,
+        "full_other_span_context_covered": False,
+        "pair_context_gap_bytes": capture["pair_context_gap_bytes"],
+        "record_budget_policy": capture["record_budget_policy"],
+        "segments": segments,
+        "lexical_context_verified": False,
+        "runtime_binding_established": False,
+        "mapping_resolved": False,
+        "definitions_resolved": False,
+    }
+    for key in (
+        "getter_candidate_span_start",
+        "getter_candidate_span_end",
+        "prefix_span_start",
+        "prefix_span_end",
+        "key_occurrence_count",
+        "key_span_start",
+        "key_span_end",
+        "member_occurrence_count",
+        "member_span_start",
+        "member_span_end",
+        "lookup_other_count",
+        "lookup_other_span_start",
+        "lookup_other_span_end",
+        "lookup_other_span_bytes",
+        "lookup_other_span_within_limit",
+        "lookup_other_span_complete",
+        "key_span_before_other_span",
+        "lookup_candidate_span_start",
+        "lookup_candidate_span_end",
+        "key_span_between_opener_and_lookup",
+    ):
+        group[key] = capture[key]
+    source["runtime_symbol_key_getter_other_pair_observations"].append(group)
+    capture.update(
+        captured_count=1,
+        pair_captured_segment_count=2,
+        reason="captured_unresolved",
+        truncated=True,
+    )
+
+
+def _plugin_runtime_pair_summary(report: dict, state: dict, capture: dict) -> None:
+    attempted = None
+    for source in report["sources"]:
+        _plugin_runtime_pair_accounting(source)
+        current = source["runtime_symbol_key_getter_other_pair_capture"]
+        for key in (
+            "pair_read_attempts",
+            "pair_decoded_segment_count",
+            "pair_captured_segment_count",
+            "combined_records_exported",
+            "combined_context_segments_exported",
+        ):
+            capture[key] += current[key]
+        if current["pair_eligible"] is not None:
+            capture["pair_eligible"] = bool(capture["pair_eligible"] or current["pair_eligible"])
+        if current["pair_planned_segment_count"] is not None:
+            capture["pair_planned_segment_count"] = max(
+                capture["pair_planned_segment_count"] or 0, current["pair_planned_segment_count"]
+            )
+        if current["pair_planned_segment_count"] == 2:
+            attempted = current
+    if attempted is not None:
+        capture["pair_segments"] = [dict(row) for row in attempted["pair_segments"]]
+    previous = state["candidate_source"]
+    if previous is not None:
+        current = previous["runtime_symbol_key_getter_other_pair_capture"]
+        capture["pair_eligible"] = current["pair_eligible"]
+        capture["pair_context_gap_bytes"] = current["pair_context_gap_bytes"]
+    elif state["physical_candidate_entries"] > 1 or state["logical_candidate_entries"] > 1:
+        capture["pair_eligible"] = False
+
+
 def _plugin_runtime_key_discard(
     state: dict, reason: str, *, runtime_context_policy: str = "key-v1"
 ) -> None:
@@ -898,11 +1143,11 @@ def _plugin_runtime_key_discard(
             truncated=True,
             reason=reason,
         )
-        if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1"):
+        if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1"):
             previous[capture_key].update(
                 getter_candidate_span_start=None, getter_candidate_span_end=None
             )
-        if runtime_context_policy in ("tail-v1", "span-v1"):
+        if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1"):
             previous[capture_key].update(
                 prefix_span_start=None,
                 prefix_span_end=None,
@@ -910,7 +1155,7 @@ def _plugin_runtime_key_discard(
                 lookup_candidate_span_end=None,
                 key_span_between_opener_and_lookup=None,
             )
-        if runtime_context_policy == "span-v1":
+        if runtime_context_policy in ("span-v1", "pair-v1"):
             previous[capture_key].update(
                 lookup_other_span_start=None,
                 lookup_other_span_end=None,
@@ -918,6 +1163,19 @@ def _plugin_runtime_key_discard(
                 lookup_other_span_within_limit=None,
                 key_span_before_other_span=None,
             )
+        if runtime_context_policy == "pair-v1":
+            previous[capture_key].update(
+                pair_eligible=False, pair_captured_segment_count=0, pair_context_gap_bytes=None
+            )
+            for row in previous[capture_key]["pair_segments"]:
+                for key in (
+                    "token_span_start",
+                    "token_span_end",
+                    "context_start",
+                    "context_end",
+                    "planned_context_bytes",
+                ):
+                    row[key] = None
     state["candidate_source"] = None
 
 
@@ -941,6 +1199,8 @@ def _plugin_runtime_key_observe(
     if not index.get("scan_performed"):
         capture["reason"] = source["runtime_symbol_member_capture"]["reason"]
         return
+    if runtime_context_policy == "pair-v1":
+        capture.update(pair_eligible=False, pair_planned_segment_count=0)
     for key in ("key_occurrence_count", "physical_candidate_entries", "logical_candidate_entries"):
         capture[key] = index[key]
         state[key] += index[key]
@@ -992,7 +1252,7 @@ def _plugin_runtime_key_observe(
         capture["reason"] = "key_span_limit"
         return
     focus_start, focus_end = key_start, key_end
-    if runtime_context_policy in ("member-v1", "getter-v1", "tail-v1", "span-v1"):
+    if runtime_context_policy in ("member-v1", "getter-v1", "tail-v1", "span-v1", "pair-v1"):
         focus_start, focus_end = member_start, member_end
         span = focus_end - focus_start
         if span > _PLUGIN_RUNTIME_CONTEXT_LIMIT:
@@ -1012,7 +1272,7 @@ def _plugin_runtime_key_observe(
         capture.update(reason="observation_budget", budget_omitted=True)
         return
     name, entry_start, entry_end = entry
-    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1"):
+    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1"):
         capture.update(_plugin_runtime_getter_probe(data, entry_start, entry_end))
         if capture["getter_candidate_span_start"] is None:
             return
@@ -1037,6 +1297,15 @@ def _plugin_runtime_key_observe(
         focus_start = capture["lookup_other_span_start"]
         focus_end = capture["lookup_other_span_end"]
         span = focus_end - focus_start
+    if runtime_context_policy == "pair-v1":
+        capture.update(
+            _plugin_runtime_tail_probe(
+                data, focus_start, entry_end, key_start, key_end, collect_other_span=True
+            )
+        )
+        if capture["lookup_other_span_complete"]:
+            _plugin_runtime_pair_observe(data, entry, slots, source, state)
+        return
     remaining = _PLUGIN_RUNTIME_CONTEXT_LIMIT - span
     before = min(_PLUGIN_CONTEXT_SIDE, remaining // 2)
     after = min(_PLUGIN_CONTEXT_SIDE, remaining - before)
@@ -1194,7 +1463,7 @@ def _plugin_runtime_key_summary(
         if scanned
         else "not_scanned",
     )
-    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1"):
+    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1"):
         probed = [source for source in sources if source["probe_performed"]]
         capture.update(
             probe_performed=bool(probed),
@@ -1216,7 +1485,7 @@ def _plugin_runtime_key_summary(
         if candidate is not None:
             for key in ("getter_candidate_span_start", "getter_candidate_span_end"):
                 capture[key] = candidate[key]
-    if runtime_context_policy in ("tail-v1", "span-v1"):
+    if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1"):
         for source in sources:
             if source["prefix_check_performed"]:
                 capture["prefix_check_performed"] = True
@@ -1248,7 +1517,7 @@ def _plugin_runtime_key_summary(
                 "key_span_between_opener_and_lookup",
             ):
                 capture[key] = candidate[key]
-    if runtime_context_policy == "span-v1":
+    if runtime_context_policy in ("span-v1", "pair-v1"):
         for source in sources:
             if source["lookup_other_span_complete"] is not None:
                 capture["lookup_other_span_complete"] = (
@@ -1264,6 +1533,8 @@ def _plugin_runtime_key_summary(
                 "key_span_before_other_span",
             ):
                 capture[key] = candidate[key]
+    if runtime_context_policy == "pair-v1":
+        _plugin_runtime_pair_summary(report, state, capture)
     return capture
 
 
@@ -2307,6 +2578,8 @@ def _plugin_source_references(
         report.update(read_status="read", bytes_scanned=limit)
     except (OSError, ValueError):
         pass
+    if runtime_context_policy == "pair-v1":
+        _plugin_runtime_pair_accounting(report)
     return report
 
 
@@ -2314,7 +2587,14 @@ def bundled_plugin_lifecycle(
     bundle: Path, *, resources: Path | None = None, runtime_context_policy: str = "key-v1"
 ) -> dict:
     """Observe public RPC literals without resolving bindings, UI state or readiness."""
-    if runtime_context_policy not in ("key-v1", "member-v1", "getter-v1", "tail-v1", "span-v1"):
+    if runtime_context_policy not in (
+        "key-v1",
+        "member-v1",
+        "getter-v1",
+        "tail-v1",
+        "span-v1",
+        "pair-v1",
+    ):
         raise ValueError("Unsupported runtime context policy")
     capture_key, _ = _plugin_runtime_context_fields(runtime_context_policy)
     prefix_state = _plugin_entry_prefix_state()
@@ -2375,6 +2655,20 @@ def bundled_plugin_lifecycle(
             "getter_context": "not_requested",
             "tail_context": "not_requested",
             "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+        }
+    if runtime_context_policy == "pair-v1":
+        report["runtime_context_selection"] = {
+            "policy": "pair-v1",
+            "key_context": "not_requested",
+            "member_context": "not_requested",
+            "getter_context": "not_requested",
+            "tail_context": "not_requested",
+            "span_context": "not_requested",
+            "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+            "pair_segment_limit_bytes": _PLUGIN_RUNTIME_PAIR_SEGMENT_LIMIT,
+            "pair_segment_count_limit": 2,
+            "pair_read_attempt_limit": 2,
+            "record_budget_policy": "pair_entry_group_exception_v1",
         }
     resources = bundle / "Contents/Resources" if resources is None else resources
     try:

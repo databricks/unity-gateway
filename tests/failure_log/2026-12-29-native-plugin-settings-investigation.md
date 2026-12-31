@@ -613,3 +613,61 @@ all assertions/body retained; other567 current executed cases/source exact.
 No568-byte-prefix claim. New canonical multi/early/32767-32768-32769/UTF8/budget/
 global/privacy/caps/noextraIO cases plus entire existing-selection compatibility
 verify observation policy; no native acceptance claim follows.
+
+
+`pair-v1` explicitly changes resource accounting: at most16 serialized RECORDS
+per source, but up to17 physical context SEGMENTS on the sole pair source.
+A single structured entry group consumes1 record slot and contains2 excerpts;
+this is NOT the unchanged16-excerpt contract. Current15prior(14RPC+1module)+pair
+is16records/17segments. Globally at most1pair; unchanged16sources imply worst-case
+256records/257segments, not256segments. Old modes retain their original caps and
+entire reports/bytes. Native static policy now changes only span-v1->pair-v1.
+
+The final focus intentionally allows TWO distinct funded read/decode attempts,
+<=16384B EACH and actual sum<=32768B, not one window and not retry/fallback.
+Only pair-v1 has new family runtime_symbol_key_getter_other_pair_capture(root/
+source) and source observations. Explicit mode marker declares earlier focuses
+not_requested plus segment/attempt limits and pair_entry_group_exception_v1.
+Fixed88capture fields=70 preserved meanings+18pair/accounting fields; fixed2
+numeric work rows have no payload. captured_count counts GROUPS(0/1), while
+pair_captured_segment_count is0/2; attempts/decodes/actualbytes and exported
+records-vs-segments are separate. Root sums actual source counts, never treats
+per-source17 as a global limit. No hidden two-context grouping.
+
+Same unique validated entry/currentmap and old key+ALLmember LENGTH/read0/
+monotonic/LASTrecordslot/index guards and priorities. Reuse current HEAD/prefix/
+suffix classifier/minmax; require EXACT2OTHER, complete classification and
+fullspan>32768. Other counts or a narrow span refuse; no subset/firstnearest or
+span-mode fallback. Two5B token intervals derive NUMERICALLY from extrema; they
+have no semantic role. Each gets independent balanced16KiB context (8189before,
+8190after5Btoken), entry/map clipped, no rebalance/borrowing/shift. Both windows
+must be disjoint and include complete tokens; gap is NOT context-covered. No
+new grammar/.js filter/matcher/data-byte check/IO/parse/alias rescan/body/filename
+parser or execution. Legacy70 meanings retain wide fullspan fitFALSE, unique
+spans/orderNULL, HEAD unchanged and inherited ambiguous ENTRY ownership only.
+Key ordering remains informational; all flags unresolved/unverified/false.
+
+StrictUTF8 once per segment. Counters increment BEFORE each attempt. Failfirst
+means no second payload read; failsecond discards first decoded text and entire
+group. Neither exports a partial context/entry identity; actual bytes/attempts/
+decodes retained. Only both success commits1group/2segments. Later global entry
+ambiguity clears ONLY new group/identity/spans, retains work/read and never
+reads another pair or reopens an earlier map. Unused bytes do not fund retries
+or another focus. Shared runtime32KiB/old TWOstage meanings/old-prefix separate
+32KiB stay exact; two fixed buffers/metadata change object cardinality, no hard
+heap/RSS/walltime claim.
+
+ENTIRE omitted/explicitkey/member/getter/tail/span reports AND serialized bytes
+remain exact, no pair fields/planning/work in old modes. Native edits ONLY the
+two existing quoted span-v1->pair-v1 VALUES (both7chars/no formatting); reverting
+values recovers whole old AST/bytes/all47 native assertions/outsidevalues and
+remaining7protected hashes. One caller-contract ...one_getter_span_report to
+...one_getter_pair_report rename and expected literal only; all assertions/body
+retained, other635 current cases/source exact, no636-byte-prefix claim. Existing
+protected reader/workflow/assertion changes outside7 remain scope blockers.
+
+New canonical cases cover explicit16records/17segments, both funded attempts,
+first/second UTF8 failures/all-or-nothing export, per-segment clips/gap/count/wide
+requirements, budgets/global/refusal/privacy/realmap caps/noextraIO. They do not
+establish semantic closers, target map/filename/runtime/branch/readiness or native
+acceptance. Actual client pair source remains unobserved until later approval.
