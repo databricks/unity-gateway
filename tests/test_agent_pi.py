@@ -525,6 +525,9 @@ class TestNamedModel:
         ModelServiceEntry("system.ai.no-tools-1", (CHAT,), tool_calling=False),
         ModelServiceEntry("system.ai.tools-1", (CHAT,), tool_calling=True),
         ModelServiceEntry("system.ai.qwen35-122b-a10b", (CHAT,), tool_calling=True),
+        # Open models the gateway also offers on Responses, so Pi sends them there.
+        ModelServiceEntry("system.ai.gemma-3-12b", (CHAT, "openai/v1/responses")),
+        ModelServiceEntry("system.ai.qwen3-next-80b-a3b-instruct", (CHAT, "openai/v1/responses")),
     ]
 
     @pytest.fixture
@@ -719,6 +722,24 @@ class TestNamedModel:
         assert models["models"] == [
             {"id": "system.ai.meta-llama-3-3-70b-instruct", "maxTokens": 8192}
         ]
+
+    @pytest.mark.parametrize(
+        ("model", "tokens"),
+        [("system.ai.gemma-3-12b", 8192), ("system.ai.qwen3-next-80b-a3b-instruct", 10_000)],
+    )
+    def test_an_open_model_on_responses_asks_for_no_more_output_than_the_gateway_allows(
+        self, configured, tmp_path, model, tokens
+    ):
+        assert model in configured("--model", model)["databricks-openai"]
+
+        models = json.loads((tmp_path / "models.json").read_text())["providers"]
+        assert {"id": model, "maxTokens": tokens} in models["databricks-openai"]["models"]
+
+    def test_another_model_on_responses_keeps_pis_own_output_limit(self, configured, tmp_path):
+        configured("--model", "system.ai.grok-4-7")
+
+        models = json.loads((tmp_path / "models.json").read_text())["providers"]
+        assert {"id": "system.ai.grok-4-7"} in models["databricks-openai"]["models"]
 
     def test_a_chat_model_with_known_limits_keeps_them(self, configured, tmp_path):
         configured("--model", "system.ai.qwen35-122b-a10b")

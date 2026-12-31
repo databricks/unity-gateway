@@ -216,9 +216,24 @@ def model_selector(model: str) -> str:
 
 
 # Pi asks for 16,384 output tokens when an entry sets no `maxTokens`. The gateway rejects that for
-# the workspace's open chat models (8,192 for Gemma 3 and Llama, 10,000 for Qwen3 Next), and the
-# listing gives no cap, so a chat model ug has no limits for asks for the smallest of them.
+# these open models on either route (it offers some on Responses too), and its listing gives no
+# cap, so these come from its refusals.
+_SYSTEM_AI_OPEN_MODEL_OUTPUT_TOKENS = {
+    "gemma-3": 8192,
+    "llama-3": 8192,
+    "llama-4": 8192,
+    "qwen3-next": 10_000,
+}
+# Any other chat-only model ug has no limits for asks for the smallest of them.
 _SYSTEM_AI_CHAT_OUTPUT_TOKENS = 8192
+
+
+def _system_ai_output_tokens(model: str, *, chat: bool) -> int | None:
+    """How many output tokens a workspace model ug has no limits for asks for, or None for Pi's."""
+    for family, tokens in _SYSTEM_AI_OPEN_MODEL_OUTPUT_TOKENS.items():
+        if family in model:
+            return tokens
+    return _SYSTEM_AI_CHAT_OUTPUT_TOKENS if chat else None
 
 
 def _model_entry(model: str, *, output_fallback: int | None = None) -> dict:
@@ -240,16 +255,20 @@ def render_overlay(
     gemini_models: list[str],
     chat_models: list[str] | None = None,
     extra_headers: dict[str, str] | None = None,
-    chat_output_fallback: int | None = None,
+    system_ai_output_caps: bool = False,
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for Pi's private agent config.
 
     ``api_key`` is a pi config value, not necessarily a literal bearer: see
     ``build_pi_api_key`` for the `!command` form every provider gets.
-    ``extra_headers`` go on every provider. ``chat_output_fallback`` bounds the output of a chat
-    model ug knows no limits for."""
+    ``extra_headers`` go on every provider. ``system_ai_output_caps`` bounds the output of the
+    workspace's open models to what the gateway accepts."""
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
+
+    def output_cap(model: str, *, chat: bool) -> int | None:
+        return _system_ai_output_tokens(model, chat=chat) if system_ai_output_caps else None
+
     # Pi expands header values that match an env var name. Our UA contains
     # `/` and a space so it can never collide — safe to pass as a literal.
     ua_headers = {"User-Agent": ucode_user_agent(ug_version(), f"pi/{agent_version('pi')}")}
@@ -285,7 +304,9 @@ def render_overlay(
             "apiKey": api_key,
             "authHeader": True,
             "headers": ua_headers,
-            "models": [_model_entry(m) for m in codex_models],
+            "models": [
+                _model_entry(m, output_fallback=output_cap(m, chat=False)) for m in codex_models
+            ],
         }
         keys.append(["providers", "databricks-openai"])
     if gemini_models:
@@ -306,7 +327,9 @@ def render_overlay(
             "authHeader": True,
             "compat": {"supportsStore": False},
             "headers": ua_headers,
-            "models": [_model_entry(m, output_fallback=chat_output_fallback) for m in chat_models],
+            "models": [
+                _model_entry(m, output_fallback=output_cap(m, chat=True)) for m in chat_models
+            ],
         }
         keys.append(["providers", "databricks-chat"])
     overlay: dict = {
@@ -512,7 +535,7 @@ def _workspace_overlay(
         codex_models,
         gemini_models,
         chat_models,
-        chat_output_fallback=_SYSTEM_AI_CHAT_OUTPUT_TOKENS,
+        system_ai_output_caps=True,
     )
 
 
