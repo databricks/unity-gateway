@@ -3776,8 +3776,6 @@ def test_an_unrecorded_test_file_is_weighed_by_its_tests(tmp_path):
     big = tmp_path / "test_big.py"
     big.write_text(
         "import pytest\n"
-        "@pytest.mark.parametrize('case', range(400))\n"
-        "def test_computed(case): pass\n"
         f"@pytest.mark.parametrize('case', {list(range(400))})\n"
         "def test_listed(case): pass\n",
         encoding="utf-8",
@@ -3786,11 +3784,10 @@ def test_an_unrecorded_test_file_is_weighed_by_its_tests(tmp_path):
     # 0.1 seconds per recorded test.
     times = {"files": {"tests/test_recorded.py": [10.0, 100]}, "slow": {}}
     unrecorded = shard.unrecorded_seconds(files, times)
-    # 401 tests: the computed list counts as one case.
-    assert unrecorded == {str(big): pytest.approx(40.1)}
+    assert unrecorded == {str(big): pytest.approx(40.0)}
     plan = shard.plan(files, 24, times, unrecorded)
     owners = [index for index, units in enumerate(plan) for unit in units if unit[1] == str(big)]
-    assert len(owners) == math.ceil(40.1 / shard.CHUNK_SECONDS) == 11
+    assert len(owners) == math.ceil(40.0 / shard.CHUNK_SECONDS) == 10
     assert len(set(owners)) == len(owners)
     # Without an estimate the same file is one 1-second unit on one shard.
     assert sum(unit[1] == str(big) for units in shard.plan(files, 24, times) for unit in units) == 1
@@ -3801,6 +3798,7 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
 
     source = tmp_path / "test_counted.py"
     source.write_text(
+        "import unittest\n"
         "import pytest\n"
         "CASES = [1, 2]\n"
         "def helper(): pass\n"
@@ -3813,8 +3811,11 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "def test_grid(x, y): pass\n"
         "@pytest.mark.parametrize('x', CASES)\n"
         "def test_named(x): pass\n"
-        "@pytest.mark.parametrize('x', range(5))\n"
-        "def test_computed(x): pass\n"
+        "@pytest.fixture(params=['a', 'b', 'c'])\n"
+        "def platform(request): return request.param\n"
+        "def test_on_each_platform(platform): pass\n"
+        "class Legacy(unittest.TestCase):\n"
+        "    def test_legacy(self): pass\n"
         "@pytest.mark.parametrize('z', ['a', 'b'])\n"
         "class TestGroup:\n"
         "    def test_one(self, z): pass\n"
@@ -3825,11 +3826,12 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "    def test_not_collected(self): pass\n",
         encoding="utf-8",
     )
-    # plain 1 + async 1 + three 3 + grid 4 + named 2 + computed 1 + class 2 methods x 2 cases.
-    assert shard.defined_tests(str(source)) == 16
+    # plain 1 + async 1 + three 3 + grid 4 + named 2 + fixture params 3 + TestCase 1
+    # + class 2 methods x 2 cases.
+    assert shard.defined_tests(str(source)) == 19
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
-    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 16
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 19
     assert shard.defined_tests(str(tmp_path / "test_missing.py")) == 0
     (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
     assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0
@@ -5536,12 +5538,13 @@ def test_unit_timing_audit_detects_materially_stale_weights():
         "tests/test_normal.py": [50.0, 50],
         "tests/test_small_change.py": [2.0, 22],
         "tests/test_new.py": [40.0, 40],
-        "tests/test_small_new.py": [1.0, 10],
+        "tests/test_small_new.py": [15.0, 8],
     }
-    # A file missing from the weights counts as zero recorded cases.
+    # A file missing from the weights is stale whatever its size: the planner only estimates it.
     assert stale_file_weights(recorded, measured) == {
         "tests/test_stale.py": (90, 135),
         "tests/test_new.py": (None, 40),
+        "tests/test_small_new.py": (None, 8),
     }
 
 

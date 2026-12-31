@@ -6,9 +6,9 @@ Each artifact holds one shard's JUnit XML and its report from tests/conftest.py:
 owned (slow tests and file chunks) and how many tests each of its files collected. For every OS,
 every unit must be owned exactly once, every test must run in exactly one shard, the tests
 run per file must equal that file's collected count, and both OSes' shards must be present;
-anything else fails this job. A file whose collected cases exceed its recorded count by more
-than ten, counting an unrecorded file as zero, only draws a warning, because stale weights
-skew shard balancing without hiding a lost or repeated test. A retried test weighs what its
+anything else fails this job. A file missing from the weights, or one whose collected cases
+exceed its recorded count by more than ten, only draws a warning, because stale weights skew
+shard balancing without hiding a lost or repeated test. A retried test weighs what its
 last attempt took, not every attempt: a retry is occasional, and summing would let one flaky
 run double a test's weight. The output has tests/unit_test_times.json's shape.
 """
@@ -30,14 +30,15 @@ def nodeid(case: ElementTree.Element) -> str:
 
 
 def stale_file_weights(recorded: dict, measured: dict) -> dict:
-    """``{path: (recorded cases or None, measured cases)}`` for files whose cases grew materially.
+    """``{path: (recorded cases or None, measured cases)}`` for stale file weights.
 
-    A file with no recorded weight counts as zero cases, so a large new file is reported too.
+    A file is stale when it has no recorded weight, which the planner only estimates, or when
+    its cases grew by more than ten.
     """
     stale = {}
     for path, (_, count) in measured.items():
         previous = recorded[path][1] if path in recorded else None
-        if count > (previous or 0) + 10:
+        if previous is None or count > previous + 10:
             stale[path] = (previous, count)
     return stale
 

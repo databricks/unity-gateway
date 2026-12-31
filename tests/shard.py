@@ -58,28 +58,38 @@ def file_of(nodeid: str) -> str:
     return nodeid.split("::", 1)[0]
 
 
-def _parametrize_cases(decorators: list[ast.expr], constants: dict[str, int]) -> int:
-    """How many cases ``parametrize`` decorators make.
+def _case_count(values: ast.expr | None, constants: dict[str, int]) -> int | None:
+    """Length of a literal list, tuple or set, or of a module-level name bound to one."""
+    if isinstance(values, (ast.List, ast.Tuple, ast.Set)):
+        return len(values.elts)
+    if isinstance(values, ast.Name):
+        return constants.get(values.id)
+    return None
 
-    The case list counts when it is a literal or a module-level name bound to one; a computed
-    list counts as one case.
-    """
+
+def _decorator_call(decorator: ast.expr, name: str) -> ast.Call | None:
+    """The decorator as a call to ``...name(...)``, such as ``pytest.mark.parametrize``."""
+    if isinstance(decorator, ast.Call):
+        func = decorator.func
+        if (isinstance(func, ast.Attribute) and func.attr == name) or (
+            isinstance(func, ast.Name) and func.id == name
+        ):
+            return decorator
+    return None
+
+
+def _parametrize_cases(decorators: list[ast.expr], constants: dict[str, int]) -> int:
+    """How many cases ``parametrize`` decorators make; a list it can't size counts as one."""
     cases = 1
     for decorator in decorators:
-        if not (
-            isinstance(decorator, ast.Call)
-            and isinstance(decorator.func, ast.Attribute)
-            and decorator.func.attr == "parametrize"
-        ):
+        call = _decorator_call(decorator, "parametrize")
+        if call is None:
             continue
-        values = decorator.args[1] if len(decorator.args) > 1 else None
-        for keyword in decorator.keywords:
+        values = call.args[1] if len(call.args) > 1 else None
+        for keyword in call.keywords:
             if keyword.arg == "argvalues":
                 values = keyword.value
-        if isinstance(values, (ast.List, ast.Tuple, ast.Set)):
-            cases *= max(len(values.elts), 1)
-        elif isinstance(values, ast.Name) and values.id in constants:
-            cases *= max(constants[values.id], 1)
+        cases *= max(_case_count(values, constants) or 1, 1)
     return cases
 
 
@@ -87,25 +97,53 @@ def _literal_lengths(module: ast.Module) -> dict[str, int]:
     """``{name: length}`` for module-level names assigned a literal list, tuple or set."""
     lengths = {}
     for node in module.body:
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(
-            node.value, (ast.List, ast.Tuple, ast.Set)
-        ):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            length = _case_count(node.value, {})
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
-                if isinstance(target, ast.Name):
-                    lengths[target.id] = len(node.value.elts)
+                if length is not None and isinstance(target, ast.Name):
+                    lengths[target.id] = length
     return lengths
 
 
-def _defined_tests(body: list[ast.stmt], constants: dict[str, int]) -> int:
+def _fixture_params(module: ast.Module, constants: dict[str, int]) -> dict[str, int]:
+    """``{fixture: cases}`` for the module's fixtures with sized ``params``."""
+    params = {}
+    for node in module.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            call = _decorator_call(decorator, "fixture")
+            for keyword in call.keywords if call else []:
+                count = _case_count(keyword.value, constants) if keyword.arg == "params" else None
+                if count:
+                    params[node.name] = count
+    return params
+
+
+def _is_test_class(node: ast.ClassDef) -> bool:
+    """A ``Test`` class, or a ``unittest.TestCase`` subclass, which pytest collects by any name."""
+    bases = [
+        base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
+        for base in node.bases
+    ]
+    return node.name.startswith("Test") or any(base.endswith("TestCase") for base in bases)
+
+
+def _defined_tests(
+    body: list[ast.stmt], constants: dict[str, int], fixtures: dict[str, int]
+) -> int:
     count = 0
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
             "test"
         ):
-            count += _parametrize_cases(node.decorator_list, constants)
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            count += _defined_tests(node.body, constants) * _parametrize_cases(
+            cases = _parametrize_cases(node.decorator_list, constants)
+            for argument in node.args.args:
+                cases *= fixtures.get(argument.arg, 1)
+            count += cases
+        elif isinstance(node, ast.ClassDef) and _is_test_class(node):
+            count += _defined_tests(node.body, constants, fixtures) * _parametrize_cases(
                 node.decorator_list, constants
             )
     return count
@@ -114,14 +152,20 @@ def _defined_tests(body: list[ast.stmt], constants: dict[str, int]) -> int:
 def defined_tests(path: str) -> int:
     """About how many tests the file at repository-relative ``path`` collects, read from its source.
 
-    Counts test functions and ``Test`` class methods, times their ``parametrize`` cases; an
-    unreadable file counts as none. Every shard parses the same source, so all agree.
+    Counts test functions and test class methods, times their ``parametrize`` cases and the
+    ``params`` of fixtures in the same file that they take, when those lists are literals or
+    module-level names bound to literals. It misses cases it can't size from the source
+    (computed lists, inherited methods, fixtures from conftest, ``pytestmark``) and counts
+    tests that ``skipif`` skips on this OS; the audit's stale-weight warning asks for a measured
+    weight either way. An unreadable file counts as none. Every shard parses the same source, so
+    all agree.
     """
     try:
         module = ast.parse((TESTS.parent / path).read_text(encoding="utf-8-sig"))
-        return _defined_tests(module.body, _literal_lengths(module))
     except (OSError, SyntaxError, ValueError, RecursionError):
         return 0
+    constants = _literal_lengths(module)
+    return _defined_tests(module.body, constants, _fixture_params(module, constants))
 
 
 def unrecorded_seconds(files: list[str], times: dict) -> dict[str, float]:
