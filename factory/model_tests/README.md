@@ -151,7 +151,10 @@ Every attempt starts from a fresh home and folder.
   server's `get_image` tool, which takes no arguments and returns a PNG of a 4-digit code, drawn
   with a built-in 5x7 font so the digits are large and plain. The agent has to read the image, so
   the code appears only in the picture. The check passes when the log shows a valid `get_image`
-  call and the final text holds the code. Each try records `image_calls`, the valid calls it made.
+  call and the final text holds the code, or a 4-digit number with one digit wrong: a model that
+  got the image can misread a digit, and a made-up code is that close 0.4% of the time. Each try
+  records `image_calls`, the valid calls it made, and `image_read`, the code it read. A pass on a
+  misread digit puts "read 7446 for 9446 (1 digit off)" in the reason, so drift stays visible.
   The code is new for each try. Pi has no MCP server, so its `image_tool_result` stays `NOT RUN` and
   its reason says so.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
