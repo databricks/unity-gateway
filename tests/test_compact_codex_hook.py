@@ -288,3 +288,11 @@ def test_default_codex_hook_is_unchanged(monkeypatch, tmp_path):
         + orchestrator.active_context(AGENT_CODEX)
     )
     assert json.loads(stdout)["hookSpecificOutput"]["additionalContext"] == context
+
+
+def test_default_codex_context_states_the_spawn_rule_before_the_role_table():
+    # Codex cuts the middle of an oversized hook output; a root that kept only the role table's
+    # "Codex default" column pinned that model and skipped routing (CUJ 4, run 52915164945).
+    context = orchestrator.active_context(AGENT_CODEX)
+    assert context.index(orchestrator.CODEX_SPAWN_MODEL_RULE) < context.index("Codex default")
+    assert orchestrator.CODEX_SPAWN_MODEL_RULE not in orchestrator.active_context(AGENT_CLAUDE)
