@@ -225,6 +225,19 @@ fixtures cover both measured counts, 262,143/262,144/262,145 boundaries and rema
 index refusals. Only policy-specific old refusal inputs/counts migrate; unrelated
 assertions remain. Actual pinned index validity, loader mapping and readiness are
 still unproved; synthetic compatibility checks establish none of those.
+Separate `asar_overlap_diagnostic` is null except at the first existing packed-range
+overlap refusal. It records exactly four endpoint integers (`previous_start/end`,
+`current_start/end`) and one fixed relation: `same_range`, `current_contained`,
+`previous_contained` or `crossing_overlap`. Endpoints are absolute byte offsets
+from the start of the archive, with half-open intervals, using the same existing
+8+header-size+entry-offset coordinates. Only the previous accepted nonempty range
+is tracked, with O(1) extra state. Sorting, the original comparator/raise, empty
+range handling and all prior fields/limits stay unchanged; no extra scan or I/O
+occurs. Exact/contained/crossing ranges still fail, touching/empty ranges retain
+their prior acceptance, and no pair identity/type/name/content is captured. Real
+canonical fixtures cover every relation, sorted-order ties, empty-range tracking,
+first refusal only, null states, bounds/privacy and one existing open/mapping.
+This observation neither admits a range nor resolves actual archive validity.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

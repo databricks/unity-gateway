@@ -2683,6 +2683,21 @@ added. Synthetic archives at both measured counts and below/at/above the new
 boundary verify policy behavior and remaining strict refusals. Actual pinned index
 validity, loader binding, visible setup completion and settings acceptance remain
 unproved.
+When the existing index validator first rejects overlapping packed ranges,
+`source.asar_overlap_diagnostic` adds exactly four endpoint integers plus one
+fixed relation (`same_range`, `current_contained`, `previous_contained` or
+`crossing_overlap`). Coordinates are absolute offsets from the beginning of the
+archive, with half-open ranges, computed by the existing 8+header-size+offset rule.
+Tracking only the previous accepted nonempty range uses O(1) additional state.
+The original sorted comparison and first `entry_overlap` raise stay unchanged;
+no later pair is examined after that refusal. Empty ranges never replace the
+tracked nonempty range, and touching endpoints retain their prior acceptance.
+Unopened/non-ASAR/earlier-refusal/no-overlap cases keep the diagnostic null. No
+name, path, file type, content or extra code context is recorded; no parse, scan
+or I/O is added. All old report fields, limits, loader null/zero refusal results,
+UI flow, baseline, first commands and native acceptance assertions are unchanged.
+A relation is evidence about the first refused declared ranges only; it does not
+establish intentional sharing, a malformed-archive cause, loader mapping or readiness.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

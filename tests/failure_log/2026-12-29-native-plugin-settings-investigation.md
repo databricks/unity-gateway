@@ -133,3 +133,24 @@ exact allowlist; all unrelated assertions remain. Prior reports are compared
 without stripping intended newly admitted census/index/loader/diagnostic changes.
 Actual pinned index validity, loader mapping, visible setup completion, native
 settings repair and acceptance remain unknown.
+
+
+Run 52900256130 completed the normal node walk but refused `entry_overlap` on both
+platforms: Windows 178,845 values/depth31/20,128 index objects visited, Mac
+179,958/depth41/20,291 visited. These visited-object counts are not file totals.
+The existing range comparator is correct for its policy; no offending endpoints
+or relation were captured, no loader scan/excerpt exists, and no cause is inferred.
+A real canonical overlapping-range regression reproduced the missing diagnostic
+before this increment while the original refusal already held. A separate
+`asar_overlap_diagnostic` now records only the first refused pair: four absolute
+archive byte endpoint integers and a fixed same-range/containment/crossing enum.
+Tracking the previous accepted nonempty range adds O(1) state. The original sort,
+comparator, first raise, all old metadata/caps and loader null/zero results remain
+unchanged. Touching/empty ranges retain their acceptance; null applies before the
+range pass, for non-ASAR/unopened sources and when no overlap occurs. No continued
+scan, extra I/O, pair names/types/paths or content are added. Real canonical tests
+cover all relations, sorted ties, empty tracking, first refusal only, unchanged
+acceptance/null states, existing range bounds, privacy and one open/mapping.
+The diagnostic does not admit an overlapping member or establish intentional
+sharing, actual index validity, loader mapping, setup readiness, settings repair
+or native acceptance. No UI/baseline/first-command/assertion/deadline changes occur.

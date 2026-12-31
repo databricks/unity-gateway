@@ -1120,7 +1120,7 @@ def test_asar_preflight_distinguishes_real_file_bounds_from_short_mapped_prefix(
     archive = canonical_asar({"files": {}})
     path.write_bytes(archive)
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 16, access=mmap.ACCESS_READ) as data:
-        entries, metadata, preflight, _validation, _census = _plugin_asar_entries(
+        entries, metadata, preflight, _validation, _census, _overlap = _plugin_asar_entries(
             data, path.stat().st_size
         )
     assert entries == []
@@ -1738,3 +1738,193 @@ def test_newly_admitted_json_still_requires_all_remaining_index_guards(
     assert source["loader_capture"]["scan_performed"] is False
     assert source["loader_observations"] == []
     assert "private" not in json.dumps(report)
+
+
+def packed_range_archive(ranges):
+    header = {
+        "files": {
+            f"private-{index}.bin": {"offset": str(start), "size": end - start}
+            for index, (start, end) in enumerate(ranges)
+        }
+    }
+    payload = b"x" * max((end for _start, end in ranges), default=0)
+    archive = canonical_asar(header, payload)
+    return archive, len(archive) - len(payload)
+
+
+@pytest.mark.parametrize(
+    "ranges,previous,current,relation",
+    [
+        ([(4, 12), (4, 12)], (4, 12), (4, 12), "same_range"),
+        ([(5, 9), (2, 12)], (2, 12), (5, 9), "current_contained"),
+        ([(5, 12), (2, 12)], (2, 12), (5, 12), "current_contained"),
+        ([(3, 12), (3, 7)], (3, 7), (3, 12), "previous_contained"),
+        ([(5, 12), (2, 8)], (2, 8), (5, 12), "crossing_overlap"),
+        ([(0, 8), (4, 4), (5, 10)], (0, 8), (5, 10), "crossing_overlap"),
+    ],
+    ids=[
+        "same-range",
+        "nested",
+        "nested-shared-end",
+        "same-start-growing",
+        "crossing",
+        "empty-between",
+    ],
+)
+def test_overlap_refusal_records_only_numeric_first_pair_with_sorted_relation(
+    tmp_path, ranges, previous, current, relation
+):
+    bundle, resources = resources_for(tmp_path)
+    archive, body_start = packed_range_archive(ranges)
+    (resources / "app.asar").write_bytes(archive)
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"] == {"status": "unresolved", "reason": "entry_overlap"}
+    assert source["asar_validation"]["stage"] == "ranges"
+    assert source["asar_validation"]["schema_check"] == "overlap"
+    assert source["asar_validation"]["census_complete"] is True
+    assert source["asar_validation"]["entries_seen"] == len(ranges) + 1
+    assert source["asar_diagnostic_census"] is None
+    assert source["loader_capture"]["candidate_count"] is None
+    assert source["loader_capture"]["scan_performed"] is False
+    assert source["loader_observations"] == []
+    diagnostic = source["asar_overlap_diagnostic"]
+    assert diagnostic == {
+        "previous_start": body_start + previous[0],
+        "previous_end": body_start + previous[1],
+        "current_start": body_start + current[0],
+        "current_end": body_start + current[1],
+        "relation": relation,
+    }
+    assert all(type(diagnostic[key]) is int for key in diagnostic if key != "relation")
+    assert body_start <= diagnostic["previous_start"] < diagnostic["previous_end"] <= len(archive)
+    assert body_start <= diagnostic["current_start"] < diagnostic["current_end"] <= len(archive)
+    assert "private" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "ranges",
+    [
+        [],
+        [(0, 4), (4, 8)],
+        [(0, 8), (3, 3), (8, 12)],
+        [(0, 0), (0, 4), (4, 4), (4, 8)],
+    ],
+    ids=["empty-index", "touching", "empty-inside", "empty-at-boundaries"],
+)
+def test_empty_and_touching_packed_ranges_stay_accepted_without_overlap_diagnostic(
+    tmp_path, ranges
+):
+    bundle, resources = resources_for(tmp_path)
+    archive, _body_start = packed_range_archive(ranges)
+    (resources / "app.asar").write_bytes(archive)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["asar_validation"]["stage"] == "complete"
+    assert source["asar_overlap_diagnostic"] is None
+
+
+def test_overlap_observation_stops_at_first_original_sorted_refusal(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    archive, body_start = packed_range_archive([(20, 26), (23, 29), (5, 9), (2, 6)])
+    (resources / "app.asar").write_bytes(archive)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"] == {"status": "unresolved", "reason": "entry_overlap"}
+    assert source["asar_validation"]["entries_seen"] == 5
+    assert source["asar_overlap_diagnostic"] == {
+        "previous_start": body_start + 2,
+        "previous_end": body_start + 6,
+        "current_start": body_start + 5,
+        "current_end": body_start + 9,
+        "relation": "crossing_overlap",
+    }
+    assert source["loader_capture"]["scan_performed"] is False
+    assert source["loader_capture"]["candidate_count"] is None
+    assert source["loader_observations"] == []
+
+
+@pytest.mark.parametrize(
+    "state,reason",
+    [
+        ("missing-file", "not_scanned"),
+        ("empty-asar", "not_scanned"),
+        ("standalone-js", None),
+        ("framing", "unsupported_framing"),
+        ("utf8", "header_json"),
+        ("json", "header_json"),
+        ("schema", "header_schema"),
+        ("offset", "entry_offset"),
+        ("range", "entry_range"),
+        ("depth", "depth_limit"),
+        ("nodes", "node_limit"),
+        ("byte-budget", "not_scanned"),
+    ],
+)
+def test_overlap_diagnostic_is_null_before_range_pass_or_without_archive(tmp_path, state, reason):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    _bundle, resources = resources_for(tmp_path)
+    path = resources / ("public.js" if state == "standalone-js" else "app.asar")
+    archive = canonical_asar({"files": {}})
+    if state == "empty-asar":
+        archive = b""
+    elif state == "standalone-js":
+        archive = b"// public source without plugin literals"
+    elif state == "framing":
+        archive = b"\0\0\0\0" + archive[4:]
+    elif state == "utf8":
+        archive = canonical_asar(None, json_bytes=b"\xff")
+    elif state == "json":
+        archive = canonical_asar(None, json_bytes=b"{")
+    elif state == "schema":
+        archive = canonical_asar({"private-key": "private-value"})
+    elif state == "offset":
+        archive = canonical_asar({"files": {"private.bin": {"offset": "01", "size": 1}}}, b"x")
+    elif state == "range":
+        archive = canonical_asar({"files": {"private.bin": {"offset": "0", "size": 2}}}, b"x")
+    elif state == "depth":
+        header = 0
+        for _ in range(66):
+            header = [header]
+        archive = canonical_asar(header)
+    elif state == "nodes":
+        archive = canonical_asar({"files": {}, "private-key": [0] * 262145})
+    if state != "missing-file":
+        path.write_bytes(archive)
+    source = _plugin_source_references(
+        resources, path, 0 if state == "byte-budget" else len(archive)
+    )
+    assert source["asar_overlap_diagnostic"] is None
+    assert source["asar_header"].get("reason") == reason
+    assert "private" not in json.dumps(source)
+
+
+def test_overlap_diagnostic_reuses_single_existing_file_open_and_mapping(tmp_path, monkeypatch):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    archive, body_start = packed_range_archive([(0, 5), (3, 8)])
+    path = resources / "app.asar"
+    path.write_bytes(archive)
+    original_open = Path.open
+    original_map = codex_handoff.mmap.mmap
+    opened, mapped = [], []
+
+    def observe_open(target, *args, **kwargs):
+        opened.append(target)
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        mapped.append(args[1])
+        return original_map(*args, **kwargs)
+
+    # Observe OS resource creation; the real reader and refusal remain the subject.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert opened == [path]
+    assert mapped == [len(archive)]
+    assert source["asar_header"] == {"status": "unresolved", "reason": "entry_overlap"}
+    assert source["asar_overlap_diagnostic"]["previous_start"] == body_start
+    assert source["asar_overlap_diagnostic"]["relation"] == "crossing_overlap"

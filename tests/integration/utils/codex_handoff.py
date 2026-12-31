@@ -83,7 +83,7 @@ def _plugin_asar_diagnostic_census(header, visit_budget: int) -> dict:
 
 def _plugin_asar_entries(
     data: bytes | mmap.mmap, size: int, *, census_budget: dict | None = None
-) -> tuple[list, dict, dict, dict, dict | None]:
+) -> tuple[list, dict, dict, dict, dict | None, dict | None]:
     declared = int.from_bytes(data[4:8], "little") if len(data) >= 8 else None
     preflight = {
         "declared_header_bytes": declared,
@@ -96,6 +96,7 @@ def _plugin_asar_entries(
         "json_parse_attempted": False,
     }
     metadata = {"status": "unresolved", "reason": "header_incomplete"}
+    overlap = None
     validation = {
         "stage": "framing",
         "json_nodes_seen": None,
@@ -318,6 +319,7 @@ def _plugin_asar_entries(
             if offset > _PLUGIN_ASAR_SAFE_INTEGER or not body_start <= start <= end <= size:
                 raise _PluginAsarInvalid("entry_range")
             packed.append((path, start, end))
+        previous_start = body_start
         previous_end = body_start
         validation.update(
             stage="ranges", entry_kind=None, schema_check="overlap", unexpected_field_count=None
@@ -325,8 +327,22 @@ def _plugin_asar_entries(
         for _path, start, end in sorted(packed, key=lambda item: (item[1], item[2])):
             if start != end:
                 if start < previous_end:
+                    overlap = {
+                        "previous_start": previous_start,
+                        "previous_end": previous_end,
+                        "current_start": start,
+                        "current_end": end,
+                        "relation": "same_range"
+                        if start == previous_start and end == previous_end
+                        else "current_contained"
+                        if end <= previous_end
+                        else "previous_contained"
+                        if start == previous_start
+                        else "crossing_overlap",
+                    }
                     raise _PluginAsarInvalid("entry_overlap")
                 previous_end = end
+                previous_start = start
         javascript = [item for item in packed if item[0].endswith(".js")]
         metadata.update(
             status="validated",
@@ -341,7 +357,7 @@ def _plugin_asar_entries(
         validation.update(
             stage="complete", entry_kind=None, schema_check=None, unexpected_field_count=None
         )
-        return javascript, metadata, preflight, validation, None
+        return javascript, metadata, preflight, validation, None, overlap
     except _PluginAsarInvalid as error:
         metadata["reason"] = error.args[0]
         census = None
@@ -355,7 +371,7 @@ def _plugin_asar_entries(
                 header, min(budget["visit_limit"] - budget["visits"], string_size)
             )
             budget["visits"] += census["visits"]
-        return [], metadata, preflight, validation, census
+        return [], metadata, preflight, validation, census, overlap
 
 
 def _plugin_loader_capture() -> dict:
@@ -393,15 +409,17 @@ def _plugin_loader_references(
         "asar_preflight": None,
         "asar_validation": None,
         "asar_diagnostic_census": None,
+        "asar_overlap_diagnostic": None,
     }
     if path.suffix == ".asar":
-        entries, metadata, preflight, validation, census = _plugin_asar_entries(
+        entries, metadata, preflight, validation, census, overlap = _plugin_asar_entries(
             data, size, census_budget=census_budget
         )
         result["asar_header"] = metadata
         result["asar_preflight"] = preflight
         result["asar_validation"] = validation
         result["asar_diagnostic_census"] = census
+        result["asar_overlap_diagnostic"] = overlap
         if metadata["status"] != "validated":
             capture["reason"] = "asar_header_unresolved"
             return result
@@ -662,6 +680,7 @@ def _plugin_source_references(
         "asar_preflight": None,
         "asar_validation": None,
         "asar_diagnostic_census": None,
+        "asar_overlap_diagnostic": None,
     }
     try:
         current = path
