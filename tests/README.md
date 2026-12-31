@@ -432,7 +432,7 @@ No native/UI/baseline/first-command/settings assertion/deadline or product chang
 
 
 `bundled_plugin_lifecycle` now accepts the explicit Python harness keyword
-`runtime_context_policy`, with fixed values `key-v1` (default) and `member-v1`.
+`runtime_context_policy`, with fixed values `key-v1` (default), `member-v1` and `getter-v1`.
 An omitted or explicit `key-v1` preserves the ENTIRE legacy report exactly:
 no policy marker, alternate empty fields, changed counters or replacement window.
 Unknown policies fail before I/O without echoing arbitrary input. This is not an
@@ -464,17 +464,82 @@ priority, alias/global/provisional/unavailable-map refusal and separate old
 entry-prefix32KiB allowance stay unchanged. Unused bytes never fund another read.
 No extra scan, parse, open, map, member access or filename/value parser occurs.
 
-The two native journeys add ONLY a static member-v1 keyword at their existing
+The prior member-focus increment added ONLY a static member-v1 keyword at their existing
 prebaseline observation call, leaving call/artifact count and every native prompt,
 send, single baseline, first command, settings assertion, guard and deadline exact.
 macOS also has the approved whitespace/trailing-comma reflow of that existing
 outer record statement. Entire old journey ASTs recover after removing only the
 keyword; source outside the approved call/record spans and all assertion bodies
 remain byte-identical. Whole-file hashes intentionally change for these two files.
-Current375 component cases/assertions remain a byte-identical prefix. New real
+That member-focus increment kept375 component cases/assertions as a byte-identical prefix. New real
 canonical cases verify default equality, single-window member mode, HMR/spans,
 clipping/UTF-8/no fallback, aliases/global/prior-read/slot/privacy/resource caps and
 one open/map/parse; no native acceptance or resolver/readiness claim follows.
+
+
+Getter-head focus adds explicit `getter-v1` as another final-window alternative.
+Omitted/explicit `key-v1` and explicit `member-v1` retain their entire reports and
+serialized bytes, without getter fields or an added getter query pass. Getter mode
+selects `runtime_symbol_key_getter_capture` (root/source) and source
+`runtime_symbol_key_getter_observations`; the root selection marker declares both
+key/member contexts `not_requested`. No earlier final-focus window is read first.
+The native callers now change only the existing static policy literal from
+`member-v1` to `getter-v1`; restoring that value recovers the entire prior journey
+AST and all bytes outside the two quoted literals. All47 native assertion bodies,
+baseline, commands, settings assertions, guards and deadlines remain unchanged.
+
+The accepted bounded public source showed `import("../"+p.u(e)).then(i,...)` and a
+local namespace installer. It did not show `p.u` initialization/origin, target
+predicate membership, JS filename assembly or association to the earlier target
+map. Immutable public Rspack commit
+`9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8`,
+[`get_chunk_filename.rs` lines456-484](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/get_chunk_filename.rs#L456)
+and [`utils.rs` lines167-218](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/utils.rs#L167),
+supports runtime-global/export/hoisted variations; actual pinned compiler/options
+remain unknown. The proposed direct-assignment spelling is a lexical subset,
+not an observed definition or a claim about the pinned generator.
+
+Only getter mode adds one exact `p.u` matching pass within the same globally
+unique validated physical/logical key/member co-occurrence entry/current map,
+AFTER unchanged key/member-span eligibility, old ambiguity/prior-read and last
+free-slot gates. ASCII identifier boundaries exclude near names and an immediate
+preceding dot. At most64 following ASCII whitespace bytes are skipped; single
+`=` excluding `==`/`=>` is an assignment-HEAD shape, `(` an invocation shape, and
+other forms remain other. Full selected-entry coverage/classification and exactly
+one assignment head are required before a window. Missing/multiple/incomplete
+shapes refuse without selecting first/nearest, expanding scope or falling back.
+Comments/strings/shadowing/Unicode can mimic the shape. Bracket/optional-chain,
+spaced/escaped identifiers, intervening comments, compound/alias/defineProperty,
+exported/hoisted/outside-entry definitions can be omitted. Scoped zero does not
+prove resolver absence or that target525659 takes the import branch.
+
+Getter-only metrics distinguish matcher span (`probe_bytes_searched`) from actual
+manual byte inspections (`classification_byte_checks`): raw exact-token matches,
+including rejected ASCII boundaries, cost work. `raw_token_match_count` equals
+`rejected_boundary_count + token_count`; accepted `token_count` sums the five
+assignment/invocation/other/boundary-unclassified/spacing-limit categories.
+Checks are bounded by68 times RAW matches, never accepted tokens. Span is bounded
+by the selected mapped range/shared256MiB; scalar classification uses O(1) state,
+no source copy, alias rescan, candidate bag, extra parse/open/map or member I/O.
+No hard walltime/heap/RSS promise follows from these work counters.
+
+The single balanced getter-head window uses the SAME total runtime32KiB and
+combined16-slot budget, <=16KiB padding/side, entry/map clipping and one strict
+UTF-8 decode. Old TWO-stage counters and separate entry-prefix32KiB stay exact.
+Unused bytes do not fund a second read; no retry/shift/fallback/reopen occurs.
+Later ambiguity discards only this provisional context/identity/span, retaining
+spent bytes. Numeric key/member spans may lie outside; containment booleans are
+literal bounds only. Status remains unresolved; lexical verification, binding,
+mapping and definitions flags remain false. No getter origin/filename/native
+readiness or settings-preservation acceptance is established.
+
+The only existing component-test migration is the native caller-contract function
+rename from `test_runtime_focus_both_native_callers_explicitly_select_one_member_report`
+to `test_runtime_focus_both_native_callers_explicitly_select_one_getter_report` and
+its expected policy literal. Every other assertion/body remains unchanged;415
+other existing executed cases retain their source. New canonical fixtures cover
+lexical/work boundaries, unique-or-refuse selection, old-mode byte equality,
+shared-read/slot/alias/global/UTF-8/privacy/resource guards and real I/O forwarding.
 
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated

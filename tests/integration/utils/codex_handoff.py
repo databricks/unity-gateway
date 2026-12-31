@@ -47,6 +47,7 @@ _PLUGIN_ENTRY_SELECTOR = re.compile(
 _PLUGIN_RUNTIME_SYMBOL = re.compile(rb"__rspack_esm_ids")
 _PLUGIN_RUNTIME_PRODUCER = b"export const "
 _PLUGIN_RUNTIME_CONTEXT_LIMIT = 32 * 1024
+_PLUGIN_RUNTIME_GETTER_TOKEN = re.compile(rb"p\.u")
 
 
 def _plugin_runtime_symbol_capture() -> dict:
@@ -598,15 +599,129 @@ def _plugin_runtime_key_state() -> dict:
 
 
 def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
+    if policy == "getter-v1":
+        return "runtime_symbol_key_getter_capture", "runtime_symbol_key_getter_observations"
     prefix = "runtime_symbol_key_member" if policy == "member-v1" else "runtime_symbol_key"
     return f"{prefix}_capture", f"{prefix}_observations"
 
 
 def _plugin_runtime_context_capture(policy: str) -> dict:
     capture = _plugin_runtime_key_capture()
+    if policy == "getter-v1":
+        capture.update(context_focus="getter-v1", **_plugin_runtime_getter_capture())
     if policy == "member-v1":
         capture["context_focus"] = "member-v1"
     return capture
+
+
+def _plugin_runtime_getter_capture() -> dict:
+    return {
+        "probe_kind": "exact_p_u_simple_assignment_shape",
+        "probe_performed": False,
+        "probe_bytes_searched": 0,
+        "probe_scan_complete": False,
+        "classification_byte_checks": 0,
+        "raw_token_match_count": None,
+        "rejected_boundary_count": None,
+        "token_count": None,
+        "simple_assignment_count": None,
+        "invocation_count": None,
+        "other_shape_count": None,
+        "boundary_unclassified_count": None,
+        "spacing_limit_count": None,
+        "getter_candidate_span_start": None,
+        "getter_candidate_span_end": None,
+    }
+
+
+def _plugin_runtime_getter_probe(data: bytes | mmap.mmap, start: int, stop: int) -> dict:
+    end = min(stop, len(data))
+    raw = rejected = tokens = assignments = invocations = other = unknown = spacing = checks = 0
+    candidate_start = candidate_end = None
+    identifiers = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$"
+    for match in _PLUGIN_RUNTIME_GETTER_TOKEN.finditer(data, start, end):
+        a, z = match.span()
+        raw += 1
+        if a > start:
+            previous = data[a - 1]
+            checks += 1
+            if previous in identifiers or previous == 46:
+                rejected += 1
+                continue
+        if z == end:
+            tokens += 1
+            if end < stop:
+                unknown += 1
+            else:
+                other += 1
+            continue
+        following = data[z]
+        checks += 1
+        if following in identifiers:
+            rejected += 1
+            continue
+        tokens += 1
+        cursor, spaces = z, 0
+        while following in (9, 10, 13, 32) and spaces < 64:
+            spaces += 1
+            cursor += 1
+            if cursor == end:
+                break
+            following = data[cursor]
+            checks += 1
+        if cursor == end:
+            if end < stop:
+                unknown += 1
+            else:
+                other += 1
+        elif following in (9, 10, 13, 32):
+            spacing += 1
+        elif following == 40:
+            invocations += 1
+        elif following != 61:
+            other += 1
+        elif cursor + 1 == end and end < stop:
+            unknown += 1
+        else:
+            operator_tail = None
+            if cursor + 1 < end:
+                operator_tail = data[cursor + 1]
+                checks += 1
+            if operator_tail in (61, 62):
+                other += 1
+            else:
+                assignments += 1
+                candidate_start = a if assignments == 1 else None
+                candidate_end = cursor + 1 if assignments == 1 else None
+    complete = end == stop
+    classified = complete and not unknown and not spacing
+    if not classified or assignments != 1:
+        candidate_start = candidate_end = None
+    return {
+        "probe_performed": True,
+        "probe_bytes_searched": end - start,
+        "probe_scan_complete": complete,
+        "classification_byte_checks": checks,
+        "raw_token_match_count": raw,
+        "rejected_boundary_count": rejected,
+        "token_count": tokens,
+        "simple_assignment_count": assignments,
+        "invocation_count": invocations,
+        "other_shape_count": other,
+        "boundary_unclassified_count": unknown,
+        "spacing_limit_count": spacing,
+        "getter_candidate_span_start": candidate_start,
+        "getter_candidate_span_end": candidate_end,
+        "reason": "probe_partial_or_classification_incomplete"
+        if not classified
+        else "p_u_token_absent_in_selected_entry"
+        if not tokens
+        else "simple_assignment_absent_in_selected_entry"
+        if not assignments
+        else "simple_assignment_ambiguous"
+        if assignments > 1
+        else "probe_candidate_unresolved",
+    }
 
 
 def _plugin_runtime_key_discard(
@@ -627,6 +742,10 @@ def _plugin_runtime_key_discard(
             truncated=True,
             reason=reason,
         )
+        if runtime_context_policy == "getter-v1":
+            previous[capture_key].update(
+                getter_candidate_span_start=None, getter_candidate_span_end=None
+            )
     state["candidate_source"] = None
 
 
@@ -701,7 +820,7 @@ def _plugin_runtime_key_observe(
         capture["reason"] = "key_span_limit"
         return
     focus_start, focus_end = key_start, key_end
-    if runtime_context_policy == "member-v1":
+    if runtime_context_policy in ("member-v1", "getter-v1"):
         focus_start, focus_end = member_start, member_end
         span = focus_end - focus_start
         if span > _PLUGIN_RUNTIME_CONTEXT_LIMIT:
@@ -721,6 +840,13 @@ def _plugin_runtime_key_observe(
         capture.update(reason="observation_budget", budget_omitted=True)
         return
     name, entry_start, entry_end = entry
+    if runtime_context_policy == "getter-v1":
+        capture.update(_plugin_runtime_getter_probe(data, entry_start, entry_end))
+        if capture["getter_candidate_span_start"] is None:
+            return
+        focus_start = capture["getter_candidate_span_start"]
+        focus_end = capture["getter_candidate_span_end"]
+        span = focus_end - focus_start
     remaining = _PLUGIN_RUNTIME_CONTEXT_LIMIT - span
     before = min(_PLUGIN_CONTEXT_SIDE, remaining // 2)
     after = min(_PLUGIN_CONTEXT_SIDE, remaining - before)
@@ -736,7 +862,9 @@ def _plugin_runtime_key_observe(
         return
     observation = {
         "status": "unresolved",
-        "reference_kind": "public_key_selected_member_context"
+        "reference_kind": "public_p_u_assignment_candidate"
+        if runtime_context_policy == "getter-v1"
+        else "public_key_selected_member_context"
         if runtime_context_policy == "member-v1"
         else "public_chunk_key_member_cooccurrence",
         "chunk_id": 525659,
@@ -766,6 +894,13 @@ def _plugin_runtime_key_observe(
     }
     if runtime_context_policy == "member-v1":
         observation["key_span_in_context"] = start <= key_start and key_end <= end
+    if runtime_context_policy == "getter-v1":
+        observation.update(
+            key_span_in_context=start <= key_start and key_end <= end,
+            getter_candidate_span_start=focus_start,
+            getter_candidate_span_end=focus_end,
+            getter_candidate_in_context=start <= focus_start and focus_end <= end,
+        )
     source[observations_key].append(observation)
     capture.update(
         captured_count=1,
@@ -829,6 +964,28 @@ def _plugin_runtime_key_summary(
         if scanned
         else "not_scanned",
     )
+    if runtime_context_policy == "getter-v1":
+        probed = [source for source in sources if source["probe_performed"]]
+        capture.update(
+            probe_performed=bool(probed),
+            probe_scan_complete=bool(probed) and all(s["probe_scan_complete"] for s in probed),
+        )
+        for key in ("probe_bytes_searched", "classification_byte_checks"):
+            capture[key] = sum(source[key] for source in probed)
+        for key in (
+            "raw_token_match_count",
+            "rejected_boundary_count",
+            "token_count",
+            "simple_assignment_count",
+            "invocation_count",
+            "other_shape_count",
+            "boundary_unclassified_count",
+            "spacing_limit_count",
+        ):
+            capture[key] = sum(source[key] for source in probed) if probed else None
+        if candidate is not None:
+            for key in ("getter_candidate_span_start", "getter_candidate_span_end"):
+                capture[key] = candidate[key]
     return capture
 
 
@@ -1879,7 +2036,7 @@ def bundled_plugin_lifecycle(
     bundle: Path, *, resources: Path | None = None, runtime_context_policy: str = "key-v1"
 ) -> dict:
     """Observe public RPC literals without resolving bindings, UI state or readiness."""
-    if runtime_context_policy not in ("key-v1", "member-v1"):
+    if runtime_context_policy not in ("key-v1", "member-v1", "getter-v1"):
         raise ValueError("Unsupported runtime context policy")
     capture_key, _ = _plugin_runtime_context_fields(runtime_context_policy)
     prefix_state = _plugin_entry_prefix_state()
@@ -1915,6 +2072,13 @@ def bundled_plugin_lifecycle(
         report["runtime_context_selection"] = {
             "policy": "member-v1",
             "key_context": "not_requested",
+            "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+        }
+    if runtime_context_policy == "getter-v1":
+        report["runtime_context_selection"] = {
+            "policy": "getter-v1",
+            "key_context": "not_requested",
+            "member_context": "not_requested",
             "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
         }
     resources = bundle / "Contents/Resources" if resources is None else resources
