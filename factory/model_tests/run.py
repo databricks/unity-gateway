@@ -101,6 +101,15 @@ MULTI_TURN_TASK = (
     "token. Call `next_clue` again with each clue it returns, one call at a time, until it returns "
     "the token. Then reply with only the token."
 )
+# `streaming` asks for an answer long enough to arrive in many pieces. The final message must hold
+# every number in order, and the stop reason the harness reports, if it reports one, must be a
+# normal end, so a cut-off or misread end of stream fails.
+STREAMING = "streaming"
+STREAM_COUNT = 300
+STREAMING_TASK = (
+    f"Reply with the whole numbers from 1 to {STREAM_COUNT} in order, separated by single spaces, "
+    "and nothing else. Don't use any tools."
+)
 # The opt-in `deferred_tool` check: an agent that loads some tools only on request, through tool
 # search, must find one and use it. Claude Code defers NotebookEdit.
 DEFERRED_TOOL = "deferred_tool"
@@ -566,19 +575,26 @@ def event_text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def json_events(output: str) -> list[dict]:
+    """The JSON objects among an agent's output lines, in order."""
+    events = []
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
 def read_events(output: str, rules: list[dict]) -> list[str]:
     """The text each rule selects from an agent's JSON lines, in order.
 
     A rule is `{"where": {path: value, ...}, "text": path}`; see README.md.
     """
     texts = []
-    for line in output.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
+    for event in json_events(output):
         for rule in rules:
             if all(event_value(event, path) == want for path, want in rule["where"].items()):
                 texts.append(event_text(event_value(event, rule["text"])))
@@ -851,6 +867,35 @@ def answered(output: str, rules: list[dict], answer: str = "canberra") -> bool:
     """Whether the agent's final message, not an earlier one or an error, gives the answer."""
     messages = read_events(output, rules)
     return bool(messages) and answer.lower() in messages[-1].lower()
+
+
+def counted_to(output: str, rules: list[dict]) -> int:
+    """The longest run 1, 2, 3, ... in the final message, so a preamble doesn't count against it."""
+    messages = read_events(output, rules)
+    best = run = 0
+    for number in map(int, re.findall(r"\d+", messages[-1] if messages else "")):
+        run = run + 1 if number == run + 1 else int(number == 1)
+        best = max(best, run)
+    return best
+
+
+def stop_reason(output: str, spec: dict) -> str | None:
+    """The stop reason the harness reported last, by its `stop` rule; None if it reported none."""
+    rule = spec.get("stop")
+    reasons = [
+        event_value(event, rule["reason"])
+        for event in json_events(output)
+        if rule and all(event_value(event, path) == want for path, want in rule["where"].items())
+    ]
+    reasons = [reason for reason in reasons if isinstance(reason, str)]
+    return reasons[-1] if reasons else None
+
+
+def normal_stop(output: str, spec: dict) -> bool:
+    """Whether the turn ended normally by the harness's `stop` rule. Only a harness without a rule
+    passes without a reason: with one, a missing terminal event is a lost end, not a normal one."""
+    rule = spec.get("stop")
+    return not rule or stop_reason(output, spec) in rule["normal"]
 
 
 def fixed(work: Path) -> bool:
@@ -1250,6 +1295,7 @@ class Runner:
                 "prompt": [],
                 "tool_call": [],
                 MULTI_TURN: [],
+                STREAMING: [],
                 **({DEFERRED_TOOL: []} if self.deferred_tool else {}),
             },
             "reported_models": [],
@@ -1274,7 +1320,7 @@ class Runner:
         if row["checks"]["prompt"] == "PASS":
             # `right_model` stays unverified here; the reason says so. A later check that fails
             # makes the pair `PARTIAL`; otherwise one that couldn't be tested leaves it `NOT RUN`.
-            later = [row["checks"]["tool_call"]]
+            later = [row["checks"][STREAMING], row["checks"]["tool_call"]]
             if self.spec.get("tool_server"):
                 later.append(row["checks"][MULTI_TURN])
             if self.deferred_tool:
@@ -1350,7 +1396,8 @@ class Runner:
                 )
             return
         task = TOOL_TASK if self.spec.get("tool_server") else TASK
-        problems = [self._check("tool_call", task, model, row)]
+        problems = [self._check(STREAMING, STREAMING_TASK, model, row)]
+        problems.append(self._check("tool_call", task, model, row))
         if self.spec.get("tool_server"):
             problems.append(self._check(MULTI_TURN, MULTI_TURN_TASK, model, row))
         else:
@@ -1464,6 +1511,7 @@ class Runner:
             names = {*row["reported_models"], *self.reported_models(home)}
             row["reported_models"] = sorted(names)
             searched = check == DEFERRED_TOOL and used_tool_search(home)
+            counted = counted_to(output, self.spec["answers"]) if check == STREAMING else 0
         finally:
             shutil.rmtree(root, ignore_errors=True)  # Agent configs can hold a token.
         attempt = {
@@ -1474,6 +1522,8 @@ class Runner:
             **({"tool_search": searched} if check == DEFERRED_TOOL else {}),
             **({"test_tools": used} if used else {}),
             **({"clue_hops": hops} if hops is not None else {}),
+            # None when the harness doesn't report one.
+            **({"stop_reason": stop_reason(output, self.spec)} if check == STREAMING else {}),
         }
         if kind:
             if kind in {*UNTESTED, NOT_OFFERED}:
@@ -1495,6 +1545,21 @@ class Runner:
                     else "The agent passed every clue to next_clue, but its final message didn't "
                     "give the token."
                 )
+            ended_badly = ended_in_error(output, self.spec)
+            if check == STREAMING and kind == "wrong result" and finished and not ended_badly:
+                # A turn that ended in an error keeps it: it says more than the count or the stop.
+                normal = self.spec.get("stop", {}).get("normal", [])
+                if counted < STREAM_COUNT:
+                    attempt["error"] = (
+                        f"The final message counted from 1 to {counted} of {STREAM_COUNT}."
+                    )
+                elif normal:
+                    reason = attempt["stop_reason"]
+                    reported = "no stop reason" if reason is None else f"the stop reason {reason!r}"
+                    attempt["error"] = (
+                        f"The answer was whole, but the harness reported {reported}, not "
+                        f"{' or '.join(map(repr, normal))}."
+                    )
         return attempt
 
     def add_tool_server(self, home: Path, case_id: str, work: Path, server: TestServer) -> str:
@@ -1567,6 +1632,10 @@ class Runner:
                         and (not server or all(used_test_tools(server.word, server.log).values()))
                     ),
                     MULTI_TURN: lambda: walked_clues(server, out),
+                    STREAMING: lambda: (
+                        counted_to(out, self.spec["answers"]) >= STREAM_COUNT
+                        and normal_stop(out, self.spec)
+                    ),
                     DEFERRED_TOOL: lambda: notebook_edited(work),
                 }
                 judge = judges.get(check, lambda: answered(out, self.spec["answers"]))
@@ -1728,7 +1797,7 @@ def summary(rows: list[dict]) -> str:
         for check, title in ((BLOCKED_CHECK, "Blocked prompt"), (DEFERRED_TOOL, "Deferred tool"))
         if any(check in row["checks"] for row in rows)
     ]
-    head = ["Model", "Status", "Prompt", "Tool call", "Multi-turn"]
+    head = ["Model", "Status", "Prompt", "Tool call", "Multi-turn", "Streaming"]
     head += [*(title for _, title in extras), "Reason"]
     lines = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for row in rows:
@@ -1739,6 +1808,7 @@ def summary(rows: list[dict]) -> str:
             checks["prompt"],
             checks["tool_call"],
             checks.get(MULTI_TURN, "NOT RUN"),
+            checks.get(STREAMING, "NOT RUN"),
             *(checks.get(check, "NOT RUN") for check, _ in extras),
             row["reason"],
         ]

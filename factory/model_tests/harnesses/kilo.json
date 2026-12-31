@@ -6,6 +6,7 @@
   "env": {"KILO_DISABLE_AUTOUPDATE": "1"},
   "not_offered": "Kilo model '{model}' is not configured",
   "answers": [{"where": {"type": "text"}, "text": "part.text"}],
+  "stop": {"where": {"type": "step_finish"}, "reason": "part.reason", "normal": ["stop"]},
   "errors": [
     {"where": {"type": "error"}, "text": "error"},
     {"where": {"type": "error"}, "text": "error.data.message"},
