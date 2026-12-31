@@ -135,9 +135,10 @@ aren't listed. `ug pi --model system.ai.<name>` also accepts any other live chat
 launch only. ug refuses one it won't serve before Pi starts: a model the gateway says can't call
 tools or that offers no chat API, and any image-generation or embedding model by its name. A name
 ug doesn't find in the workspace's model list goes to Pi, which reports it as not found if it isn't
-there. Those other models ask for at most 8,192 output tokens, the gateway's cap for its open
-models, unless ug knows a model's own limit. `ug pi` stops if the workspace has no Claude, GPT,
-Gemini, Kimi, GLM or DeepSeek model, even when you name another live model.
+there. Gemma 3, Llama and Qwen3 Next ask for no more output tokens than the gateway allows them,
+and another chat-only model ug has no limits for asks for at most 8,192. `ug pi` stops if the
+workspace has no Claude, GPT, Gemini, Kimi, GLM or DeepSeek model, even when you name another live
+model.
 
 When the managed config sets Pi's legacy `models` key, Pi offers every model in that list that it can
 use, including several Claude models of one family, and no others. `--model` can't add another:
