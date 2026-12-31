@@ -160,6 +160,14 @@ link/containment refusal, missing/unreadable sources, balanced reference limits,
 and source/context/shared-byte caps. Capture remains unresolved even when both
 literals are present; it establishes no UI control, callsite binding or readiness.
 It leaves executable-selection diagnostics and all native journey assertions unchanged.
+The same report additionally observes only exact compiled factory definitions for
+`P27Z` (public onboarding content) and `fGFs` (announcement scheduling). RPC
+captures keep priority within a combined limit of 16 observations per source;
+modules get at most one slot each from the remainder. Real-file cases cover
+factory/import/call distinctions, duplicate definitions, full RPC-budget refusal,
+UTF-8 offsets and following-context/source/byte limits. Duplicate definitions are
+counted without selecting a binding. Missing, incomplete and omitted evidence
+stays explicit; both module summaries and observations remain unresolved.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

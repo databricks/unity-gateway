@@ -2600,6 +2600,16 @@ always reports unresolved definitions; transport references alone establish no
 visible setup step or global readiness barrier. It changes no UI action, setup
 gate, baseline, command, settings comparison or acceptance requirement. Local
 file tests validate capture boundaries, not pinned native UI readiness.
+The plugin report also targets only public compiled factory headers
+`P27Z(e,t,n){` and `fGFs(e,t,n){`, grounded in the captured onboarding and
+announcement imports. These observations reuse the same mapped bytes and shared
+scan budget, with at most 32 KiB following the short ASCII header. Existing RPC
+references and contexts keep priority and remain unchanged; module observations
+use at most one remaining slot per module under the same combined 16-observation
+limit per source. Duplicate definitions are counted and left uncaptured within a
+source; cross-source duplicates are also explicit. Absent-in-scan, incomplete,
+budget-omitted and context-truncated states never imply a resolved definition,
+visible setup completion or readiness. No journey call or action changes.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

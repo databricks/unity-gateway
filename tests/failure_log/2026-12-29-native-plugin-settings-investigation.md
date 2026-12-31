@@ -28,3 +28,15 @@ context/shared-byte limits and refusal to read linked or external files. This
 adds no UI action or readiness predicate and changes neither the single settings
 baseline nor either strict byte comparison. Native collection and any supported
 visible setup criterion still require later evidence; the investigation stays open.
+
+December 31 follow-up: run 52869655100 captured a public announcement path that
+can dismiss before background plugin installation, plus a path that waits for
+only one selected plugin while other installs continue separately. Neither is
+an all-plugin readiness criterion or proof of the settings writer. The same
+bounded report now observes only source-backed `P27Z` and `fGFs` factory
+definitions to resolve the missing onboarding/announcement scheduling code.
+Existing RPC evidence keeps priority under the unchanged combined per-source
+observation cap. Definitions remain unresolved, duplicate and omitted evidence
+is explicit, and no setup/baseline/action/assertion change is made. Local real-file
+checks establish observation boundaries only; pinned collection and settings
+acceptance remain pending.

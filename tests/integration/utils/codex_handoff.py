@@ -25,6 +25,78 @@ _PLUGIN_REFERENCE_LIMIT = 16
 _PLUGIN_BYTE_LIMIT = 256 * 1024 * 1024
 _PLUGIN_CONTEXT_SIDE = 16 * 1024
 _PLUGIN_DISCOVERY_LIMIT = 20_000
+_PLUGIN_MODULES = ("P27Z", "fGFs")
+_PLUGIN_MODULE_DEFINITION = re.compile(rb"(?<=[{},])(?P<module>P27Z|fGFs)\(e,t,n\)\{")
+_PLUGIN_MODULE_CONTEXT_AFTER = 32 * 1024
+
+
+def _plugin_module_capture() -> dict:
+    return {
+        "status": "unresolved",
+        "definitions_resolved": False,
+        "requested_modules": list(_PLUGIN_MODULES),
+        "definition_counts": dict.fromkeys(_PLUGIN_MODULES, 0),
+        "captured_modules": [],
+        "uncaptured_modules": list(_PLUGIN_MODULES),
+        "duplicate_modules": [],
+        "budget_omitted_modules": [],
+        "omitted_definition_counts": dict.fromkeys(_PLUGIN_MODULES, 0),
+        "absent_in_scanned_bytes": [],
+        "scan_performed": False,
+        "scan_complete": False,
+        "truncated": True,
+    }
+
+
+def _plugin_module_references(data: bytes | mmap.mmap, size: int, slots: int) -> tuple[list, dict]:
+    capture = _plugin_module_capture()
+    counts = capture["definition_counts"]
+    first = {}
+    for match in _PLUGIN_MODULE_DEFINITION.finditer(data):
+        module = match["module"].decode("ascii")
+        counts[module] += 1
+        if counts[module] == 1:
+            first[module] = (match.start("module"), match.end())
+    observations = []
+    for module in _PLUGIN_MODULES:
+        if counts[module] != 1:
+            continue
+        if len(observations) == slots:
+            capture["budget_omitted_modules"].append(module)
+            continue
+        start, header_end = first[module]
+        end = min(len(data), header_end + _PLUGIN_MODULE_CONTEXT_AFTER)
+        observations.append(
+            {
+                "module_id": module,
+                "reference_kind": "public_module_observation",
+                "offset": start,
+                "context_start": start,
+                "context_bytes": end - start,
+                "context": data[start:end].decode("utf-8", errors="replace"),
+                "definition_signature": data[start:header_end].decode("ascii"),
+                "context_truncated": end < size,
+                "definitions_resolved": False,
+            }
+        )
+    captured = {item["module_id"] for item in observations}
+    capture.update(
+        captured_modules=sorted(captured),
+        uncaptured_modules=sorted(set(_PLUGIN_MODULES) - captured),
+        duplicate_modules=[module for module in _PLUGIN_MODULES if counts[module] > 1],
+        omitted_definition_counts={
+            module: counts[module] - int(module in captured) for module in _PLUGIN_MODULES
+        },
+        absent_in_scanned_bytes=[module for module in _PLUGIN_MODULES if counts[module] == 0],
+        scan_performed=True,
+        scan_complete=len(data) == size,
+        truncated=bool(
+            len(data) < size
+            or any(counts[module] > int(module in captured) for module in _PLUGIN_MODULES)
+            or any(item["context_truncated"] for item in observations)
+        ),
+    )
+    return observations, capture
 
 
 def _plugin_linked(path: Path) -> bool:
@@ -73,6 +145,8 @@ def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> 
         "references": [],
         "literal_counts": dict.fromkeys(_PLUGIN_RPC_ANCHORS, 0),
         "references_omitted": False,
+        "module_observations": [],
+        "module_capture": _plugin_module_capture(),
     }
     try:
         current = path
@@ -127,6 +201,18 @@ def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> 
                                 "definitions_resolved": False,
                             }
                         )
+                    report["module_observations"], report["module_capture"] = (
+                        _plugin_module_references(
+                            data,
+                            info.st_size,
+                            _PLUGIN_REFERENCE_LIMIT
+                            - sum(len(items) for items in references.values()),
+                        )
+                    )
+        else:
+            report["module_observations"], report["module_capture"] = _plugin_module_references(
+                b"", info.st_size, _PLUGIN_REFERENCE_LIMIT
+            )
         report["references"] = sorted(
             [item for items in references.values() for item in items],
             key=lambda item: item["offset"],
@@ -153,6 +239,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         "linked_entries_skipped": 0,
         "discovery_errors": 0,
         "truncated": False,
+        "module_capture": _plugin_module_capture(),
     }
     resources = bundle / "Contents/Resources" if resources is None else resources
     try:
@@ -212,6 +299,40 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
             or any(ref["context_truncated"] for ref in source["references"])
             for source in report["sources"]
         )
+    )
+    capture = report["module_capture"]
+    sources = [source["module_capture"] for source in report["sources"]]
+    counts = {
+        module: sum(source["definition_counts"][module] for source in sources)
+        for module in _PLUGIN_MODULES
+    }
+    captured = {module for source in sources for module in source["captured_modules"]}
+    complete = bool(
+        report["resource_status"] == "available"
+        and not report["source_limit_reached"]
+        and not report["discovery_truncated"]
+        and not report["linked_entries_skipped"]
+        and not report["discovery_errors"]
+        and all(source["scan_complete"] for source in sources)
+    )
+    capture.update(
+        definition_counts=counts,
+        captured_modules=sorted(captured),
+        uncaptured_modules=sorted(set(_PLUGIN_MODULES) - captured),
+        duplicate_modules=[module for module in _PLUGIN_MODULES if counts[module] > 1],
+        budget_omitted_modules=sorted(
+            {module for source in sources for module in source["budget_omitted_modules"]}
+        ),
+        omitted_definition_counts={
+            module: sum(source["omitted_definition_counts"][module] for source in sources)
+            for module in _PLUGIN_MODULES
+        },
+        absent_in_scanned_bytes=[module for module in _PLUGIN_MODULES if counts[module] == 0]
+        if any(source["scan_performed"] for source in sources)
+        else [],
+        scan_performed=any(source["scan_performed"] for source in sources),
+        scan_complete=complete,
+        truncated=not complete or any(source["truncated"] for source in sources),
     )
     return report
 

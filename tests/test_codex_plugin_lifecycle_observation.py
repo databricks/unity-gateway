@@ -331,3 +331,223 @@ def test_unreadable_public_source_has_fixed_status_without_error_text(tmp_path, 
     assert report["truncated"] is True
     assert report["status"] == "unresolved"
     assert "private-native-error" not in json.dumps(report)
+
+
+PUBLIC_FACTORIES = (
+    b"var factories={P27Z(e,t,n){n.d(t,{ChatGptOnboardingContent:()=>a})},"
+    b"fGFs(e,t,n){n.d(t,{w:()=>r})}};"
+)
+MODULES = ["P27Z", "fGFs"]
+
+
+def test_two_public_definitions_fit_after_fourteen_rpc_observations_without_extra_opens(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    source = resources / "app.asar"
+    source.write_bytes(b'"plugin/install";' * 6 + b"'plugin/installed';" * 8 + PUBLIC_FACTORIES)
+    original_open = Path.open
+    opened = []
+
+    def observed_open(path, *args, **kwargs):
+        assert path == source
+        opened.append(path)
+        return original_open(path, *args, **kwargs)
+
+    # Observe real opens so the additional scan cannot reopen or read another file.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observed_open)
+        report = bundled_plugin_lifecycle(bundle)
+
+    [result] = report["sources"]
+    assert opened == [source]
+    assert len(result["references"]) == 14
+    assert result["literal_counts"] == {"plugin/install": 6, "plugin/installed": 8}
+    assert len(result["module_observations"]) == 2
+    assert len(result["references"]) + len(result["module_observations"]) == 16
+    assert [item["module_id"] for item in result["module_observations"]] == MODULES
+    assert report["module_capture"]["definition_counts"] == dict.fromkeys(MODULES, 1)
+    assert report["module_capture"]["captured_modules"] == MODULES
+    assert report["module_capture"]["omitted_definition_counts"] == dict.fromkeys(MODULES, 0)
+    assert report["module_capture"]["status"] == "unresolved"
+    assert report["module_capture"]["definitions_resolved"] is False
+    assert all(item["definitions_resolved"] is False for item in result["module_observations"])
+    assert report["status"] == "unresolved"
+
+
+def test_full_rpc_budget_leaves_both_definitions_explicitly_uncaptured(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    (resources / "app.asar").write_bytes(
+        b'"plugin/install";' * 8 + b'"plugin/installed";' * 8 + PUBLIC_FACTORIES
+    )
+
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+
+    assert len(source["references"]) == 16
+    assert source["literal_counts"] == dict.fromkeys(METHODS, 8)
+    assert source["module_observations"] == []
+    assert source["module_capture"]["definition_counts"] == dict.fromkeys(MODULES, 1)
+    assert source["module_capture"]["budget_omitted_modules"] == MODULES
+    assert source["module_capture"]["omitted_definition_counts"] == dict.fromkeys(MODULES, 1)
+    assert source["module_capture"]["scan_complete"] is True
+    assert report["module_capture"]["captured_modules"] == []
+    assert report["module_capture"]["uncaptured_modules"] == MODULES
+    assert report["module_capture"]["budget_omitted_modules"] == MODULES
+    assert report["module_capture"]["truncated"] is True
+    assert report["definitions_resolved"] is False
+
+
+def test_factory_definitions_reject_imports_calls_near_ids_and_other_headers(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    (resources / "app.asar").write_bytes(
+        b'var a=n("P27Z"),b=n("fGFs");n.bind(n,"P27Z");'
+        b"P27Z(e,t,n);fGFs(e,t,n);"
+        b"var bad={XP27Z(e,t,n){},fGFsExtra(e,t,n){},"
+        b"P27Z(e,t){},fGFs(a,b,c){},P27Z(e,t,n)=>{},"
+        b'"P27Z"(e,t,n){},fGFs(e,t,n) {}};'
+        b"obj.P27Z(e,t,n){};function fGFs(e,t,n){}"
+    )
+
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+
+    assert source["module_observations"] == []
+    assert source["module_capture"]["definition_counts"] == dict.fromkeys(MODULES, 0)
+    assert source["module_capture"]["absent_in_scanned_bytes"] == MODULES
+    assert report["module_capture"]["uncaptured_modules"] == MODULES
+    assert report["module_capture"]["scan_complete"] is True
+    assert report["status"] == "unresolved"
+
+
+@pytest.mark.parametrize("layout", ["same-source", "different-sources"])
+def test_duplicate_factories_are_explicit_and_never_resolve_a_binding(tmp_path, layout):
+    bundle, resources = resources_for(tmp_path)
+    first = b"var factories={P27Z(e,t,n){n.d(t,{a:()=>1})}};"
+    second = b"var factories={P27Z(e,t,n){n.d(t,{b:()=>2})}};"
+    (resources / "first.js").write_bytes(first + (second if layout == "same-source" else b""))
+    if layout == "different-sources":
+        (resources / "second.js").write_bytes(second)
+
+    report = bundled_plugin_lifecycle(bundle)
+    capture = report["module_capture"]
+
+    assert capture["definition_counts"] == {"P27Z": 2, "fGFs": 0}
+    assert capture["duplicate_modules"] == ["P27Z"]
+    assert capture["absent_in_scanned_bytes"] == ["fGFs"]
+    assert capture["status"] == "unresolved"
+    assert capture["definitions_resolved"] is False
+    if layout == "same-source":
+        assert report["sources"][0]["module_observations"] == []
+        assert capture["omitted_definition_counts"] == {"P27Z": 2, "fGFs": 0}
+    else:
+        assert [len(source["module_observations"]) for source in report["sources"]] == [1, 1]
+        assert all(
+            item["definitions_resolved"] is False
+            for source in report["sources"]
+            for item in source["module_observations"]
+        )
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "no-definition"])
+def test_unavailable_or_absent_factories_stay_unresolved(tmp_path, state):
+    bundle = tmp_path / "Desktop.app"
+    if state != "missing":
+        bundle, resources = resources_for(tmp_path)
+        (resources / "app.asar").write_bytes(b"" if state == "empty" else b"const value=0;")
+
+    report = bundled_plugin_lifecycle(bundle)
+    capture = report["module_capture"]
+
+    assert capture["definition_counts"] == dict.fromkeys(MODULES, 0)
+    assert capture["captured_modules"] == []
+    assert capture["uncaptured_modules"] == MODULES
+    assert capture["scan_performed"] is (state != "missing")
+    assert capture["scan_complete"] is (state != "missing")
+    assert capture["absent_in_scanned_bytes"] == ([] if state == "missing" else MODULES)
+    assert capture["definitions_resolved"] is False
+    assert capture["status"] == "unresolved"
+
+
+def test_factory_context_starts_at_header_has_utf8_byte_offset_and_following_cap(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    prefix = "// public π 😀\nvar factories={".encode()
+    header = b"P27Z(e,t,n){"
+    (resources / "app.asar").write_bytes(prefix + header + b"a" * 40000 + b"}};")
+
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    [observation] = source["module_observations"]
+
+    assert observation["module_id"] == "P27Z"
+    assert observation["definition_signature"] == header.decode()
+    assert observation["reference_kind"] == "public_module_observation"
+    assert observation["offset"] == len(prefix)
+    assert observation["context_start"] == len(prefix)
+    assert observation["context_bytes"] == len(header) + 32768
+    assert observation["context"] == (header + b"a" * 32768).decode()
+    assert observation["context_truncated"] is True
+    assert observation["definitions_resolved"] is False
+    assert source["module_capture"]["scan_complete"] is True
+    assert report["module_capture"]["truncated"] is True
+    assert report["module_capture"]["uncaptured_modules"] == ["fGFs"]
+
+
+def test_module_scan_uses_actual_shared_byte_budget_and_never_opens_next_source(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    source = resources / "app.asar"
+    with source.open("wb") as stream:
+        stream.write(b"{P27Z(e,t,n){}};")
+        stream.seek(BYTE_LIMIT - 5)
+        stream.write(b",fGFs(e,t,n){}};")
+    next_source = resources / "next.js"
+    next_source.write_bytes(b"{fGFs(e,t,n){}};")
+    original_open = Path.open
+
+    def guarded_open(path, *args, **kwargs):
+        assert path != next_source, "Module scanning must share the original byte budget"
+        return original_open(path, *args, **kwargs)
+
+    # Check actual file reads at the budget boundary without replacing the module reader.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", guarded_open)
+        report = bundled_plugin_lifecycle(bundle)
+
+    assert sum(source["bytes_scanned"] for source in report["sources"]) == BYTE_LIMIT
+    assert report["module_capture"]["definition_counts"] == {"P27Z": 1, "fGFs": 0}
+    assert report["module_capture"]["captured_modules"] == ["P27Z"]
+    assert report["module_capture"]["uncaptured_modules"] == ["fGFs"]
+    assert report["module_capture"]["scan_complete"] is False
+    assert report["module_capture"]["truncated"] is True
+    assert report["sources"][0]["byte_limit_reached"] is True
+    assert report["sources"][1]["module_capture"]["scan_performed"] is False
+    assert report["sources"][1]["module_observations"] == []
+
+
+def test_module_scan_cannot_read_seventeenth_or_nonpublic_source(tmp_path, monkeypatch):
+    bundle, resources = resources_for(tmp_path)
+    for index in range(17):
+        content = b"{fGFs(e,t,n){}};" if index == 0 else b"const value=0;"
+        if index == 16:
+            content = b"{P27Z(e,t,n){}};"
+        (resources / f"public-{index:02}.asar").write_bytes(content)
+    (resources / "private.json").write_bytes(b"{P27Z(e,t,n){private_value}};")
+    original_open = Path.open
+
+    def guarded_open(path, *args, **kwargs):
+        assert path.name not in {"public-16.asar", "private.json"}
+        return original_open(path, *args, **kwargs)
+
+    # Metadata discovery may see these paths; their content remains outside capture.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", guarded_open)
+        report = bundled_plugin_lifecycle(bundle)
+
+    assert len(report["sources"]) == 16
+    assert report["source_limit_reached"] is True
+    assert report["module_capture"]["definition_counts"] == {"P27Z": 0, "fGFs": 1}
+    assert report["module_capture"]["uncaptured_modules"] == ["P27Z"]
+    assert report["module_capture"]["scan_complete"] is False
+    assert "private_value" not in json.dumps(report)
