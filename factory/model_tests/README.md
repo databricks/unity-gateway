@@ -149,18 +149,19 @@ Every attempt starts from a fresh home and folder.
   stream on the wire.
 - `image_tool_result`, for an agent whose harness file sets `tool_server`: the agent calls the test
   server's `get_image` tool, which takes no arguments and returns a PNG of a 4-digit code, drawn
-  with a built-in 5x7 font so the digits are large and plain. The runner draws the PNG and passes
-  the server only its path and a key, since the server's arguments sit in the agent's own config.
-  The file is the PNG XOR'd with a keystream drawn from that random key, so it isn't a picture the
-  agent can open instead of calling the tool. Reading the code from it means decoding it on purpose
-  with the key from the config, and the file goes once a `get_image` call has been answered, so an
-  agent that got no picture can't decode it instead. Each server process reads the file as it
-  starts, since some harnesses (Antigravity) start the server twice before any call and keep the
-  second process; one started after an answered call has no picture and refuses. The check passes when the log
-  shows a valid `get_image` call and the final text gives exactly one 4-digit number that is the
-  code, or the code with one digit wrong: a model that got the image can misread a digit, and a
-  made-up code is that close 0.4% of the time per try, about 1.2% over the 3 tries. A reply with
-  several 4-digit numbers fails, since each guess would get that chance.
+  as smooth, anti-aliased strokes so the digits are large and plain: GPT models misread a blocky
+  pixel font nearly every time. The runner draws the PNG and passes the server only its path and a
+  key, since the server's arguments sit in the agent's own config. The file is the PNG XOR'd with a
+  keystream drawn from that random key, so it isn't a picture the agent can open instead of calling
+  the tool. Reading the code from it means decoding it on purpose with the key from the config, and
+  the file goes once a `get_image` call has been answered, so an agent that got no picture can't
+  decode it instead. Each server process reads the file as it starts, since some harnesses
+  (Antigravity) start the server twice before any call and keep the second process; one started
+  after an answered call has no picture and refuses. The check passes when the log shows a valid
+  `get_image` call and the final text gives exactly one 4-digit number that is the code, or the
+  code with one digit wrong: a model that got the image can misread a digit, and a made-up code is
+  that close 0.4% of the time per try, about 1.2% over the 3 tries. A reply with several 4-digit
+  numbers fails, since each guess would get that chance.
   Each try records `image_calls`, the valid calls it made, and `image_read`, the code it read. A
   pass on a misread digit puts "read 7446 for 9446 (1 digit off)" in the reason, so drift stays
   visible. The code is new for each try. A model listed in `image_input.json` reports `NOT RUN`,
