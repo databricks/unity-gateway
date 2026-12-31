@@ -61,6 +61,7 @@ from ucode.constants import (
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
+from ucode.smart_routing.routing import claude_discovery_model_id
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import ug_headers
@@ -5998,19 +5999,12 @@ _MESSAGES_TRANSLATED_MODELS_CACHE: dict[tuple[str, str, str], list[str]] = {}
 MESSAGES_TRANSLATED_LISTING_TIMEOUT = 5.0
 
 
-_GATEWAY_MODEL_ALIAS_PREFIX = "anthropic-aigw-"
-
-
 def _decode_gateway_model_alias(model_id: str) -> str:
     """The id behind an alias the gateway puts on listed ids that name neither Claude nor
-    Anthropic (`anthropic-aigw-<hash>-<id>`). Only an alias whose hash is the first 4 bytes of
-    sha256(<id>) in hex is decoded, so a model that merely starts with the prefix is left alone."""
-    if not model_id.startswith(_GATEWAY_MODEL_ALIAS_PREFIX):
-        return model_id
-    checksum, _, original = model_id.removeprefix(_GATEWAY_MODEL_ALIAS_PREFIX).partition("-")
-    if original and checksum == hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]:
-        return original
-    return model_id
+    Anthropic. Only an exact re-encoding is decoded, so a model that merely starts with the
+    alias prefix is left alone."""
+    original = model_id.removeprefix("anthropic-aigw-").partition("-")[2]
+    return original if original and claude_discovery_model_id(original) == model_id else model_id
 
 
 @metrics.timed(
