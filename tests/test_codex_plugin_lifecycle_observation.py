@@ -8633,7 +8633,11 @@ def test_runtime_file_entry_start_window_is_whole_if_short_and_explicit_prefix_i
     assert obs["key_span_in_context"] is obs["getter_candidate_in_context"] is False
 
 
-@pytest.mark.parametrize("body", [b"\xff", b"x" * 32767 + b"\xc3\xa9", b"x" * 100 + b"\xfe"])
+@pytest.mark.parametrize(
+    "body",
+    [b"\xff", b"x" * 32767 + b"\xc3\xa9", b"x" * 100 + b"\xfe"],
+    ids=["invalid-leading-byte", "split-utf8-boundary", "invalid-interior-byte"],
+)
 def test_runtime_file_utf8_failure_retains_one_attempt_work_and_reservation_without_retry(
     tmp_path, body
 ):

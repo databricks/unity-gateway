@@ -787,3 +787,30 @@ Synthetic canonical coverage validates the new resource and observation contract
 Entire reports and serialized bytes for omitted/explicit `key-v1`, `member-v1`,
 `getter-v1`, `tail-v1`, `span-v1`, `pair-v1` and `map-v1` remain exact, with no new
 file-stage work or fields in those modes.
+
+
+### TESTBUG: UTF-8 fixture parameter IDs exceed Windows environment limit
+
+Run `53004164788`, Windows unit shard `54/64` at head
+`7e9a4f32e16014dc2e396e845446bb039632dd5f`, reported
+`ValueError: the environment variable is longer than 32767 characters`.
+The affected UTF-8 failure test let pytest derive IDs from three byte payloads.
+The 32,769-byte boundary payload produced a 32,912-character node ID; pytest's
+setup-stage environment value reached 32,920 characters. The traceback's
+`home_isolation.py:247` is the wrapper yield, not a fixture mutation defect.
+Repeated errors for the same ID identify phases, not additional parameter cases.
+
+Give all three existing cases short semantic IDs: `invalid-leading-byte`,
+`split-utf8-boundary`, and `invalid-interior-byte`. Payloads, test body, assertions
+and case count remain exact; helper, environment guards, native journeys and
+resource limits stay unchanged. No README coverage change is needed.
+
+Linux collection verifies three cases before and after: maximum node-ID length
+falls from 32,912 to 158 characters, with standard pytest stage suffixes
+below 256. This is a length proof, not a local Windows runtime failure
+reproduction. The existing three UTF-8 cases and full 965-case lifecycle component
+provide the local execution checks; XML, gates and byte/AST proofs are retained
+under `settings-runtime-file-pytest-id-7e9a` in the durable evidence directory.
+Prior 215-fixture, eight-selection helper compatibility evidence remains valid
+with byte-identical helper source. Local Linux passes do not establish Windows
+fix acceptance; that requires later parent-owned Windows CI.
