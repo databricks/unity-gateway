@@ -3794,3 +3794,622 @@ def test_runtime_member_later_ambiguity_preserves_original_entry_prefix(tmp_path
     assert first["entry_prefix_capture"]["prefix_bytes_read"] == 32768
     assert len(first["references"]) == 14
     assert first["runtime_symbol_capture"]["context_bytes_read"] == 0
+
+
+def write_coquery_archive(resources, contents, *, aliases=None, filename="app.asar"):
+    files, offsets, payload = {}, {}, b""
+    for name, body in contents.items():
+        offsets[name] = len(payload)
+        files[name] = {"offset": str(len(payload)), "size": len(body)}
+        payload += body
+    for alias, target in (aliases or {}).items():
+        files[alias] = dict(files[target])
+    raw = canonical_asar({"files": files}, payload)
+    (resources / filename).write_bytes(raw)
+    origin = len(raw) - len(payload)
+    return {name: origin + offset for name, offset in offsets.items()}
+
+
+@pytest.mark.parametrize("hmr", [False, True], ids=["four-member-entries", "selected-hmr-entry"])
+def test_runtime_key_coquery_selects_one_entry_without_changing_old_ambiguities(tmp_path, hmr):
+    bundle, resources = resources_for(tmp_path)
+    selected = member_runtime_body(hmr=hmr) + b";var map={525659:'public-chunk'};"
+    contents = {
+        "other-a.js": member_runtime_body(),
+        "target.js": selected,
+        "other-b.js": member_runtime_body(),
+        "other-c.js": member_runtime_body(),
+    }
+    starts = write_coquery_archive(resources, contents)
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["runtime_symbol_capture"]["reason"] == "global_ambiguity"
+    assert source["runtime_symbol_capture"]["context_bytes_read"] == 0
+    assert source["runtime_symbol_member_capture"]["reason"] == "global_entry_ambiguity"
+    assert source["runtime_symbol_member_capture"]["dot_member_occurrence_count"] == 4 + int(hmr)
+    assert source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    capture = source["runtime_symbol_key_capture"]
+    assert capture["key_occurrence_count"] == 1
+    assert capture["physical_candidate_entries"] == capture["logical_candidate_entries"] == 1
+    assert capture["member_occurrence_count"] == 1 + int(hmr)
+    assert capture["ranges_searched"] == 4
+    assert capture["bytes_searched"] == sum(map(len, contents.values()))
+    [observation] = source["runtime_symbol_key_observations"]
+    assert observation["entry"]["relative_path"] == "target.js"
+    assert observation["context"] == selected.decode()
+    assert observation["member_occurrence_count"] == 1 + int(hmr)
+    assert observation["member_span_start"] == starts["target.js"] + selected.index(
+        b".__rspack_esm_ids"
+    )
+    assert (
+        observation["member_span_end"]
+        == starts["target.js"] + selected.rindex(b".__rspack_esm_ids") + 17
+    )
+    assert observation["member_span_in_context"] is True
+    assert capture["total_runtime_context_bytes_read"] == len(selected)
+    assert report["runtime_symbol_key_capture"]["total_runtime_context_bytes_read"] == len(selected)
+    assert observation["status"] == "unresolved"
+    for key in (
+        "lexical_context_verified",
+        "runtime_binding_established",
+        "mapping_resolved",
+        "definitions_resolved",
+    ):
+        assert observation[key] is False
+
+
+def coquery_contents(selected, *, other_count=3):
+    return {
+        "candidate.js": selected,
+        **{f"other-{i}.js": member_runtime_body() for i in range(other_count)},
+    }
+
+
+@pytest.mark.parametrize(
+    "key_source,expected",
+    [
+        (b"{525659:1}", 1),
+        (b"{'525659':1}", 1),
+        (b'{"525659":1}', 1),
+        (b"{5256590:1}", 0),
+        (b"{[525659]:1}", 0),
+        (b"call(525659)", 0),
+        (b"{'525659\":1}", 0),
+        (b"{0x8055b:1}", 0),
+        (b"/* {525659:1} */", 1),
+        (b'"{525659:1}"', 1),
+    ],
+    ids=[
+        "decimal",
+        "single",
+        "double",
+        "near-id",
+        "computed",
+        "call",
+        "mismatched",
+        "hex",
+        "comment-unverified",
+        "string-unverified",
+    ],
+)
+def test_runtime_key_query_reuses_exact_property_grammar_without_parsing(
+    tmp_path, key_source, expected
+):
+    bundle, resources = resources_for(tmp_path)
+    selected = member_runtime_body() + b";" + key_source
+    write_coquery_archive(resources, coquery_contents(selected))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    capture = source["runtime_symbol_key_capture"]
+    assert capture["key_occurrence_count"] == expected
+    assert capture["captured_count"] == expected
+    assert capture["ranges_searched"] == 4
+    assert capture["lexical_context_verified"] is False
+    if expected:
+        [observation] = source["runtime_symbol_key_observations"]
+        assert observation["context"] == selected.decode()
+        assert observation["key_span_end"] - observation["key_span_start"] == (
+            8 if key_source.startswith((b"{'", b'{"')) else 6
+        )
+    else:
+        assert capture["reason"] == "target_key_absent_in_scanned_member_ranges"
+        assert capture["member_occurrence_count"] is None
+        assert capture["member_span_start"] is capture["key_span_start"] is None
+        assert source["runtime_symbol_key_observations"] == []
+
+
+@pytest.mark.parametrize("spaces", [0, 64, 65])
+def test_runtime_key_query_retains_existing_property_whitespace_caps(tmp_path, spaces):
+    bundle, resources = resources_for(tmp_path)
+    selected = member_runtime_body() + b";{" + b" " * spaces + b"525659" + b" " * spaces + b":1}"
+    write_coquery_archive(resources, coquery_contents(selected))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["runtime_symbol_key_capture"]["key_occurrence_count"] == int(spaces <= 64)
+    assert source["runtime_symbol_key_capture"]["captured_count"] == int(spaces <= 64)
+
+
+@pytest.mark.parametrize("hmr", [False, True])
+def test_runtime_key_short_context_is_valid_with_far_away_selected_members(tmp_path, hmr):
+    bundle, resources = resources_for(tmp_path)
+    selected = (
+        member_runtime_body(hmr=hmr)
+        + b" " * 100000
+        + b";var map={'525659':'public'};"
+        + b" " * 40000
+    )
+    starts = write_coquery_archive(resources, coquery_contents(selected))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    [observation] = source["runtime_symbol_key_observations"]
+    assert observation["context_bytes"] == 32768
+    assert observation["member_span_in_context"] is False
+    assert "__rspack_esm_ids" not in observation["context"]
+    assert "'525659'" in observation["context"]
+    assert observation["member_occurrence_count"] == 1 + int(hmr)
+    assert observation["member_span_start"] == starts["candidate.js"] + selected.index(
+        b".__rspack_esm_ids"
+    )
+    assert (
+        observation["member_span_end"]
+        == starts["candidate.js"] + selected.rindex(b".__rspack_esm_ids") + 17
+    )
+    assert source["runtime_symbol_key_capture"]["member_occurrence_count"] == 1 + int(hmr)
+    assert source["runtime_symbol_member_capture"]["dot_member_occurrence_count"] == 4 + int(hmr)
+    assert source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    assert source["runtime_symbol_key_capture"]["total_runtime_context_bytes_read"] == 32768
+
+
+@pytest.mark.parametrize("length", [16, 32767, 32768, 32769])
+def test_runtime_key_context_covers_all_key_tokens_or_refuses_full_span(tmp_path, length):
+    bundle, resources = resources_for(tmp_path)
+    empty = b'{525659:"",525659:2}'
+    minimum = empty.rindex(b"525659") + 6 - empty.index(b"525659")
+    key_source = b'{525659:"' + b"a" * (length - minimum) + b'",525659:2}'
+    selected = member_runtime_body() + b" " * 20000 + key_source + b" " * 40000
+    starts = write_coquery_archive(resources, coquery_contents(selected))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    capture = source["runtime_symbol_key_capture"]
+    start = starts["candidate.js"] + selected.index(b"525659")
+    end = starts["candidate.js"] + selected.rindex(b"525659") + 6
+    assert end - start == length
+    assert capture["key_occurrence_count"] == 2
+    assert capture["key_span_start"] == start
+    assert capture["key_span_end"] == end
+    if length > 32768:
+        assert capture["reason"] == "key_span_limit"
+        assert capture["context_bytes_read"] == 0
+        assert source["runtime_symbol_key_observations"] == []
+    else:
+        [observation] = source["runtime_symbol_key_observations"]
+        before = (32768 - length) // 2
+        after = 32768 - length - before
+        assert observation["context_start"] == start - before
+        assert observation["context_start"] + observation["context_bytes"] == end + after
+        assert observation["context_bytes"] == 32768
+        assert observation["context"].count("525659") == 2
+
+
+@pytest.mark.parametrize("aliases", [2, 3])
+def test_runtime_key_aliases_search_once_but_never_select_a_logical_identity(tmp_path, aliases):
+    bundle, resources = resources_for(tmp_path)
+    selected = member_runtime_body(hmr=True) + b";var m={525659:1};"
+    contents = coquery_contents(selected)
+    write_coquery_archive(
+        resources, contents, aliases={f"alias-{i}.js": "candidate.js" for i in range(1, aliases)}
+    )
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    capture = source["runtime_symbol_key_capture"]
+    assert capture["key_occurrence_count"] == 1
+    assert capture["physical_candidate_entries"] == 1
+    assert capture["logical_candidate_entries"] == aliases
+    assert capture["ranges_searched"] == 4
+    assert capture["bytes_searched"] == sum(map(len, contents.values()))
+    assert capture["reason"] == "ambiguous_entry_range"
+    assert capture["member_occurrence_count"] is None
+    assert capture["key_span_start"] is capture["member_span_start"] is None
+    assert capture["context_bytes_read"] == 0
+    assert source["runtime_symbol_key_observations"] == []
+    assert "relative_path" not in json.dumps(capture)
+
+
+@pytest.mark.parametrize("layout", ["one-source", "two-sources", "three-sources"])
+def test_runtime_key_multiple_cooccurrence_entries_discard_only_new_window(tmp_path, layout):
+    bundle, resources = resources_for(tmp_path)
+    selected = member_runtime_body() + b";var m={525659:1};"
+    if layout == "one-source":
+        contents = coquery_contents(selected)
+        contents["other-0.js"] = selected
+        write_coquery_archive(resources, contents)
+        count = 2
+    else:
+        count = 2 if layout == "two-sources" else 3
+        for index in range(count):
+            write_coquery_archive(resources, coquery_contents(selected), filename=f"{index}.asar")
+    report = bundled_plugin_lifecycle(bundle)
+    capture = report["runtime_symbol_key_capture"]
+    assert capture["key_occurrence_count"] == count
+    assert capture["physical_candidate_entries"] == capture["logical_candidate_entries"] == count
+    assert capture["reason"] == "global_entry_ambiguity"
+    assert capture["key_span_start"] is capture["member_span_start"] is None
+    assert capture["member_occurrence_count"] is None
+    assert capture["context_bytes_read"] == (0 if layout == "one-source" else len(selected))
+    assert capture["captured_count"] == 0
+    assert report["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    for index, source in enumerate(report["sources"]):
+        assert source["runtime_symbol_key_observations"] == []
+        assert source["runtime_symbol_key_capture"]["context_bytes_read"] == (
+            len(selected) if layout != "one-source" and index == 0 else 0
+        )
+
+
+@pytest.mark.parametrize("stage", ["broad", "member"])
+@pytest.mark.parametrize("invalid_utf8", [False, True], ids=["later-discarded", "failed-utf8"])
+def test_runtime_key_never_reads_after_any_prior_old_runtime_window(tmp_path, stage, invalid_utf8):
+    bundle, resources = resources_for(tmp_path)
+    old_body = (b"__rspack_esm_ids;" if stage == "broad" else member_runtime_body()) + (
+        b"\xff" if invalid_utf8 else b""
+    )
+    write_prefix_archive(resources, old_body, name="0.asar")
+    selected = member_runtime_body() + b";var m={525659:1};"
+    write_coquery_archive(resources, coquery_contents(selected), filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["runtime_symbol_key_capture"]["context_bytes_read"] == 0
+    assert report["runtime_symbol_key_capture"]["total_runtime_context_bytes_read"] == len(old_body)
+    assert (
+        report["sources"][1]["runtime_symbol_key_capture"]["reason"]
+        == "runtime_window_already_read"
+    )
+    assert report["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == len(
+        old_body
+    )
+    assert all(source["runtime_symbol_key_observations"] == [] for source in report["sources"])
+
+
+@pytest.mark.parametrize("priority", ["rpc", "modules", "loader", "entry-prefix"])
+def test_runtime_key_cannot_displace_any_original_observation(tmp_path, priority):
+    bundle, resources = resources_for(tmp_path)
+    base = (
+        entry_prefix_body(rpc_count=16)
+        if priority == "rpc"
+        else public_loader_body(b"{}") + b"var m={P27Z(e,t,n){}};"
+        if priority == "modules"
+        else public_loader_body()
+        if priority == "loader"
+        else entry_prefix_body()
+    )
+    selected = base + member_runtime_body() + b";var map={525659:1};"
+    if priority == "loader":
+        selected = base + member_runtime_body()
+        selected += b" " * (60000 - len(selected))
+    contents = coquery_contents(selected)
+    if priority == "entry-prefix":
+        baseline = entry_prefix_body()
+        contents = coquery_contents(member_runtime_body() + b";var map={525659:1};")
+        contents["baseline.js"] = baseline + b" " * (60000 - len(baseline))
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert (
+        sum(
+            len(source[name])
+            for name in (
+                "references",
+                "module_observations",
+                "loader_observations",
+                "entry_prefix_observations",
+                "runtime_symbol_observations",
+                "runtime_symbol_member_observations",
+            )
+        )
+        == 16
+    )
+    if priority == "entry-prefix":
+        assert len(source["entry_prefix_observations"]) == 1
+        assert source["loader_observations"] == []
+    assert source["runtime_symbol_key_capture"]["reason"] == "observation_budget"
+    assert source["runtime_symbol_key_capture"]["budget_omitted"] is True
+    assert source["runtime_symbol_key_capture"]["context_bytes_read"] == 0
+    assert source["runtime_symbol_key_observations"] == []
+
+
+@pytest.mark.parametrize("form", ["hoisted", "literal", "ternary", "direct-id"])
+def test_runtime_key_scoped_zero_never_searches_hoisted_or_other_resolver_forms(tmp_path, form):
+    bundle, resources = resources_for(tmp_path)
+    suffix = {
+        "hoisted": b"",
+        "literal": b";function u(){return 'public.js'}",
+        "ternary": b";function u(id){return id===525659?'public.js':'other.js'}",
+        "direct-id": b";function u(id){return id+'.js'}",
+    }[form]
+    contents = coquery_contents(member_runtime_body() + suffix)
+    if form == "hoisted":
+        contents["hoisted.js"] = b"PRIVATE_NONMEMBER_MAP;var m={525659:1};"
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    capture = source["runtime_symbol_key_capture"]
+    assert capture["key_occurrence_count"] == 0
+    assert capture["ranges_searched"] == 4
+    assert capture["bytes_searched"] == sum(
+        len(body) for name, body in contents.items() if name != "hoisted.js"
+    )
+    assert capture["reason"] == "target_key_absent_in_scanned_member_ranges"
+    assert capture["context_bytes_read"] == 0
+    assert source["runtime_symbol_key_observations"] == []
+    assert "PRIVATE_NONMEMBER_MAP" not in json.dumps(source)
+
+
+@pytest.mark.parametrize("damage", ["inside", "start", "end"])
+def test_runtime_key_strict_utf8_never_shifts_or_retries_a_failed_window(tmp_path, damage):
+    bundle, resources = resources_for(tmp_path)
+    selected = bytearray(
+        member_runtime_body() + b" " * 20000 + b";var m={525659:1};" + b" " * 40000
+    )
+    start = selected.index(b"525659") - (32768 - 6) // 2
+    if damage == "inside":
+        selected[10000] = 255
+    elif damage == "start":
+        selected[start - 1 : start + 1] = "π".encode()
+    else:
+        selected[start + 32767 : start + 32769] = "π".encode()
+    write_coquery_archive(resources, coquery_contents(bytes(selected)))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["runtime_symbol_key_capture"]["reason"] == "context_utf8_unavailable"
+    assert source["runtime_symbol_key_capture"]["context_bytes_read"] == 32768
+    assert report["runtime_symbol_key_capture"]["total_runtime_context_bytes_read"] == 32768
+    assert source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    assert source["runtime_symbol_key_observations"] == []
+
+
+@pytest.mark.parametrize("cut_key", [False, True], ids=["key-context-clipped", "colon-unavailable"])
+def test_runtime_key_partial_map_retains_observed_tokens_and_scoped_unknowns(tmp_path, cut_key):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    _bundle, resources = resources_for(tmp_path)
+    selected = member_runtime_body() + b" " * 1000 + b";var m={525659:1};" + b" " * 40000
+    contents = {f"other-{i}.js": member_runtime_body() for i in range(3)}
+    contents["candidate.js"] = selected
+    starts = write_coquery_archive(resources, contents)
+    mapped_selected = selected.index(b"525659") + 6 if cut_key else 3000
+    source = _plugin_source_references(
+        resources, resources / "app.asar", starts["candidate.js"] + mapped_selected
+    )
+    capture = source["runtime_symbol_key_capture"]
+    assert source["runtime_symbol_member_capture"]["physical_candidate_entries"] == 4
+    assert capture["coverage_complete"] is False
+    assert capture["ranges_searched"] == 4
+    assert capture["key_occurrence_count"] == int(not cut_key)
+    if cut_key:
+        assert capture["context_bytes_read"] == 0
+        assert capture["reason"] == "target_key_absent_in_scanned_member_ranges"
+    else:
+        [observation] = source["runtime_symbol_key_observations"]
+        assert observation["context_start"] == starts["candidate.js"]
+        assert observation["context_bytes"] == mapped_selected
+        assert observation["context"].encode() == selected[:mapped_selected]
+        assert (
+            observation["key_span_end"]
+            <= observation["context_start"] + observation["context_bytes"]
+        )
+        assert observation["context_truncated"] is True
+
+
+def test_runtime_key_requires_both_old_ambiguities_even_when_all_old_reads_are_zero(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body(rpc_count=16) + member_runtime_body() + b";var m={525659:1};"
+    write_coquery_archive(resources, {"candidate.js": body})
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["runtime_symbol_capture"]["candidate_count"] > 1
+    assert source["runtime_symbol_member_capture"]["physical_candidate_entries"] == 1
+    assert source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    assert source["runtime_symbol_key_capture"]["reason"] == "old_ambiguities_required"
+    assert source["runtime_symbol_key_observations"] == []
+
+
+def test_runtime_key_unavailable_earlier_map_is_not_reopened_when_old_counts_increase(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body(rpc_count=16) + member_runtime_body() + b";var m={525659:1};"
+    write_coquery_archive(resources, {"candidate.js": body}, filename="0.asar")
+    write_coquery_archive(
+        resources, {f"other-{i}.js": member_runtime_body() for i in range(3)}, filename="1.asar"
+    )
+    report = bundled_plugin_lifecycle(bundle)
+    capture = report["runtime_symbol_key_capture"]
+    assert capture["physical_candidate_entries"] == capture["logical_candidate_entries"] == 1
+    assert capture["reason"] == "candidate_map_unavailable"
+    assert capture["total_runtime_context_bytes_read"] == 0
+    assert all(source["runtime_symbol_key_observations"] == [] for source in report["sources"])
+
+
+def test_runtime_key_later_ambiguity_preserves_old_entry_prefix_and_two_stage_totals(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    baseline = entry_prefix_body().replace(b"var modules={fGFs(e,t,n){}};", b"")
+    baseline += b" " * (60000 - len(baseline))
+    selected = member_runtime_body() + b";var m={525659:1};"
+    contents = coquery_contents(selected)
+    contents["baseline.js"] = baseline
+    write_coquery_archive(resources, contents, filename="0.asar")
+    write_coquery_archive(resources, coquery_contents(selected), filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle)
+    first, second = report["sources"]
+    assert report["runtime_symbol_key_capture"]["reason"] == "global_entry_ambiguity"
+    assert report["runtime_symbol_key_capture"]["total_runtime_context_bytes_read"] == len(selected)
+    assert (
+        first["runtime_symbol_key_observations"] == second["runtime_symbol_key_observations"] == []
+    )
+    assert second["runtime_symbol_key_capture"]["context_bytes_read"] == 0
+    assert len(first["entry_prefix_observations"]) == 1
+    assert first["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    assert report["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    assert len(first["references"]) == 14
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "standalone", "invalid-index", "overlap"])
+def test_runtime_key_unknown_or_refused_indexes_never_report_scoped_zero(tmp_path, state):
+    bundle, resources = resources_for(tmp_path)
+    body = member_runtime_body() + b";var m={525659:1};"
+    if state == "standalone":
+        (resources / "public.js").write_bytes(body)
+    elif state == "empty":
+        (resources / "app.asar").write_bytes(b"")
+    elif state in ("invalid-index", "overlap"):
+        files = {"public.js": {"offset": "0", "size": len(body)}}
+        if state == "invalid-index":
+            files["../bad.js"] = files.pop("public.js")
+        else:
+            files["overlap.js"] = {"offset": "1", "size": len(body) - 1}
+        (resources / "app.asar").write_bytes(canonical_asar({"files": files}, body))
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["runtime_symbol_key_capture"]["scan_performed"] is False
+    assert report["runtime_symbol_key_capture"]["key_occurrence_count"] is None
+    assert report["runtime_symbol_key_capture"]["coverage_complete"] is False
+    assert report["runtime_symbol_key_capture"]["total_runtime_context_bytes_read"] == 0
+    assert all(source["runtime_symbol_key_observations"] == [] for source in report["sources"])
+
+
+def test_runtime_key_reuses_one_open_map_parse_and_excludes_nonmember_and_private_payloads(
+    tmp_path, monkeypatch
+):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    selected = member_runtime_body(hmr=True) + b";var m={525659:1};"
+    contents = coquery_contents(selected)
+    contents["private.bin"] = b"PRIVATE_NONJS_KEY x.__rspack_esm_ids;var m={525659:1};"
+    contents["hoisted.js"] = b"PRIVATE_NONMEMBER_KEY;var m={525659:1};"
+    files, payload = {}, b""
+    for name, body in contents.items():
+        files[name] = {"offset": str(len(payload)), "size": len(body)}
+        payload += body
+    files["shared.bin"] = dict(files["candidate.js"])
+    files["unpacked.js"] = {"size": 1, "unpacked": True}
+    files["link.js"] = {"link": "unpacked.js"}
+    raw = canonical_asar({"files": files}, payload)
+    path = resources / "app.asar"
+    path.write_bytes(raw)
+    original_open, original_map, original_json = Path.open, codex_handoff.mmap.mmap, json.loads
+    opened, mapped, parsed = [], [], []
+
+    def observe_open(target, *args, **kwargs):
+        assert target == path
+        opened.append(target)
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        mapped.append(args[1])
+        return original_map(*args, **kwargs)
+
+    def observe_json(*args, **kwargs):
+        parsed.append(1)
+        return original_json(*args, **kwargs)
+
+    # Forward actual OS/stdlib boundaries; preserve real data, observer and parser.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        boundary.setattr(codex_handoff.json, "loads", observe_json)
+        report = bundled_plugin_lifecycle(bundle)
+    assert opened == [path]
+    assert mapped == [len(raw)]
+    assert parsed == [1]
+    [source] = report["sources"]
+    capture = source["runtime_symbol_key_capture"]
+    assert capture["ranges_searched"] == 4
+    assert capture["bytes_searched"] == sum(
+        len(body) for name, body in contents.items() if name not in ("private.bin", "hoisted.js")
+    )
+    assert capture["key_occurrence_count"] == 1
+    assert capture["logical_candidate_entries"] == 1
+    [observation] = source["runtime_symbol_key_observations"]
+    assert observation["context"] == selected.decode()
+    assert "PRIVATE_NONJS_KEY" not in json.dumps(report)
+    assert "PRIVATE_NONMEMBER_KEY" not in json.dumps(report)
+
+
+def test_runtime_key_source_cap_never_opens_seventeenth_member_key_source(tmp_path, monkeypatch):
+    bundle, resources = resources_for(tmp_path)
+    for index in range(16):
+        write_prefix_archive(
+            resources, b"export const __rspack_esm_ids=[1];", name=f"{index:02}.asar"
+        )
+    forbidden = resources / "16.asar"
+    write_coquery_archive(
+        resources,
+        coquery_contents(member_runtime_body() + b";var m={525659:1};"),
+        filename=forbidden.name,
+    )
+    original_open = Path.open
+
+    def bounded_open(target, *args, **kwargs):
+        assert target != forbidden
+        return original_open(target, *args, **kwargs)
+
+    # Observe the real source-count boundary without replacing source discovery.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle)
+    assert report["source_limit_reached"] is True
+    capture = report["runtime_symbol_key_capture"]
+    assert capture["key_occurrence_count"] == 0
+    assert capture["ranges_searched"] == capture["bytes_searched"] == 0
+    assert capture["coverage_complete"] is False
+    assert capture["total_runtime_context_bytes_read"] == 0
+
+
+def test_runtime_key_discovery_refusal_keeps_unobserved_scope_unknown(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    for index in range(20001):
+        (resources / f"asset-{index:05}.txt").touch()
+    report = bundled_plugin_lifecycle(bundle)
+    assert report["discovery_truncated"] is True
+    assert report["sources"] == []
+    assert report["runtime_symbol_key_capture"]["key_occurrence_count"] is None
+    assert report["runtime_symbol_key_capture"]["scan_performed"] is False
+    assert report["runtime_symbol_key_capture"]["coverage_complete"] is False
+
+
+def test_runtime_key_extra_matching_pass_is_bounded_by_actual_shared_map_prefix(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    first_body = member_runtime_body()
+    large_start = len(first_body)
+    header = {
+        "files": {
+            "first.js": {"offset": "0", "size": len(first_body)},
+            "large.js": {"offset": str(large_start), "size": BYTE_LIMIT + 256},
+        }
+    }
+    framed = canonical_asar(header)
+    first = resources / "app.asar"
+    with first.open("wb") as stream:
+        stream.write(framed + first_body + member_runtime_body())
+        stream.seek(BYTE_LIMIT + 1)
+        stream.write(b"PRIVATE_KEY_AFTER_MAP;var m={525659:1};")
+        stream.truncate(len(framed) + large_start + BYTE_LIMIT + 256)
+    later = resources / "later.asar"
+    write_coquery_archive(
+        resources,
+        coquery_contents(member_runtime_body() + b";var m={525659:1};"),
+        filename=later.name,
+    )
+    original_open = Path.open
+
+    def bounded_open(target, *args, **kwargs):
+        assert target != later
+        return original_open(target, *args, **kwargs)
+
+    # Sparse real ranges exercise the unchanged shared256MiB cap plus the new scoped pass.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle)
+    first_source, later_source = report["sources"]
+    assert first_source["runtime_symbol_member_capture"]["physical_candidate_entries"] == 2
+    assert first_source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    capture = first_source["runtime_symbol_key_capture"]
+    assert capture["ranges_searched"] == 2
+    assert capture["bytes_searched"] == BYTE_LIMIT - len(framed)
+    assert capture["key_occurrence_count"] == 0
+    assert capture["coverage_complete"] is False
+    assert later_source["read_status"] == "byte_budget"
+    assert later_source["runtime_symbol_key_capture"]["key_occurrence_count"] is None
+    assert report["runtime_symbol_key_capture"]["total_runtime_context_bytes_read"] == 0
+    assert "PRIVATE_KEY_AFTER_MAP" not in json.dumps(report)

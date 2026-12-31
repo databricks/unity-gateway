@@ -324,3 +324,54 @@ arrays/contexts. No raw archive/cache/context/private data or native UI/baseline
 first-command/settings assertion/deadline/production/pin changes. Actual runtime
 consumer binding, loader mapping, ordinary setup completion and native settings
 preservation remain pending investigation.
+
+
+Run52934649838 Windows safe metadata at2f42fbf5 observed4 dot-member positions
+in4 physical/logical entries, refused global_entry_ambiguity and read/captured0.
+No entry identities or causes were inferred. Mac facts were not available when
+this generic local implementation began; it assumes no platform candidate count
+and makes no native-acceptance claim or immutable-CI result change.
+
+Immutable Rspack9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8
+[loading source](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/runtime/module_chunk_loading_with_loading.ejs#L10)
+and [mapping helper](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/utils.rs#L167-L268)
+ground a lexical member-entry/target-property co-occurrence query only. The
+[filename generator](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/get_chunk_filename.rs#L371-L484)
+can also use direct-ID/literal/ternary/static or hoisted/exported data. Pinned
+compiler/options/mode remain unknown; scoped property absence is not disproof.
+
+The new additive runtime_symbol_key_capture/observations uses ONE extra existing
+525659-property-regex pass per existing physical JS range only AFTER its symbol
+loop and iff it contains accepted dot-member matches. No alias rescan/candidate
+array/new scope/parse/I/O occurs; searched bytes are bounded by the same mapped
+prefix/shared256MiB. O(1) key/member count/spans and logical owner state select only
+one physical/logical co-occurrence entry globally. Every key token including
+quotes must fit one<=32768B key-centered window; its separate numeric full MEMBER
+count/span describes ONLY that entry and may be outside context. The containment
+boolean is numeric, not binding. No first/nearest key, subset, value or filename
+parser is used. UTF-8 is tried once without window shift/retry.
+
+New reads require old broadcount>1, old member physical-entrycount>1, BOTH oldread0
+and newread0 plus the LAST remaining16/source slot. The monotonic old ambiguities
+then prevent all later old reads. Any prior old read, even discarded/UTF-8-failed,
+blocks this query. Broad+member+key actual bytes share SAME32KiB runtime budget;
+old member shared counter keeps TWO-stage meaning, NEW total counter records all
+THREE stages, and old entry-prefix32KiB stays separate. Later ambiguity discards
+ONLY new provisional context/identity/spans without another read; old maps are
+not reopened. All23 old member+26 broad fields/arrays stay exact after stripping
+only new key fields.
+
+Real four-member-entry/one-key-entry normal/HMR before-regressions failed on the
+missing field and passed after. New priority fixtures initially failed because
+short public entries did not satisfy the unchanged old full-context predicate;
+padding the canonical entries preserved that boundary and every assertion, with
+no guard changes. New cases cover selected-entry numeric spans, far-away member
+code with valid short key context, all-key limits/quotes/near forms, comments and
+strings, aliases/global ambiguity, hoisted nonmember maps/scoped zero, UTF-8/map,
+prior runtime reads/slot gates/privacy/source/discovery/byte limits and one real
+open/map/parse. All original320 cases/assertions remain a byte-identical prefix.
+Whole prior reports compare after removing ONLY new key-query fields. No actual
+archive/cache/old context/private reads, native UI/baseline/first-command/settings
+assertion/deadline/production/workflow/pin/cleanup changes. Actual key presence,
+consumer binding, loader mapping, visible setup and native settings acceptance
+remain pending investigation.

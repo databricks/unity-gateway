@@ -102,6 +102,7 @@ def _plugin_runtime_symbol_observe(
     state: dict | None,
     *,
     member_index: dict | None = None,
+    key_index: dict | None = None,
 ) -> None:
     state = _plugin_runtime_symbol_state() if state is None else state
     capture = source["runtime_symbol_capture"]
@@ -123,6 +124,8 @@ def _plugin_runtime_symbol_observe(
     candidate = None
     member_count = member_physical = member_logical = 0
     member_candidate = None
+    key_count = key_physical = key_logical = key_ranges = key_bytes = 0
+    key_candidate = None
     complete = True
     for (entry_start, entry_end), (owners, entry) in ranges.items():
         end = min(entry_end, len(data))
@@ -132,6 +135,7 @@ def _plugin_runtime_symbol_observe(
         searched += 1
         bytes_searched += end - entry_start
         range_members = 0
+        key_member_start = key_member_end = None
         for match in _PLUGIN_RUNTIME_SYMBOL.finditer(data, entry_start, end):
             start, stop = match.span()
             if start > entry_start and (
@@ -171,7 +175,39 @@ def _plugin_runtime_symbol_observe(
                     )
                 elif member_candidate is not None:
                     member_candidate = (entry, member_candidate[1], stop)
+                key_member_start = start - 1 if not range_members else key_member_start
+                key_member_end = stop
                 range_members += 1
+        if range_members and key_index is not None:
+            key_ranges += 1
+            key_bytes += end - entry_start
+            range_keys = 0
+            key_start = key_end = None
+            for key_match in _PLUGIN_CHUNK_KEY.finditer(data, entry_start, end):
+                if not range_keys:
+                    key_start = key_match.start("key")
+                key_end = key_match.end("key")
+                range_keys += 1
+            key_count += range_keys
+            if range_keys:
+                key_physical += 1
+                key_logical += owners
+                key_candidate = (
+                    (entry, key_start, key_end, range_members, key_member_start, key_member_end)
+                    if key_physical == 1 and owners == 1
+                    else None
+                )
+    if key_index is not None:
+        key_index.update(
+            scan_performed=True,
+            key_occurrence_count=key_count,
+            physical_candidate_entries=key_physical,
+            logical_candidate_entries=key_logical,
+            ranges_searched=key_ranges,
+            bytes_searched=key_bytes,
+            candidate=key_candidate,
+            coverage_complete=complete and not omitted,
+        )
     if member_index is not None:
         member_index.update(
             scan_performed=True,
@@ -512,6 +548,250 @@ def _plugin_runtime_member_summary(report: dict, broad_state: dict, state: dict)
         else candidate["reason"]
         if candidate is not None
         else "no_member_match_in_scanned_ranges"
+        if scanned
+        else "not_scanned",
+    )
+    return capture
+
+
+def _plugin_runtime_key_capture() -> dict:
+    return {
+        "status": "unresolved",
+        "query_kind": "member_entry_target_key_cooccurrence",
+        "search_scope": "physical_member_candidate_mapped_js_ranges",
+        "key_occurrence_count": None,
+        "physical_candidate_entries": None,
+        "logical_candidate_entries": None,
+        "member_occurrence_count": None,
+        "key_span_start": None,
+        "key_span_end": None,
+        "member_span_start": None,
+        "member_span_end": None,
+        "ranges_searched": 0,
+        "bytes_searched": 0,
+        "scan_performed": False,
+        "coverage_complete": False,
+        "captured_count": 0,
+        "context_bytes_read": 0,
+        "total_runtime_context_bytes_read": 0,
+        "context_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+        "context_side_limit_bytes": _PLUGIN_CONTEXT_SIDE,
+        "ambiguous": False,
+        "budget_omitted": False,
+        "truncated": True,
+        "reason": "not_scanned",
+        "lexical_context_verified": False,
+        "runtime_binding_established": False,
+        "mapping_resolved": False,
+        "definitions_resolved": False,
+    }
+
+
+def _plugin_runtime_key_state() -> dict:
+    return {
+        "key_occurrence_count": 0,
+        "physical_candidate_entries": 0,
+        "logical_candidate_entries": 0,
+        "context_bytes_read": 0,
+        "candidate_source": None,
+    }
+
+
+def _plugin_runtime_key_discard(state: dict, reason: str) -> None:
+    previous = state["candidate_source"]
+    if previous is not None:
+        previous["runtime_symbol_key_observations"].clear()
+        previous["runtime_symbol_key_capture"].update(
+            captured_count=0,
+            member_occurrence_count=None,
+            key_span_start=None,
+            key_span_end=None,
+            member_span_start=None,
+            member_span_end=None,
+            ambiguous=True,
+            truncated=True,
+            reason=reason,
+        )
+    state["candidate_source"] = None
+
+
+def _plugin_runtime_key_observe(
+    data: bytes | mmap.mmap,
+    index: dict,
+    slots: int,
+    source: dict,
+    broad_state: dict,
+    member_state: dict,
+    state: dict | None,
+) -> None:
+    state = _plugin_runtime_key_state() if state is None else state
+    capture = source["runtime_symbol_key_capture"]
+    capture["total_runtime_context_bytes_read"] = source["runtime_symbol_member_capture"][
+        "shared_runtime_context_bytes_read"
+    ]
+    if not index.get("scan_performed"):
+        capture["reason"] = source["runtime_symbol_member_capture"]["reason"]
+        return
+    for key in ("key_occurrence_count", "physical_candidate_entries", "logical_candidate_entries"):
+        capture[key] = index[key]
+        state[key] += index[key]
+    capture.update(
+        ranges_searched=index["ranges_searched"],
+        bytes_searched=index["bytes_searched"],
+        scan_performed=True,
+        coverage_complete=index["coverage_complete"],
+    )
+    if state["physical_candidate_entries"] > 1 or state["logical_candidate_entries"] > 1:
+        reason = (
+            "global_entry_ambiguity"
+            if state["physical_candidate_entries"] > 1
+            else "ambiguous_entry_range"
+        )
+        capture.update(ambiguous=True, reason=reason)
+        _plugin_runtime_key_discard(state, reason)
+        return
+    candidate = index["candidate"]
+    if candidate is None:
+        previous = state["candidate_source"]
+        if (
+            previous is not None
+            and previous["runtime_symbol_key_capture"]["reason"] == "old_ambiguities_required"
+            and broad_state["candidate_count"] > 1
+            and member_state["physical_candidate_entries"] > 1
+            and not broad_state["context_bytes_read"]
+            and not member_state["context_bytes_read"]
+        ):
+            previous["runtime_symbol_key_capture"]["reason"] = "candidate_map_unavailable"
+        capture.update(
+            reason="target_key_absent_in_scanned_member_ranges"
+            if index["ranges_searched"]
+            else "no_member_candidates_in_scanned_ranges",
+            truncated=not index["coverage_complete"],
+        )
+        return
+    state["candidate_source"] = source
+    entry, key_start, key_end, member_count, member_start, member_end = candidate
+    capture.update(
+        key_span_start=key_start,
+        key_span_end=key_end,
+        member_occurrence_count=member_count,
+        member_span_start=member_start,
+        member_span_end=member_end,
+    )
+    span = key_end - key_start
+    if span > _PLUGIN_RUNTIME_CONTEXT_LIMIT:
+        capture["reason"] = "key_span_limit"
+        return
+    if (
+        broad_state["context_bytes_read"]
+        or member_state["context_bytes_read"]
+        or state["context_bytes_read"]
+    ):
+        capture["reason"] = "runtime_window_already_read"
+        return
+    if broad_state["candidate_count"] <= 1 or member_state["physical_candidate_entries"] <= 1:
+        capture["reason"] = "old_ambiguities_required"
+        return
+    if slots <= 0:
+        capture.update(reason="observation_budget", budget_omitted=True)
+        return
+    name, entry_start, entry_end = entry
+    remaining = _PLUGIN_RUNTIME_CONTEXT_LIMIT - span
+    before = min(_PLUGIN_CONTEXT_SIDE, remaining // 2)
+    after = min(_PLUGIN_CONTEXT_SIDE, remaining - before)
+    start = max(entry_start, key_start - before)
+    end = min(entry_end, len(data), key_end + after)
+    capture["context_bytes_read"] = end - start
+    capture["total_runtime_context_bytes_read"] += end - start
+    state["context_bytes_read"] += end - start
+    try:
+        context = str(memoryview(data)[start:end], "utf-8")
+    except UnicodeError:
+        capture["reason"] = "context_utf8_unavailable"
+        return
+    source["runtime_symbol_key_observations"].append(
+        {
+            "status": "unresolved",
+            "reference_kind": "public_chunk_key_member_cooccurrence",
+            "chunk_id": 525659,
+            "key_occurrence_count": index["key_occurrence_count"],
+            "key_span_start": key_start,
+            "key_span_end": key_end,
+            "member_occurrence_count": member_count,
+            "member_span_start": member_start,
+            "member_span_end": member_end,
+            "member_span_in_context": start <= member_start and member_end <= end,
+            "entry": {
+                "status": "packed_js",
+                "relative_path": name,
+                "offset": entry_start,
+                "size": entry_end - entry_start,
+            },
+            "context_start": start,
+            "context_bytes": end - start,
+            "context_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+            "context": context,
+            "context_truncated": start > entry_start or end < entry_end,
+            "context_utf8_lossless": True,
+            "lexical_context_verified": False,
+            "runtime_binding_established": False,
+            "mapping_resolved": False,
+            "definitions_resolved": False,
+        }
+    )
+    capture.update(
+        captured_count=1,
+        reason="captured_unresolved",
+        truncated=not index["coverage_complete"] or start > entry_start or end < entry_end,
+    )
+
+
+def _plugin_runtime_key_summary(
+    report: dict, broad_state: dict, member_state: dict, state: dict
+) -> dict:
+    capture = _plugin_runtime_key_capture()
+    sources = [source["runtime_symbol_key_capture"] for source in report["sources"]]
+    scanned = [source for source in sources if source["scan_performed"]]
+    for key in ("key_occurrence_count", "physical_candidate_entries", "logical_candidate_entries"):
+        capture[key] = state[key] if scanned else None
+    for key in ("ranges_searched", "bytes_searched"):
+        capture[key] = sum(source[key] for source in scanned)
+    previous = state["candidate_source"]
+    candidate = previous["runtime_symbol_key_capture"] if previous is not None else None
+    if candidate is not None:
+        for key in (
+            "member_occurrence_count",
+            "key_span_start",
+            "key_span_end",
+            "member_span_start",
+            "member_span_end",
+        ):
+            capture[key] = candidate[key]
+    physical, logical = state["physical_candidate_entries"], state["logical_candidate_entries"]
+    captured = sum(source["captured_count"] for source in sources)
+    capture.update(
+        scan_performed=bool(scanned),
+        coverage_complete=report["runtime_symbol_member_capture"]["coverage_complete"],
+        captured_count=captured,
+        context_bytes_read=state["context_bytes_read"],
+        total_runtime_context_bytes_read=broad_state["context_bytes_read"]
+        + member_state["context_bytes_read"]
+        + state["context_bytes_read"],
+        ambiguous=physical > 1 or logical > 1,
+        budget_omitted=any(source["budget_omitted"] for source in sources),
+        truncated=not report["runtime_symbol_member_capture"]["coverage_complete"]
+        or any(source["truncated"] for source in scanned),
+        reason="global_entry_ambiguity"
+        if physical > 1
+        else "ambiguous_entry_range"
+        if logical > 1
+        else "captured_unresolved"
+        if captured
+        else candidate["reason"]
+        if candidate is not None
+        else "target_key_absent_in_scanned_member_ranges"
+        if capture["ranges_searched"]
+        else "no_member_candidates_in_scanned_ranges"
         if scanned
         else "not_scanned",
     )
@@ -1389,8 +1669,10 @@ def _plugin_source_references(
     prefix_state: dict | None = None,
     runtime_state: dict | None = None,
     member_state: dict | None = None,
+    key_state: dict | None = None,
 ) -> dict:
     runtime_state = _plugin_runtime_symbol_state() if runtime_state is None else runtime_state
+    member_state = _plugin_runtime_member_state() if member_state is None else member_state
     report = {
         "path": path.relative_to(resources).as_posix(),
         "read_status": "unreadable",
@@ -1415,6 +1697,8 @@ def _plugin_source_references(
         "runtime_symbol_capture": _plugin_runtime_symbol_capture(),
         "runtime_symbol_member_capture": _plugin_runtime_member_capture(),
         "runtime_symbol_member_observations": [],
+        "runtime_symbol_key_capture": _plugin_runtime_key_capture(),
+        "runtime_symbol_key_observations": [],
     }
     try:
         current = path
@@ -1501,6 +1785,7 @@ def _plugin_source_references(
                         prefix_state,
                     )
                     member_index = {}
+                    key_index = {}
                     _plugin_runtime_symbol_observe(
                         data,
                         entry_index.get("entries"),
@@ -1511,6 +1796,7 @@ def _plugin_source_references(
                         report,
                         runtime_state,
                         member_index=member_index,
+                        key_index=key_index,
                     )
                     _plugin_runtime_member_observe(
                         data,
@@ -1523,6 +1809,20 @@ def _plugin_source_references(
                         report,
                         runtime_state,
                         member_state,
+                    )
+                    _plugin_runtime_key_observe(
+                        data,
+                        key_index,
+                        _PLUGIN_REFERENCE_LIMIT
+                        - len(prior)
+                        - len(report["loader_observations"])
+                        - len(report["entry_prefix_observations"])
+                        - len(report["runtime_symbol_observations"])
+                        - len(report["runtime_symbol_member_observations"]),
+                        report,
+                        runtime_state,
+                        member_state,
+                        key_state,
                     )
         else:
             report["module_observations"], report["module_capture"] = _plugin_module_references(
@@ -1543,6 +1843,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
     prefix_state = _plugin_entry_prefix_state()
     runtime_state = _plugin_runtime_symbol_state()
     member_state = _plugin_runtime_member_state()
+    key_state = _plugin_runtime_key_state()
     report = {
         "status": "unresolved",
         "definitions_resolved": False,
@@ -1562,6 +1863,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         "entry_prefix_capture": _plugin_entry_prefix_capture(),
         "runtime_symbol_capture": _plugin_runtime_symbol_capture(),
         "runtime_symbol_member_capture": _plugin_runtime_member_capture(),
+        "runtime_symbol_key_capture": _plugin_runtime_key_capture(),
         "asar_diagnostic_census_budget": {
             "visit_limit": _PLUGIN_ASAR_DIAGNOSTIC_VISIT_LIMIT,
             "visits": 0,
@@ -1610,6 +1912,7 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
                 prefix_state=prefix_state,
                 runtime_state=runtime_state,
                 member_state=member_state,
+                key_state=key_state,
             )
             report["sources"].append(source)
             remaining -= source["bytes_scanned"]
@@ -1673,6 +1976,9 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
     report["runtime_symbol_capture"] = _plugin_runtime_symbol_summary(report, runtime_state)
     report["runtime_symbol_member_capture"] = _plugin_runtime_member_summary(
         report, runtime_state, member_state
+    )
+    report["runtime_symbol_key_capture"] = _plugin_runtime_key_summary(
+        report, runtime_state, member_state, key_state
     )
     return report
 

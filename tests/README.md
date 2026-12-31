@@ -382,6 +382,54 @@ cases/assertions remain a byte-identical prefix. No mapping, readiness or native
 settings fix is established; baseline, first commands and strict native assertions
 stay unchanged.
 
+
+A separate additive `runtime_symbol_key_capture` (root/source) and source
+`runtime_symbol_key_observations` query now checks the UNCHANGED525659 property
+regex only after each existing deduplicated physical JS range's symbol loop,
+and only when that range had an accepted dot-member occurrence. This explicitly
+adds one bounded matching pass per such range, not per member/HMR use or alias.
+Searched bytes are recorded and remain a subset of the existing shared256MiB
+mapped prefix. O(1) key/member count and min/max state per range reuses the same
+validated owner/index/map. No candidate array, wider JS eligibility, parse, open,
+mapping, outside-prefix read, value parser or filename rule is added.
+
+The immutable Rspack
+[loading template](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/runtime/module_chunk_loading_with_loading.ejs#L10)
+passes chunkId to the reference filename resolver before importing/installing;
+its [generator helpers](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/utils.rs#L167-L268)
+can emit JSON-ID-keyed maps. The
+[filename generator](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/get_chunk_filename.rs#L371-L484)
+also supports literal/ternary/static/direct-ID forms and hoisted/separately
+exported mappings. Exact pinned compiler/options/render mode remain UNKNOWN.
+A scoped missing property is not disproof, and entry-local co-occurrence establishes
+no actual resolver binding, filename, mapping or readiness; strings/comments can match.
+
+Capture requires ONE observed physical co-occurrence entry globally and ONE logical
+JS owner. ALL matching key tokens, including quotes, form the key span; over32768B
+refuses instead of selecting a subset. The balanced key-centered32KiB window uses
+at most16KiB per side and entry/map clipping, retaining every key. Strict UTF-8 is
+attempted once without shifting/retry. ALL member uses/count/span describe ONLY
+that selected entry, not unrelated member entries. Member span stays numeric and
+may be outside context; `member_span_in_context` is literal bounds containment,
+not binding. Ambiguous candidates expose no selected identity or unique spans.
+
+This LAST-priority stage uses only a remaining combined16/source slot. It reads
+only when broad globalcount>1 AND old member physical-entrycount>1 AND BOTH old
+actual read counters0 AND newread0. Those monotonic old ambiguity counts prevent
+future original runtime reads. Any prior discarded/UTF-8-failed old window blocks
+capture. Broad+member+key actual reads share ONE32768B runtime budget. Old member
+`shared_runtime_context_bytes_read` retains its original TWO-stage meaning;
+NEW `total_runtime_context_bytes_read` reports all THREE actual stages. Old separate
+entry-prefix32KiB stays untouched. Later co-occurrence ambiguity discards ONLY new
+context/identity/spans and never reads another; earlier maps are never reopened.
+Every old23 member field,26 broad fields and old array/context/count/coverage/
+truncation value remains EXACT after removing only the new key-query fields.
+Current320 component cases/assertions remain a byte-identical prefix. New canonical
+cases cover four member entries/one key entry, selected HMR counts, distant members,
+all-key spans, aliases, hoisted/nonmember scoped zero, strict UTF-8/partial map,
+shared prior-read/slot gates, source/discovery/byte caps and one real open/map/parse.
+No native/UI/baseline/first-command/settings assertion/deadline or product change.
+
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.
