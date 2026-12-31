@@ -48,6 +48,9 @@ _PLUGIN_RUNTIME_SYMBOL = re.compile(rb"__rspack_esm_ids")
 _PLUGIN_RUNTIME_PRODUCER = b"export const "
 _PLUGIN_RUNTIME_CONTEXT_LIMIT = 32 * 1024
 _PLUGIN_RUNTIME_GETTER_TOKEN = re.compile(rb"p\.u")
+_PLUGIN_RUNTIME_GETTER_PREFIX = b'p.u=e=>"assets/async/"+e+"."+({'
+_PLUGIN_RUNTIME_GETTER_LOOKUP = re.compile(rb"\}\)\[e\]")
+_PLUGIN_RUNTIME_CSS_CONTINUATION = b'+".css"'
 
 
 def _plugin_runtime_symbol_capture() -> dict:
@@ -599,6 +602,11 @@ def _plugin_runtime_key_state() -> dict:
 
 
 def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
+    if policy == "tail-v1":
+        return (
+            "runtime_symbol_key_getter_tail_capture",
+            "runtime_symbol_key_getter_tail_observations",
+        )
     if policy == "getter-v1":
         return "runtime_symbol_key_getter_capture", "runtime_symbol_key_getter_observations"
     prefix = "runtime_symbol_key_member" if policy == "member-v1" else "runtime_symbol_key"
@@ -607,6 +615,12 @@ def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
 
 def _plugin_runtime_context_capture(policy: str) -> dict:
     capture = _plugin_runtime_key_capture()
+    if policy == "tail-v1":
+        capture.update(
+            context_focus="tail-v1",
+            **_plugin_runtime_getter_capture(),
+            **_plugin_runtime_tail_capture(),
+        )
     if policy == "getter-v1":
         capture.update(context_focus="getter-v1", **_plugin_runtime_getter_capture())
     if policy == "member-v1":
@@ -724,6 +738,99 @@ def _plugin_runtime_getter_probe(data: bytes | mmap.mmap, start: int, stop: int)
     }
 
 
+def _plugin_runtime_tail_capture() -> dict:
+    return {
+        "lookup_query_kind": "exact_post_opener_e_index_css_continuation_exclusion",
+        "prefix_check_performed": False,
+        "prefix_byte_checks": 0,
+        "prefix_verified": None,
+        "prefix_span_start": None,
+        "prefix_span_end": None,
+        "lookup_scan_performed": False,
+        "lookup_scan_start": None,
+        "lookup_scan_end": None,
+        "lookup_bytes_searched": 0,
+        "lookup_scan_complete": None,
+        "lookup_raw_token_match_count": None,
+        "lookup_known_css_shape_count": None,
+        "lookup_other_count": None,
+        "lookup_continuation_unclassified_count": None,
+        "lookup_classification_byte_checks": 0,
+        "lookup_classification_complete": None,
+        "lookup_candidate_span_start": None,
+        "lookup_candidate_span_end": None,
+        "key_span_between_opener_and_lookup": None,
+    }
+
+
+def _plugin_runtime_tail_probe(
+    data: bytes | mmap.mmap, head: int, stop: int, key_start: int, key_end: int
+) -> dict:
+    capture = _plugin_runtime_tail_capture()
+    capture["prefix_check_performed"] = True
+    end = min(stop, len(data))
+    for offset, expected in enumerate(_PLUGIN_RUNTIME_GETTER_PREFIX):
+        if head + offset >= end:
+            capture.update(prefix_verified=False, reason="getter_prefix_unavailable")
+            return capture
+        capture["prefix_byte_checks"] += 1
+        if data[head + offset] != expected:
+            capture.update(prefix_verified=False, reason="getter_prefix_mismatch")
+            return capture
+    start = head + len(_PLUGIN_RUNTIME_GETTER_PREFIX)
+    capture.update(prefix_verified=True, prefix_span_start=head, prefix_span_end=start)
+    raw = css = other = unknown = checks = 0
+    candidate_start = candidate_end = None
+    for match in _PLUGIN_RUNTIME_GETTER_LOOKUP.finditer(data, start, end):
+        a, z = match.span()
+        raw += 1
+        for offset, expected in enumerate(_PLUGIN_RUNTIME_CSS_CONTINUATION):
+            if z + offset >= end:
+                unknown += 1
+                break
+            checks += 1
+            if data[z + offset] != expected:
+                other += 1
+                candidate_start = a if other == 1 else None
+                candidate_end = z if other == 1 else None
+                break
+        else:
+            css += 1
+    complete = end == stop
+    classified = complete and not unknown
+    order = None
+    if classified and other == 1:
+        order = start <= key_start and key_end <= candidate_start
+    capture.update(
+        lookup_scan_performed=True,
+        lookup_scan_start=start,
+        lookup_scan_end=end,
+        lookup_bytes_searched=end - start,
+        lookup_scan_complete=complete,
+        lookup_raw_token_match_count=raw,
+        lookup_known_css_shape_count=css,
+        lookup_other_count=other,
+        lookup_continuation_unclassified_count=unknown,
+        lookup_classification_byte_checks=checks,
+        lookup_classification_complete=classified,
+        lookup_candidate_span_start=candidate_start if order else None,
+        lookup_candidate_span_end=candidate_end if order else None,
+        key_span_between_opener_and_lookup=order,
+        reason="lookup_scan_or_classification_incomplete"
+        if not classified
+        else "lookup_token_absent_in_selected_suffix"
+        if not raw
+        else "lookup_other_absent_in_selected_suffix"
+        if not other
+        else "lookup_other_ambiguous"
+        if other > 1
+        else "key_not_between_opener_and_lookup"
+        if not order
+        else "probe_candidate_unresolved",
+    )
+    return capture
+
+
 def _plugin_runtime_key_discard(
     state: dict, reason: str, *, runtime_context_policy: str = "key-v1"
 ) -> None:
@@ -742,9 +849,17 @@ def _plugin_runtime_key_discard(
             truncated=True,
             reason=reason,
         )
-        if runtime_context_policy == "getter-v1":
+        if runtime_context_policy in ("getter-v1", "tail-v1"):
             previous[capture_key].update(
                 getter_candidate_span_start=None, getter_candidate_span_end=None
+            )
+        if runtime_context_policy == "tail-v1":
+            previous[capture_key].update(
+                prefix_span_start=None,
+                prefix_span_end=None,
+                lookup_candidate_span_start=None,
+                lookup_candidate_span_end=None,
+                key_span_between_opener_and_lookup=None,
             )
     state["candidate_source"] = None
 
@@ -820,7 +935,7 @@ def _plugin_runtime_key_observe(
         capture["reason"] = "key_span_limit"
         return
     focus_start, focus_end = key_start, key_end
-    if runtime_context_policy in ("member-v1", "getter-v1"):
+    if runtime_context_policy in ("member-v1", "getter-v1", "tail-v1"):
         focus_start, focus_end = member_start, member_end
         span = focus_end - focus_start
         if span > _PLUGIN_RUNTIME_CONTEXT_LIMIT:
@@ -840,12 +955,19 @@ def _plugin_runtime_key_observe(
         capture.update(reason="observation_budget", budget_omitted=True)
         return
     name, entry_start, entry_end = entry
-    if runtime_context_policy == "getter-v1":
+    if runtime_context_policy in ("getter-v1", "tail-v1"):
         capture.update(_plugin_runtime_getter_probe(data, entry_start, entry_end))
         if capture["getter_candidate_span_start"] is None:
             return
         focus_start = capture["getter_candidate_span_start"]
         focus_end = capture["getter_candidate_span_end"]
+        span = focus_end - focus_start
+    if runtime_context_policy == "tail-v1":
+        capture.update(_plugin_runtime_tail_probe(data, focus_start, entry_end, key_start, key_end))
+        if capture["lookup_candidate_span_start"] is None:
+            return
+        focus_start = capture["lookup_candidate_span_start"]
+        focus_end = capture["lookup_candidate_span_end"]
         span = focus_end - focus_start
     remaining = _PLUGIN_RUNTIME_CONTEXT_LIMIT - span
     before = min(_PLUGIN_CONTEXT_SIDE, remaining // 2)
@@ -862,7 +984,9 @@ def _plugin_runtime_key_observe(
         return
     observation = {
         "status": "unresolved",
-        "reference_kind": "public_p_u_assignment_candidate"
+        "reference_kind": "public_p_u_lookup_tail_candidate"
+        if runtime_context_policy == "tail-v1"
+        else "public_p_u_assignment_candidate"
         if runtime_context_policy == "getter-v1"
         else "public_key_selected_member_context"
         if runtime_context_policy == "member-v1"
@@ -900,6 +1024,19 @@ def _plugin_runtime_key_observe(
             getter_candidate_span_start=focus_start,
             getter_candidate_span_end=focus_end,
             getter_candidate_in_context=start <= focus_start and focus_end <= end,
+        )
+    if runtime_context_policy == "tail-v1":
+        observation.update(
+            key_span_in_context=start <= key_start and key_end <= end,
+            getter_candidate_span_start=capture["getter_candidate_span_start"],
+            getter_candidate_span_end=capture["getter_candidate_span_end"],
+            getter_candidate_in_context=start <= capture["getter_candidate_span_start"]
+            and capture["getter_candidate_span_end"] <= end,
+            prefix_span_start=capture["prefix_span_start"],
+            prefix_span_end=capture["prefix_span_end"],
+            lookup_candidate_span_start=focus_start,
+            lookup_candidate_span_end=focus_end,
+            lookup_candidate_in_context=start <= focus_start and focus_end <= end,
         )
     source[observations_key].append(observation)
     capture.update(
@@ -964,7 +1101,7 @@ def _plugin_runtime_key_summary(
         if scanned
         else "not_scanned",
     )
-    if runtime_context_policy == "getter-v1":
+    if runtime_context_policy in ("getter-v1", "tail-v1"):
         probed = [source for source in sources if source["probe_performed"]]
         capture.update(
             probe_performed=bool(probed),
@@ -985,6 +1122,38 @@ def _plugin_runtime_key_summary(
             capture[key] = sum(source[key] for source in probed) if probed else None
         if candidate is not None:
             for key in ("getter_candidate_span_start", "getter_candidate_span_end"):
+                capture[key] = candidate[key]
+    if runtime_context_policy == "tail-v1":
+        for source in sources:
+            if source["prefix_check_performed"]:
+                capture["prefix_check_performed"] = True
+                capture["prefix_byte_checks"] += source["prefix_byte_checks"]
+                capture["prefix_verified"] = (
+                    capture["prefix_verified"] is not False and source["prefix_verified"]
+                )
+            if source["lookup_scan_performed"]:
+                capture["lookup_scan_performed"] = True
+                for key in ("lookup_bytes_searched", "lookup_classification_byte_checks"):
+                    capture[key] += source[key]
+                for key in (
+                    "lookup_raw_token_match_count",
+                    "lookup_known_css_shape_count",
+                    "lookup_other_count",
+                    "lookup_continuation_unclassified_count",
+                ):
+                    capture[key] = (capture[key] or 0) + source[key]
+                for key in ("lookup_scan_complete", "lookup_classification_complete"):
+                    capture[key] = capture[key] is not False and source[key]
+        if candidate is not None:
+            for key in (
+                "prefix_span_start",
+                "prefix_span_end",
+                "lookup_scan_start",
+                "lookup_scan_end",
+                "lookup_candidate_span_start",
+                "lookup_candidate_span_end",
+                "key_span_between_opener_and_lookup",
+            ):
                 capture[key] = candidate[key]
     return capture
 
@@ -2036,7 +2205,7 @@ def bundled_plugin_lifecycle(
     bundle: Path, *, resources: Path | None = None, runtime_context_policy: str = "key-v1"
 ) -> dict:
     """Observe public RPC literals without resolving bindings, UI state or readiness."""
-    if runtime_context_policy not in ("key-v1", "member-v1", "getter-v1"):
+    if runtime_context_policy not in ("key-v1", "member-v1", "getter-v1", "tail-v1"):
         raise ValueError("Unsupported runtime context policy")
     capture_key, _ = _plugin_runtime_context_fields(runtime_context_policy)
     prefix_state = _plugin_entry_prefix_state()
@@ -2079,6 +2248,14 @@ def bundled_plugin_lifecycle(
             "policy": "getter-v1",
             "key_context": "not_requested",
             "member_context": "not_requested",
+            "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+        }
+    if runtime_context_policy == "tail-v1":
+        report["runtime_context_selection"] = {
+            "policy": "tail-v1",
+            "key_context": "not_requested",
+            "member_context": "not_requested",
+            "getter_context": "not_requested",
             "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
         }
     resources = bundle / "Contents/Resources" if resources is None else resources

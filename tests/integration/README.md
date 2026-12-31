@@ -2895,7 +2895,7 @@ No native/UI/baseline/first-command/settings assertion/deadline or product chang
 
 
 `bundled_plugin_lifecycle` now accepts the explicit Python harness keyword
-`runtime_context_policy`, with fixed values `key-v1` (default), `member-v1` and `getter-v1`.
+`runtime_context_policy`, with fixed values `key-v1` (default), `member-v1`, `getter-v1` and `tail-v1`.
 An omitted or explicit `key-v1` preserves the ENTIRE legacy report exactly:
 no policy marker, alternate empty fields, changed counters or replacement window.
 Unknown policies fail before I/O without echoing arbitrary input. This is not an
@@ -4108,7 +4108,7 @@ serialized bytes, without getter fields or an added getter query pass. Getter mo
 selects `runtime_symbol_key_getter_capture` (root/source) and source
 `runtime_symbol_key_getter_observations`; the root selection marker declares both
 key/member contexts `not_requested`. No earlier final-focus window is read first.
-The native callers now change only the existing static policy literal from
+The getter-focus increment changed only the existing static policy literal from
 `member-v1` to `getter-v1`; restoring that value recovers the entire prior journey
 AST and all bytes outside the two quoted literals. All47 native assertion bodies,
 baseline, commands, settings assertions, guards and deadlines remain unchanged.
@@ -4165,3 +4165,71 @@ its expected policy literal. Every other assertion/body remains unchanged;415
 other existing executed cases retain their source. New canonical fixtures cover
 lexical/work boundaries, unique-or-refuse selection, old-mode byte equality,
 shared-read/slot/alias/global/UTF-8/privacy/resource guards and real I/O forwarding.
+
+
+Tail focus adds fixed `tail-v1` as another single final-window alternative. The
+accepted public getter clips showed exact `p.u=e=>"assets/async/"+e+"."+({`, while
+prior accepted member-source facts showed `})[e]+".css",`. Neither established the
+complete getter, target map association, JS suffix or filename. `tail-v1` reuses
+the existing full-entry unique HEAD probe numerically, without reading a getter
+window first. Only after unchanged candidate/key/member-span/old ambiguity/read/
+LAST-slot/current-map gates does it verify that exact31B prefix at the HEAD and
+add ONE literal `})[e]` matching pass over the ENTIRE suffix after its opener.
+All earlier occurrences count; none are skipped to choose a later/nearest hit.
+
+Each raw5B token gets at most7 scalar checks against immediate exact `+".css"`:
+full match is known_css_shape, first mismatch OTHER, boundary while still matching
+unclassified. Complete inventory/classification and EXACTLY ONE OTHER are required.
+Only then test opener_end<=key_span_start and key_span_end<=candidate_start. An
+early OTHER plus a later one stays ambiguous; a unique pre-key OTHER refuses.
+Ordering is numeric eligibility/provenance only, never map membership. CSS
+exclusion is lexical, not proof of a CSS resolver or correct getter closure;
+comments/strings/nesting/shadowing and unrelated later lookups can mimic shapes.
+Exact CSS-shaped exclusion can itself omit relevant source. Alternate quotes/
+whitespace become OTHER; escaped/spaced/other-index/hoisted/static/literal/ternary
+forms can be omitted. No body/brace/string/value/filename parser or .js selector.
+Cached immutable Rspack9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8 generator references
+cited above document variants, not pinned compiler/options or this query's
+universality. Source version/options and actual current lookup counts stay unknown
+until later approved collection; no query of an actual archive was performed here.
+
+Only this new mode emits `runtime_symbol_key_getter_tail_capture` root/source and
+source `runtime_symbol_key_getter_tail_observations`. Root selection marks key,
+member and getter contexts not_requested BEFORE the sole funded read. Fixed64
+capture fields reuse44 HEAD/base fields without redefining HEAD spans, adding20
+prefix/lookup metadata fields. New unperformed match counts/verification/scan and
+classification completeness/order are null, known work0; HEAD defaults unchanged.
+Root work counts aggregate actual attempts; root candidate/work-range spans stay
+null without a surviving unique entry, while source work ranges retain numeric
+provenance. No entry identity survives global ambiguity. Captured observations
+keep HEAD/key/member/prefix spans numeric with literal containment booleans;
+lookup_candidate_in_context must be true. All binding/mapping/definition flags
+stay false and status unresolved; no semantic closer or filename claim.
+
+Work is explicit: at most31 prefix byte checks, one suffix matcher span M<=entry
+N, and at most7 actual continuation checks per RAW token. Raw=CSS+OTHER+unclassified;
+matcher span and manual inspections are separate metrics. Original HEAD checks
+remain<=68*HEAD raw. Tail policy matcher spans N+M<=2N, not one traversal; each
+pass stays inside the same existing256MiB map. O(1) new counters/spans, no source
+copy/candidate bag/alias rescan/new open/map/parse/I/O; no heap/RSS/walltime promise.
+A unique5B token gets the SAME balanced32KiB runtime/16 combined slots, <=16KiB
+padding/side, entry/map clipping and strict UTF8 once. No fallback/retry/shift/
+reopen/second read; unused budget funds nothing else. Old entry-prefix32KiB is
+separate. Later ambiguity discards only new provisional/identity/candidate spans,
+retains spent work/read and never probes another candidate. All other caps/gates
+and old TWO-stage meanings remain unchanged.
+
+Omitted/explicit key-v1, member-v1 AND getter-v1 entire reports/serialized bytes
+remain EXACT, with no added prefix/lookup check or field in existing modes. Prior
+RPC/module/loader/prefix/broad/member arrays, counts, priorities and coverage stay
+exact. Native changes are ONLY the two existing quoted policy VALUES getter-v1
+to tail-v1; restoring values recovers whole prior AST/bytes. All47 assertions,
+baseline/prompts/sends/commands/settings/guards/deadlines and seven remaining
+protected hashes remain exact. The ONLY old test migration renames
+`test_runtime_focus_both_native_callers_explicitly_select_one_getter_report` to
+`test_runtime_focus_both_native_callers_explicitly_select_one_getter_tail_report`
+and changes its expected policy literal, preserving every assertion/body. Other484
+executed component cases/source remain unchanged; no485-byte-prefix claim.
+New real canonical fixtures cover complete early-hit/CSS/OTHER/order classification,
+raw work bounds/partial/UTF8/privacy/aliases/global/shared budgets, one real open/
+map/parse and strict refusals. These observations do not establish native acceptance.
