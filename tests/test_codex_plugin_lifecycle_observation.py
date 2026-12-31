@@ -4851,7 +4851,7 @@ def test_runtime_focus_member_mode_reuses_one_open_map_parse_and_never_reads_pri
     assert "PRIVATE_EXCLUDED_FOCUS" not in json.dumps(report)
 
 
-def test_runtime_focus_both_native_callers_explicitly_select_one_getter_pair_report():
+def test_runtime_focus_both_native_callers_explicitly_select_one_getter_map_report():
     import ast
 
     root = Path(__file__).parent / "integration"
@@ -4868,7 +4868,7 @@ def test_runtime_focus_both_native_callers_explicitly_select_one_getter_pair_rep
         policies = [arg.value for arg in calls[0].keywords if arg.arg == "runtime_context_policy"]
         assert len(policies) == 1
         assert isinstance(policies[0], ast.Constant)
-        assert policies[0].value == "pair-v1"
+        assert policies[0].value == "map-v1"
 
 
 def test_runtime_focus_member_mode_keeps_source_cap_and_never_opens_seventeenth_source(
@@ -7666,3 +7666,725 @@ def test_runtime_pair_comments_and_strings_are_not_semantic_closers(tmp_path):
     assert group["lexical_context_verified"] is group["definitions_resolved"] is False
     assert group["mapping_resolved"] is group["runtime_binding_established"] is False
     assert group["full_other_span_context_covered"] is False
+
+
+def inline_map_contents(interior=b'1:"left",525659:"fresh",2:"right"', *, suffix=None):
+    if suffix is None:
+        suffix = b',c=({1:"style"})[e]+".css";' + b" " * 50000 + b"c=({1:1})[e]&&p.miniCssF(e);"
+    body = b'p.u=e=>"assets/async/"+e+"."+({' + interior + b'})[e]+".js"' + suffix
+    return coquery_contents(body + member_runtime_body())
+
+
+def test_runtime_map_complete_literal_target_proof_funds_one_current_key_window(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents = inline_map_contents()
+    starts = write_coquery_archive(resources, contents)
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    [source] = report["sources"]
+    cap = source["runtime_symbol_key_getter_map_capture"]
+    assert len(cap) == 107 and len(cap["inline_table_limits"]) == 9
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["inline_table_scan_complete"] is cap["inline_table_lexically_valid"] is True
+    assert cap["inline_table_target_property_count"] == 1
+    assert cap["inline_table_target_span_matches_existing"] is True
+    assert cap["inline_table_properties_validated"] == 3
+    assert cap["lookup_other_count"] == 2 and cap["js_shape_count"] == 1
+    assert cap["lookup_other_span_within_limit"] is False
+    assert cap["lookup_candidate_span_start"] is cap["key_span_between_opener_and_lookup"] is None
+    assert cap["runtime_context_read_attempts"] == cap["captured_count"] == 1
+    [observation] = source["runtime_symbol_key_getter_map_observations"]
+    assert '525659:"fresh"' in observation["context"]
+    assert observation["inline_table_local_association_proven"] is True
+    assert observation["target_value_in_context"] is observation["key_span_in_context"] is True
+    assert observation["entry"]["offset"] == starts["candidate.js"]
+    assert observation["context_bytes"] <= 32768
+    assert cap["inline_table_bytes_loaded"] == cap["inline_table_span_bytes"]
+    assert cap["inline_table_byte_checks"] <= 64 * (cap["inline_table_bytes_loaded"] + 1)
+    assert cap["js_shape_byte_checks"] <= 6 * cap["lookup_raw_token_match_count"]
+    assert cap["context_bytes_read"] == cap["total_runtime_context_bytes_read"]
+    assert report["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    for field in (
+        "lexical_context_verified",
+        "runtime_binding_established",
+        "mapping_resolved",
+        "definitions_resolved",
+    ):
+        assert observation[field] is cap[field] is False
+
+
+def run_inline_map(
+    tmp_path, interior=b'1:"left",525659:"fresh",2:"right"', *, contents=None, aliases=None
+):
+    bundle, resources = resources_for(tmp_path)
+    contents = inline_map_contents(interior) if contents is None else contents
+    starts = write_coquery_archive(resources, contents, aliases=aliases)
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    return report, report["sources"][0]["runtime_symbol_key_getter_map_capture"], starts
+
+
+@pytest.mark.parametrize("key", [b"525659", b'"525659"', b"'525659'"])
+@pytest.mark.parametrize("quote", [b'"', b"'"])
+def test_runtime_map_real_plain_string_keys_and_values_keep_exact_raw_spans(tmp_path, key, quote):
+    interior = b'0:"",' + key + b" : " + quote + b"current-value" + quote + b","
+    report, cap, starts = run_inline_map(tmp_path, interior)
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["inline_table_properties_validated"] == 2
+    assert cap["inline_table_target_key_span_end"] - cap[
+        "inline_table_target_key_span_start"
+    ] == len(key)
+    assert cap["inline_table_target_key_span_start"] == starts[
+        "candidate.js"
+    ] + 31 + interior.index(key)
+    [obs] = report["sources"][0]["runtime_symbol_key_getter_map_observations"]
+    context = obs["context"].encode()
+    a = obs["inline_table_target_value_span_start"] - obs["context_start"]
+    z = obs["inline_table_target_value_span_end"] - obs["context_start"]
+    assert context[a:z] == quote + b"current-value" + quote
+    assert "value" not in obs and cap["inline_table_target_property_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        b"5.25659e5",
+        b"525659e0",
+        b"5256590e-1",
+        b"0.525659e6",
+        b"525659.0",
+        b'"525659"',
+        b"'525659'",
+        b"525659",
+    ],
+)
+@pytest.mark.parametrize("before", [False, True])
+def test_runtime_map_semantic_target_aliases_refuse_complete_table_without_last_wins(
+    tmp_path, alias, before
+):
+    items = [b'525659:"first"', alias + b':"second"']
+    if before:
+        items.reverse()
+    report, cap, _ = run_inline_map(tmp_path, b",".join(items))
+    assert cap["inline_table_scan_complete"] is cap["inline_table_lexically_valid"] is True
+    assert cap["inline_table_target_property_count"] == 2
+    assert cap["inline_table_local_association_proven"] is False
+    assert cap["reason"] == "inline_map_target_ambiguous"
+    assert cap["inline_table_target_key_span_start"] is None
+    assert cap["inline_table_target_value_span_start"] is None
+    assert cap["context_bytes_read"] == cap["runtime_context_read_attempts"] == 0
+    assert report["sources"][0]["runtime_symbol_key_getter_map_observations"] == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        b'"0525659"',
+        b'"525659.0"',
+        b'"5.25659e5"',
+        b'"525659e0"',
+        b'"+525659"',
+        b'"-0"',
+        b'""',
+        b'"a b"',
+        b"0",
+        b"0.0e+32",
+        b"1e2",
+        b"10e-1",
+        b"9007199254740991",
+        b"90071992547409910e-1",
+    ],
+)
+def test_runtime_map_exact_safe_numbers_and_quoted_lookalikes_do_not_alias_target(tmp_path, key):
+    _, cap, _ = run_inline_map(tmp_path, key + b':"other",525659:"fresh"')
+    assert cap["inline_table_local_association_proven"] is True
+    assert (
+        cap["inline_table_target_property_count"] == 1
+        and cap["inline_table_properties_validated"] == 2
+    )
+    assert cap["inline_table_bytes_loaded"] == cap["inline_table_span_bytes"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        b"525658.9999999999999999999",
+        b"525659.0000000000000000001",
+        b"1.5",
+        b"1e-1",
+        b"9007199254740992",
+        b"99999999999999999999999999999999",
+        b"0x8055b",
+        b"0b101",
+        b"0o123",
+        b"525659n",
+        b"525_659",
+        b"0525659",
+        b"-525659",
+        b"+525659",
+        b".525659e6",
+        b"525659.",
+        b"525659e",
+        b"525659e+",
+        b"0e000",
+        b"0e33",
+        b"0e-33",
+        b"0e12345678901234567890",
+        b"NaN",
+        b"Infinity",
+        b"1" * 33,
+        b"1.0000000000000000000000000000000",
+    ],
+)
+def test_runtime_map_unsupported_or_precision_sensitive_numeric_key_refuses_entire_proof(
+    tmp_path, key
+):
+    report, cap, _ = run_inline_map(tmp_path, b'525659:"fresh",' + key + b':"unsupported"')
+    assert cap["inline_table_scan_performed"] is True
+    assert cap["inline_table_scan_complete"] is cap["inline_table_lexically_valid"] is False
+    assert cap["inline_table_local_association_proven"] is False
+    assert cap["inline_table_target_property_count"] is None
+    assert cap["inline_table_target_value_span_start"] is None
+    assert cap["inline_table_failure_offset"] is not None
+    assert cap["context_bytes_read"] == cap["runtime_context_read_attempts"] == 0
+    assert report["sources"][0]["runtime_symbol_key_getter_map_observations"] == []
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        b'/* ignored? */1:"x"',
+        b'// comment\n1:"x"',
+        b'1:{525659:"nested"}',
+        b'1:["x"]',
+        b"1:call()",
+        b"1:1",
+        b"1:true",
+        b"1:null",
+        b"1:`text`",
+        b"...other",
+        b'[1]:"x"',
+        b"method(){}",
+        b"get value(){}",
+        b'bare:"x"',
+        b'"__proto__":"x"',
+        b"'__proto__':'x'",
+        b'"escaped\\u0031":"x"',
+        b'1:"escaped\\n"',
+        b'1:"control\x01"',
+        b'1:"nonascii\xc3\xa9"',
+        b'1:"missing',
+        b"1:",
+        b'};x={1:"x"',
+        b",",
+        b'1:"x";2:"y"',
+        b'1:"x"2:"y"',
+    ],
+)
+def test_runtime_map_unsupported_table_syntax_cannot_leave_partial_target_proof(tmp_path, tail):
+    _, cap, _ = run_inline_map(tmp_path, b'525659:"fresh",' + tail)
+    assert cap["inline_table_scan_performed"] is True
+    assert cap["inline_table_local_association_proven"] is False
+    assert cap["inline_table_target_property_count"] is None
+    assert cap["inline_table_target_key_span_start"] is None
+    assert cap["inline_table_scan_complete"] is False and cap["context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        b"525659:'lookalike'",
+        b'{525659:"lookalike"}',
+        b"/* 525659:value */",
+        b"__proto__",
+        b"{}:,[]()",
+        b"",
+        b"\\",
+    ],
+)
+def test_runtime_map_value_content_is_consumed_without_property_search(tmp_path, value):
+    if b'"' in value:
+        literal = b"'" + value + b"'"
+    else:
+        literal = b'"' + value + b'"'
+    _, cap, _ = run_inline_map(tmp_path, b"1:" + literal + b',525659:"fresh"')
+    if value == b"\\":
+        assert cap["inline_table_local_association_proven"] is False
+    elif b"{525659:" in value:
+        assert cap["inline_table_target_property_count"] == 1
+        assert cap["inline_table_target_span_matches_existing"] is False
+        assert cap["reason"] == "inline_map_target_span_mismatch"
+        assert cap["context_bytes_read"] == 0
+    else:
+        assert cap["inline_table_local_association_proven"] is True
+
+
+@pytest.mark.parametrize("kind,limit", [("key", 64), ("value", 128), ("whitespace", 64)])
+@pytest.mark.parametrize("extra", [0, 1])
+def test_runtime_map_scalar_limits_apply_before_any_unbounded_work(tmp_path, kind, limit, extra):
+    count = limit + extra
+    if kind == "key":
+        interior = b'"' + b"k" * count + b'":"v",525659:"fresh"'
+    elif kind == "value":
+        interior = b'1:"' + b"v" * count + b'",525659:"fresh"'
+    else:
+        interior = b" " * count + b'525659:"fresh"' + b" " * count
+    _, cap, _ = run_inline_map(tmp_path, interior)
+    assert cap["inline_table_local_association_proven"] is (extra == 0)
+    assert cap["inline_table_byte_checks"] <= 64 * (cap["inline_table_bytes_loaded"] + 1)
+    if extra:
+        assert cap["inline_table_bytes_loaded"] <= len(interior)
+        assert cap["context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("size", [262144, 262145])
+def test_runtime_map_entire_table_new_cpu_budget_is_separate_from_context_budget(tmp_path, size):
+    first = b'525659:"fresh"'
+    n, remaining = divmod(size - len(first), 5)
+    interior = first + b',1:""' * n + b" " * remaining
+    assert len(interior) == size
+    _, cap, _ = run_inline_map(tmp_path, interior)
+    assert cap["inline_table_span_bytes"] == size
+    if size == 262144:
+        assert cap["inline_table_local_association_proven"] is True
+        assert cap["inline_table_bytes_loaded"] == size
+        assert cap["inline_table_properties_validated"] == n + 1
+        assert cap["context_bytes_read"] <= 32768
+        assert cap["inline_table_byte_checks"] <= 64 * (size + 1)
+    else:
+        assert cap["reason"] == "inline_map_span_limit"
+        assert cap["inline_table_scan_performed"] is False
+        assert cap["inline_table_bytes_loaded"] == cap["context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize(
+    "suffix,reason,count",
+    [
+        (b";", "captured_unresolved", 1),
+        (b";c=({1:1})[e]&&p.miniCssF(e);", "captured_unresolved", 1),
+        (b';/* })[e]+".js" */', "js_shape_ambiguous", 2),
+        (b";'})[e]+\".js\"';", "js_shape_ambiguous", 2),
+    ],
+)
+def test_runtime_map_counts_complete_js_subset_before_any_context_or_lexer(
+    tmp_path, suffix, reason, count
+):
+    _, cap, _ = run_inline_map(tmp_path, contents=inline_map_contents(suffix=suffix))
+    assert cap["js_shape_count"] == count and cap["js_shape_inventory_complete"] is True
+    assert cap["reason"] == reason
+    if count > 1:
+        assert cap["js_shape_span_start"] is cap["inline_table_span_start"] is None
+        assert cap["inline_table_scan_performed"] is False and cap["context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("continuation", [b'+".css"', b"+'.js'", b' +".js"', b'+".JS"', b"+ext"])
+def test_runtime_map_js_continuation_subset_is_exact_and_scoped(tmp_path, continuation):
+    contents = inline_map_contents()
+    contents["candidate.js"] = contents["candidate.js"].replace(
+        b'})[e]+".js"', b"})[e]" + continuation, 1
+    )
+    _, cap, _ = run_inline_map(tmp_path, contents=contents)
+    assert cap["js_shape_count"] == 0 and cap["js_shape_inventory_complete"] is True
+    assert cap["reason"] == "js_shape_absent_in_selected_suffix"
+    assert cap["inline_table_scan_performed"] is False and cap["context_bytes_read"] == 0
+
+
+def test_runtime_map_unique_early_shape_is_not_filtered_away_by_key_order(tmp_path):
+    body = b'p.u=e=>"assets/async/"+e+"."+({1:"x"})[e]+".js";other={525659:"elsewhere"};'
+    _, cap, _ = run_inline_map(tmp_path, contents=coquery_contents(body + member_runtime_body()))
+    assert cap["js_shape_count"] == 1
+    assert cap["reason"] == "inline_map_key_outside_bounds"
+    assert cap["inline_table_scan_performed"] is False and cap["context_bytes_read"] == 0
+
+
+def test_runtime_map_anchored_text_inside_outer_comment_is_only_local_proof(tmp_path):
+    contents = inline_map_contents()
+    contents["candidate.js"] = b"/*" + contents["candidate.js"] + b"*/"
+    report, cap, _ = run_inline_map(tmp_path, contents=contents)
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["lexical_context_verified"] is cap["runtime_binding_established"] is False
+    assert report["status"] == "unresolved" and report["definitions_resolved"] is False
+
+
+@pytest.mark.parametrize("prior", [14, 15, 16])
+def test_runtime_map_single_context_keeps_strict_physical_record_caps(tmp_path, prior):
+    contents = inline_map_contents()
+    contents["prior.js"] = b"'plugin/install';" * 7 + b"'plugin/installed';" * 7
+    if prior >= 15:
+        contents["prior.js"] += b"var m={fGFs(e,t,n){}};"
+    if prior == 16:
+        contents["prior.js"] += b"'plugin/install';'plugin/installed';"
+    report, cap, _ = run_inline_map(tmp_path, contents=contents)
+    [source] = report["sources"]
+    assert cap["record_budget_policy"] == "strict_single_context_v1"
+    assert (
+        cap["combined_record_limit_per_source"]
+        == cap["combined_context_segment_limit_per_source"]
+        == 16
+    )
+    assert (
+        cap["combined_records_exported"]
+        == cap["combined_context_segments_exported"]
+        == min(16, prior + 1)
+    )
+    assert cap["captured_count"] == cap["runtime_context_read_attempts"] == int(prior < 16)
+    assert len(source["references"]) + len(source["module_observations"]) == prior
+    if prior == 16:
+        assert cap["reason"] == "observation_budget"
+        assert cap["probe_performed"] is cap["inline_table_scan_performed"] is False
+    else:
+        assert len(source["runtime_symbol_key_getter_map_observations"]) == 1
+
+
+@pytest.mark.parametrize("invalid", ["byte", "end_boundary", "prefix"])
+def test_runtime_map_strict_utf8_one_attempt_retains_local_proof_without_retry(tmp_path, invalid):
+    contents = inline_map_contents()
+    body = contents["candidate.js"]
+    if invalid == "prefix":
+        body = b"\xff" + body
+    else:
+        key = body.index(b"525659")
+        point = 1000 if invalid == "byte" else key + 6 + 16381 - 1
+        bad = b"\xff" if invalid == "byte" else b"\xc3\xa9"
+        body = body[:point] + bad + body[point + len(bad) :]
+    contents["candidate.js"] = body
+    report, cap, _ = run_inline_map(tmp_path, contents=contents)
+    assert cap["inline_table_scan_complete"] is cap["inline_table_local_association_proven"] is True
+    assert cap["reason"] == "context_utf8_unavailable"
+    assert cap["runtime_context_read_attempts"] == 1 and 0 < cap["context_bytes_read"] <= 32768
+    assert cap["captured_count"] == 0
+    assert report["sources"][0]["runtime_symbol_key_getter_map_observations"] == []
+
+
+@pytest.mark.parametrize("aliases", [1, 2, 3])
+def test_runtime_map_logical_aliases_refuse_before_any_new_query_or_lexer(tmp_path, aliases):
+    report, cap, _ = run_inline_map(
+        tmp_path, aliases={f"alias-{i}.js": "candidate.js" for i in range(aliases)}
+    )
+    assert (
+        cap["physical_candidate_entries"] == 1 and cap["logical_candidate_entries"] == aliases + 1
+    )
+    assert cap["reason"] == "ambiguous_entry_range"
+    assert cap["probe_performed"] is cap["inline_table_scan_performed"] is False
+    assert cap["js_shape_classification_performed"] is False and cap["js_shape_count"] is None
+    assert cap["inline_table_bytes_loaded"] == cap["context_bytes_read"] == 0
+    assert report["sources"][0]["runtime_symbol_key_getter_map_observations"] == []
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_runtime_map_global_ambiguity_discards_only_new_context_provenance_and_keeps_spent_work(
+    tmp_path, invalid
+):
+    bundle, resources = resources_for(tmp_path)
+    contents = inline_map_contents()
+    if invalid:
+        contents["candidate.js"] = b"\xff" + contents["candidate.js"]
+    contents["prior.js"] = b"'plugin/install';'plugin/installed';var m={fGFs(e,t,n){}};"
+    for i in range(3):
+        write_coquery_archive(resources, contents, filename=f"{i}.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    cap = report["runtime_symbol_key_getter_map_capture"]
+    assert cap["reason"] == "global_entry_ambiguity" and cap["ambiguous"] is True
+    assert cap["runtime_context_read_attempts"] == 1 and cap["context_bytes_read"] > 0
+    assert (
+        cap["inline_table_bytes_loaded"] > 0
+        and cap["inline_table_local_association_proven"] is False
+    )
+    assert cap["inline_table_target_property_count"] is None
+    for source in report["sources"]:
+        local = source["runtime_symbol_key_getter_map_capture"]
+        assert source["runtime_symbol_key_getter_map_observations"] == []
+        assert local["js_shape_span_start"] is local["inline_table_target_value_span_end"] is None
+        assert local["inline_table_local_association_proven"] is False
+        assert len(source["references"]) == 2 and len(source["module_observations"]) == 1
+        assert (
+            local["combined_records_exported"] == local["combined_context_segments_exported"] == 3
+        )
+    assert (
+        report["sources"][1]["runtime_symbol_key_getter_map_capture"]["inline_table_bytes_loaded"]
+        == 0
+    )
+    assert (
+        report["sources"][2]["runtime_symbol_key_getter_map_capture"][
+            "runtime_context_read_attempts"
+        ]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("stage", ["broad", "member"])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_runtime_map_any_actual_old_read_blocks_new_subset_lexer_and_context(
+    tmp_path, stage, invalid
+):
+    bundle, resources = resources_for(tmp_path)
+    prior = (b"\xff" if invalid else b"") + (
+        b"x.__rspack_esm_ids;" if stage == "broad" else member_runtime_body()
+    )
+    write_coquery_archive(resources, {"prior.js": prior}, filename="0.asar")
+    write_coquery_archive(resources, inline_map_contents(), filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    cap = report["sources"][1]["runtime_symbol_key_getter_map_capture"]
+    assert cap["reason"] == "runtime_window_already_read"
+    assert (
+        cap["probe_performed"]
+        is cap["js_shape_classification_performed"]
+        is cap["inline_table_scan_performed"]
+        is False
+    )
+    assert cap["context_bytes_read"] == cap["runtime_context_read_attempts"] == 0
+    assert report["runtime_symbol_key_getter_map_capture"]["total_runtime_context_bytes_read"] > 0
+
+
+def test_runtime_map_entry_prefix_budget_remains_separate_after_new_global_discard(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents = inline_map_contents()
+    contents["prefix.js"] = (
+        entry_prefix_body(rpc_count=14).replace(b"var modules={fGFs(e,t,n){}};", b"") + b" " * 60000
+    )
+    write_coquery_archive(resources, contents, filename="0.asar")
+    write_coquery_archive(resources, inline_map_contents(), filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    first = report["sources"][0]
+    assert first["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    assert len(first["entry_prefix_observations"]) == 1
+    cap = first["runtime_symbol_key_getter_map_capture"]
+    assert cap["runtime_context_read_attempts"] == 1
+    assert 0 < cap["context_bytes_read"] <= 32768
+    assert cap["combined_records_exported"] == cap["combined_context_segments_exported"] == 15
+    assert first["runtime_symbol_key_getter_map_observations"] == []
+
+
+def test_runtime_map_partial_and_earlier_unavailable_map_never_reopens(tmp_path):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    bundle, resources = resources_for(tmp_path)
+    body = inline_map_contents()["candidate.js"]
+    contents = {f"other-{i}.js": member_runtime_body() for i in range(3)}
+    contents["candidate.js"] = body
+    starts = write_coquery_archive(resources, contents)
+    source = _plugin_source_references(
+        resources,
+        resources / "app.asar",
+        starts["candidate.js"] + body.index(b"})[e]") + 11,
+        runtime_context_policy="map-v1",
+    )
+    cap = source["runtime_symbol_key_getter_map_capture"]
+    assert cap["probe_scan_complete"] is False
+    assert cap["js_shape_count"] is None and cap["inline_table_scan_performed"] is False
+    assert cap["context_bytes_read"] == 0
+    (resources / "app.asar").unlink()
+    write_coquery_archive(
+        resources, {"candidate.js": entry_prefix_body(rpc_count=16) + body}, filename="0.asar"
+    )
+    write_coquery_archive(
+        resources, {f"other-{i}.js": member_runtime_body() for i in range(3)}, filename="1.asar"
+    )
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    assert report["runtime_symbol_key_getter_map_capture"]["reason"] == "candidate_map_unavailable"
+    assert report["runtime_symbol_key_getter_map_capture"]["inline_table_bytes_loaded"] == 0
+
+
+def test_runtime_map_one_real_open_map_and_asar_parse_exclude_other_payloads(tmp_path, monkeypatch):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    contents = inline_map_contents()
+    contents["other-0.js"] += b';p.u=e=>"not-selected";})[e]+".js";'
+    contents["private.bin"] = b'PRIVATE_MAP_PAYLOAD p.u=({525659:"private"})[e]+".js"'
+    files, payload = {}, b""
+    for name, body in contents.items():
+        files[name] = {"offset": str(len(payload)), "size": len(body)}
+        payload += body
+    files["nonjs-alias.bin"] = dict(files["candidate.js"])
+    files["unpacked.js"] = {"size": 1, "unpacked": True}
+    files["linked.js"] = {"link": "unpacked.js"}
+    raw = canonical_asar({"files": files}, payload)
+    path = resources / "app.asar"
+    path.write_bytes(raw)
+    original_open, original_map, original_json = Path.open, codex_handoff.mmap.mmap, json.loads
+    calls = []
+
+    def observe_open(target, *args, **kwargs):
+        assert target == path
+        calls.append("open")
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        calls.append("map")
+        return original_map(*args, **kwargs)
+
+    def observe_json(*args, **kwargs):
+        calls.append("parse")
+        return original_json(*args, **kwargs)
+
+    # Forward real IO/parser boundaries; the new lexical subject and reads remain real.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        boundary.setattr(codex_handoff.json, "loads", observe_json)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    assert calls == ["open", "map", "parse"]
+    cap = report["runtime_symbol_key_getter_map_capture"]
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["probe_bytes_searched"] == len(contents["candidate.js"])
+    assert "PRIVATE_MAP_PAYLOAD" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "policy", [None, "key-v1", "member-v1", "getter-v1", "tail-v1", "span-v1", "pair-v1"]
+)
+def test_runtime_map_existing_selections_have_no_new_family_or_lexer_fields(tmp_path, policy):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(resources, inline_map_contents())
+    report = bundled_plugin_lifecycle(
+        bundle, **({"runtime_context_policy": policy} if policy else {})
+    )
+    assert "runtime_symbol_key_getter_map_capture" not in report
+    source = report["sources"][0]
+    assert "runtime_symbol_key_getter_map_capture" not in source
+    assert "runtime_symbol_key_getter_map_observations" not in source
+    assert "inline_table_bytes_loaded" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "nonasar", "unsafe", "overlap"])
+def test_runtime_map_unvalidated_sources_leave_new_grammar_and_work_unknown(tmp_path, state):
+    bundle, resources = resources_for(tmp_path)
+    if state == "empty":
+        (resources / "app.asar").write_bytes(b"")
+    elif state == "nonasar":
+        (resources / "public.js").write_bytes(b"PRIVATE_MAP_STANDALONE")
+    elif state != "missing":
+        files = {"candidate.js": {"offset": "0", "size": 9}}
+        if state == "unsafe":
+            files = {"../candidate.js": {"offset": "0", "size": 9}}
+        else:
+            files["partial.js"] = {"offset": "1", "size": 8}
+        (resources / "app.asar").write_bytes(canonical_asar({"files": files}, b"p.u=xxxx;"))
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    cap = report["runtime_symbol_key_getter_map_capture"]
+    assert len(cap) == 107
+    assert cap["inline_table_scan_complete"] is cap["inline_table_target_property_count"] is None
+    assert cap["js_shape_count"] is None and cap["inline_table_scan_performed"] is False
+    assert cap["inline_table_bytes_loaded"] == cap["runtime_context_read_attempts"] == 0
+    assert "PRIVATE_MAP_STANDALONE" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("policy", ["MAP-v1", "map-v2", "UNTRUSTED_MAP_POLICY"])
+def test_runtime_map_invalid_policy_rejects_before_io_without_echo(tmp_path, monkeypatch, policy):
+    bundle, _ = resources_for(tmp_path)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Unsupported policy must fail before IO")
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "stat", forbidden)
+        with pytest.raises(ValueError, match="^Unsupported runtime context policy$"):
+            bundled_plugin_lifecycle(bundle, runtime_context_policy=policy)
+
+
+@pytest.mark.parametrize("number", [b"0." + b"0" * 30, b"0e+32", b"0e-32", b"0e+00"])
+def test_runtime_map_bounded_exact_zero_numeric_endpoints_remain_supported(tmp_path, number):
+    _, cap, _ = run_inline_map(tmp_path, number + b':"other",525659:"fresh"')
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["inline_table_numeric_keys_validated"] == 2
+    assert cap["inline_table_byte_checks"] <= 64 * (cap["inline_table_bytes_loaded"] + 1)
+
+
+def test_runtime_map_target_looking_value_alone_is_not_a_target_property(tmp_path):
+    _, cap, _ = run_inline_map(tmp_path, b'1:"{525659:fake}"')
+    assert cap["inline_table_scan_complete"] is cap["inline_table_lexically_valid"] is True
+    assert cap["inline_table_target_property_count"] == 0
+    assert cap["reason"] == "inline_map_target_absent"
+    assert cap["runtime_context_read_attempts"] == 0
+
+
+@pytest.mark.parametrize(
+    "tail,reason,unknown",
+    [
+        (b'})[e]+".j', "js_shape_scan_or_classification_incomplete", 1),
+        (b"", "js_shape_absent_in_selected_suffix", 0),
+    ],
+)
+def test_runtime_map_complete_entry_with_missing_or_truncated_js_shape_does_not_parse(
+    tmp_path, tail, reason, unknown
+):
+    body = member_runtime_body() + b';p.u=e=>"assets/async/"+e+"."+({525659:"fresh"' + tail
+    _, cap, _ = run_inline_map(tmp_path, contents=coquery_contents(body))
+    assert cap["probe_scan_complete"] is cap["lookup_scan_complete"] is True
+    assert cap["js_shape_classification_performed"] is True
+    assert cap["js_shape_count"] == 0 and cap["js_shape_unclassified_count"] == unknown
+    assert cap["reason"] == reason
+    assert cap["inline_table_scan_performed"] is False and cap["context_bytes_read"] == 0
+
+
+def test_runtime_map_utf8_offsets_stay_bytes_and_context_contains_whole_current_value(tmp_path):
+    contents = inline_map_contents()
+    contents["candidate.js"] = "// π😀\n".encode() + contents["candidate.js"]
+    report, cap, starts = run_inline_map(tmp_path, contents=contents)
+    [obs] = report["sources"][0]["runtime_symbol_key_getter_map_observations"]
+    expected = starts["candidate.js"] + contents["candidate.js"].index(b"525659")
+    assert cap["key_span_start"] == cap["inline_table_target_key_span_start"] == expected
+    assert obs["context"].encode() == contents["candidate.js"][: obs["context_bytes"]]
+    assert obs["target_value_in_context"] is obs["context_utf8_lossless"] is True
+
+
+def test_runtime_map_global_report_limit_returns_to_256_physical_contexts(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents = inline_map_contents()
+    contents["prior.js"] = (
+        b"'plugin/install';" * 7 + b"'plugin/installed';" * 7 + b"var m={fGFs(e,t,n){}};"
+    )
+    write_coquery_archive(resources, contents, filename="00.asar")
+    for i in range(1, 16):
+        write_coquery_archive(
+            resources,
+            {"public.js": b"'plugin/install';" * 8 + b"'plugin/installed';" * 8},
+            filename=f"{i:02}.asar",
+        )
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    cap = report["runtime_symbol_key_getter_map_capture"]
+    assert len(report["sources"]) == 16 and cap["captured_count"] == 1
+    assert cap["combined_records_exported"] == cap["combined_context_segments_exported"] == 256
+    assert cap["runtime_context_read_attempts"] == 1
+    for source in report["sources"]:
+        local = source["runtime_symbol_key_getter_map_capture"]
+        assert (
+            local["combined_records_exported"] == local["combined_context_segments_exported"] == 16
+        )
+
+
+def test_runtime_map_actual_shared_prefix_cap_and_source_cap_do_not_open_unavailable_sources(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    other = member_runtime_body()
+    body = inline_map_contents()["candidate.js"]
+    files = {f"other-{i}.js": {"offset": str(i * len(other)), "size": len(other)} for i in range(3)}
+    files["candidate.js"] = {"offset": str(3 * len(other)), "size": BYTE_LIMIT + 256}
+    framed = canonical_asar({"files": files})
+    path = resources / "00.asar"
+    with path.open("wb") as stream:
+        stream.write(framed + other * 3 + body)
+        stream.seek(BYTE_LIMIT + 1)
+        stream.write(b"PRIVATE_MAP_BEYOND_PREFIX")
+        stream.truncate(len(framed) + 3 * len(other) + BYTE_LIMIT + 256)
+    for i in range(1, 17):
+        write_coquery_archive(resources, inline_map_contents(), filename=f"{i:02}.asar")
+    original = Path.open
+    opened = []
+
+    def bounded_open(target, *args, **kwargs):
+        assert target == path
+        opened.append(target)
+        return original(target, *args, **kwargs)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="map-v1")
+    assert opened == [path] and len(report["sources"]) == 16
+    assert report["source_limit_reached"] is True
+    assert report["sources"][0]["bytes_scanned"] == BYTE_LIMIT
+    assert report["sources"][1]["read_status"] == "byte_budget"
+    cap = report["runtime_symbol_key_getter_map_capture"]
+    assert cap["probe_scan_complete"] is False
+    assert cap["inline_table_scan_performed"] is False and cap["context_bytes_read"] == 0
+    assert "PRIVATE_MAP_BEYOND_PREFIX" not in json.dumps(report)

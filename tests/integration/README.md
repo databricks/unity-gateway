@@ -4349,3 +4349,61 @@ first/second UTF8 failures/all-or-nothing export, per-segment clips/gap/count/wi
 requirements, budgets/global/refusal/privacy/realmap caps/noextraIO. They do not
 establish semantic closers, target map/filename/runtime/branch/readiness or native
 acceptance. Actual client pair source remains unobserved until later approval.
+
+
+### Current inline-table lexical observation (`map-v1`)
+
+The native packaged-plugin observer explicitly selects `map-v1`. This mode adds
+new parsing and mapped-source inspection work: after the existing complete HEAD
+and suffix inventories, an exact `+".js"` continuation is counted as a separate
+subset of the original OTHER matches. The complete subset must contain exactly
+one occurrence before any key-order test. The original 70 fields retain their
+OTHER counts, full-span limits, exact-one nulls and entry-ambiguity meanings.
+
+A new finite lexer validates the entire interval between the verified inline
+prefix and that unique JS-shaped tail. Its supported subset contains numeric or
+plain quoted ASCII data keys and plain quoted ASCII string values, separated by
+colons, commas, optional trailing comma and ASCII whitespace. It refuses comments,
+nested values, expressions, escapes, Unicode, computed/spread/method keys and
+`__proto__`. The new work is capped at 256 KiB, with one cached source-byte load
+per visited byte and at most `64 * (loaded + 1)` manual byte checks. Additional
+JS-continuation checks are separate and bounded by six times the existing raw
+lookup count. This is additional lexical parsing, not an unchanged single pass.
+
+Quoted key bodies are limited to 64 bytes, value bodies to 128, and maximal
+whitespace runs to 64. Numeric tokens are limited to 32 bytes and decimal
+exponents to two digits with absolute value at most 32, before arithmetic.
+Exact bounded rational normalization accepts only nonnegative integer values
+through `2^53 - 1`; no float, JavaScript or general number-to-string evaluator is
+used. Equivalent numeric target keys, including `5.25659e5` and `525659.0`, count
+as duplicate target properties and refuse the proof. Quoted `"525659"` matches;
+quoted `"0525659"` and `"5.25659e5"` remain distinct string keys. Unsupported or
+precision-sensitive forms refuse the entire validation. Every value byte is
+consumed; target-looking text inside values cannot establish a property.
+
+Only complete supported validation with exactly one semantic target property,
+whose raw key span equals the existing key span including quotes, permits one
+fresh key-focused context. The whole raw value token must fit that context; the
+lexer emits no parsed value and never reuses a historical value. This mode uses
+the existing single read site: at most one funded strict UTF-8 attempt and 32 KiB,
+16 records and 16 physical excerpts per source, 256 per report. The pair-only
+17-excerpt exception and two-read policy remain exclusive to `pair-v1`. Earlier
+observations keep their priority, and the old entry-prefix budget stays separate.
+
+The fixed root/source capture has 107 fields, including nine fixed lexer limits.
+The new marker and family describe only a local literal association. The outer
+comment/string state, JavaScript scope, getter identity, runtime binding, mapping,
+filename and native readiness remain unresolved; all legacy binding flags stay
+false. Partial scans and unsupported syntax are scoped refusals, not absence or
+invalid-client claims. Later global ambiguity discards only the new context and
+provenance while retaining actual work and read counts.
+
+Reference: immutable Rspack `9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8`,
+`utils.rs` 167–268, `get_chunk_filename.rs` 371–401 and 460–485, and
+`module_chunk_loading_with_loading.ejs`. These sources support chunk-ID map and
+loader patterns but currently hoist multi-entry maps. The actual pinned compiler,
+options and mode are unknown; observed inline syntax grounds this narrow subset,
+not a universal format claim. Synthetic canonical component coverage validates
+this policy; no native acceptance is established. Entire reports and serialized
+bytes for omitted/explicit `key-v1`, `member-v1`, `getter-v1`, `tail-v1`, `span-v1`
+and `pair-v1` must remain exact, with no new lexer work in those modes.

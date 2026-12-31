@@ -52,6 +52,7 @@ _PLUGIN_RUNTIME_GETTER_PREFIX = b'p.u=e=>"assets/async/"+e+"."+({'
 _PLUGIN_RUNTIME_GETTER_LOOKUP = re.compile(rb"\}\)\[e\]")
 _PLUGIN_RUNTIME_CSS_CONTINUATION = b'+".css"'
 _PLUGIN_RUNTIME_PAIR_SEGMENT_LIMIT = 16 * 1024
+_PLUGIN_RUNTIME_JS_CONTINUATION = b'+".js"'
 
 
 def _plugin_runtime_symbol_capture() -> dict:
@@ -603,6 +604,8 @@ def _plugin_runtime_key_state() -> dict:
 
 
 def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
+    if policy == "map-v1":
+        return "runtime_symbol_key_getter_map_capture", "runtime_symbol_key_getter_map_observations"
     if policy == "pair-v1":
         return (
             "runtime_symbol_key_getter_other_pair_capture",
@@ -626,6 +629,14 @@ def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
 
 def _plugin_runtime_context_capture(policy: str) -> dict:
     capture = _plugin_runtime_key_capture()
+    if policy == "map-v1":
+        capture.update(
+            context_focus="map-v1",
+            **_plugin_runtime_getter_capture(),
+            **_plugin_runtime_tail_capture(),
+            **_plugin_runtime_other_span_capture(),
+            **_plugin_runtime_map_capture(),
+        )
     if policy == "pair-v1":
         capture.update(
             context_focus="pair-v1",
@@ -797,10 +808,15 @@ def _plugin_runtime_tail_probe(
     key_end: int,
     *,
     collect_other_span: bool = False,
+    classify_js_shape: bool = False,
 ) -> dict:
     capture = _plugin_runtime_tail_capture()
     if collect_other_span:
         capture.update(_plugin_runtime_other_span_capture())
+    if classify_js_shape:
+        capture.update(
+            {k: v for k, v in _plugin_runtime_map_capture().items() if k.startswith("js_shape_")}
+        )
     capture["prefix_check_performed"] = True
     end = min(stop, len(data))
     for offset, expected in enumerate(_PLUGIN_RUNTIME_GETTER_PREFIX):
@@ -815,6 +831,10 @@ def _plugin_runtime_tail_probe(
     capture.update(prefix_verified=True, prefix_span_start=head, prefix_span_end=start)
     raw = css = other = unknown = checks = 0
     candidate_start = candidate_end = None
+    if classify_js_shape:
+        js_count = js_unknown = js_checks = 0
+        js_start = js_end = None
+        capture["js_shape_classification_performed"] = True
     if collect_other_span:
         other_start = other_end = None
     for match in _PLUGIN_RUNTIME_GETTER_LOOKUP.finditer(data, start, end):
@@ -832,6 +852,18 @@ def _plugin_runtime_tail_probe(
                 if collect_other_span:
                     other_start = a if other_start is None else min(other_start, a)
                     other_end = z if other_end is None else max(other_end, z)
+                if classify_js_shape:
+                    for js_offset, js_expected in enumerate(_PLUGIN_RUNTIME_JS_CONTINUATION):
+                        if z + js_offset >= end:
+                            js_unknown += 1
+                            break
+                        js_checks += 1
+                        if data[z + js_offset] != js_expected:
+                            break
+                    else:
+                        js_count += 1
+                        js_start = a if js_count == 1 else None
+                        js_end = z + len(_PLUGIN_RUNTIME_JS_CONTINUATION) if js_count == 1 else None
                 break
         else:
             css += 1
@@ -880,6 +912,16 @@ def _plugin_runtime_tail_probe(
                 key_span_before_other_span=start <= key_start and key_end <= other_start,
                 reason="probe_candidate_unresolved" if fits else "lookup_other_span_limit",
             )
+    if classify_js_shape:
+        js_complete = classified and not js_unknown
+        capture.update(
+            js_shape_count=js_count,
+            js_shape_unclassified_count=js_unknown,
+            js_shape_byte_checks=js_checks,
+            js_shape_inventory_complete=js_complete,
+            js_shape_span_start=js_start if js_complete else None,
+            js_shape_span_end=js_end if js_complete else None,
+        )
     return capture
 
 
@@ -892,6 +934,368 @@ def _plugin_runtime_other_span_capture() -> dict:
         "key_span_before_other_span": None,
         "lookup_other_span_complete": None,
     }
+
+
+def _plugin_runtime_map_capture() -> dict:
+    return {
+        "js_shape_query_kind": "exact_existing_OTHER_e_index_plus_doublequoted_dot_js_v1",
+        "js_shape_classification_performed": False,
+        "js_shape_count": None,
+        "js_shape_unclassified_count": None,
+        "js_shape_byte_checks": 0,
+        "js_shape_inventory_complete": None,
+        "js_shape_span_start": None,
+        "js_shape_span_end": None,
+        "inline_table_grammar": "flat_plain_string_value_table_v1",
+        "inline_table_limits": {
+            "table_bytes": 262144,
+            "numeric_token_bytes": 32,
+            "numeric_exponent_digits": 2,
+            "numeric_exponent_abs": 32,
+            "exact_nonnegative_integer_max": (1 << 53) - 1,
+            "quoted_key_body_bytes": 64,
+            "plain_value_body_bytes": 128,
+            "whitespace_run_bytes": 64,
+            "manual_byte_check_factor": 64,
+        },
+        "inline_table_scan_performed": False,
+        "inline_table_span_start": None,
+        "inline_table_span_end": None,
+        "inline_table_span_bytes": None,
+        "inline_table_bytes_loaded": 0,
+        "inline_table_byte_checks": 0,
+        "inline_table_scan_complete": None,
+        "inline_table_lexically_valid": None,
+        "inline_table_properties_validated": 0,
+        "inline_table_numeric_keys_validated": 0,
+        "inline_table_quoted_keys_validated": 0,
+        "inline_table_target_property_count": None,
+        "inline_table_target_key_span_start": None,
+        "inline_table_target_key_span_end": None,
+        "inline_table_target_value_span_start": None,
+        "inline_table_target_value_span_end": None,
+        "inline_table_target_span_matches_existing": None,
+        "inline_table_local_association_proven": False,
+        "inline_table_failure_offset": None,
+        "inline_table_failure_kind": None,
+        "runtime_context_read_attempts": 0,
+        "runtime_context_read_attempt_limit": 1,
+        "combined_records_exported": 0,
+        "combined_context_segments_exported": 0,
+        "record_budget_policy": "strict_single_context_v1",
+        "combined_record_limit_per_source": 16,
+        "combined_context_segment_limit_per_source": 16,
+    }
+
+
+class _PluginInlineTableInvalid(Exception):
+    pass
+
+
+class _PluginInlineTableLexer:
+    def __init__(self, data: bytes | mmap.mmap, start: int, end: int, capture: dict):
+        self.data = data
+        self.position = start
+        self.end = end
+        self.capture = capture
+        self.limits = capture["inline_table_limits"]
+        self.current = None
+        self.targets = 0
+        self.unique = None
+        self._load()
+
+    def _load(self) -> None:
+        self.current = None
+        if self.position < self.end:
+            self.current = self.data[self.position]
+            self.capture["inline_table_bytes_loaded"] += 1
+
+    def advance(self) -> None:
+        self.position += 1
+        self._load()
+
+    def equals(self, expected: int | None) -> bool:
+        self.capture["inline_table_byte_checks"] += 1
+        return self.current == expected
+
+    def one_of(self, expected: tuple) -> bool:
+        for value in expected:
+            if self.equals(value):
+                return True
+        return False
+
+    def digit(self) -> bool:
+        if self.equals(None):
+            return False
+        self.capture["inline_table_byte_checks"] += 2
+        lower = 48 <= self.current
+        upper = self.current <= 57
+        return lower and upper
+
+    def fail(self, reason: str) -> None:
+        self.capture.update(
+            inline_table_failure_offset=self.position, inline_table_failure_kind=reason
+        )
+        raise _PluginInlineTableInvalid(reason)
+
+    def space(self) -> None:
+        count = 0
+        while self.one_of((32, 9, 10, 13)):
+            if count >= self.limits["whitespace_run_bytes"]:
+                self.fail("inline_map_whitespace_limit")
+            count += 1
+            self.advance()
+
+    def expect(self, expected: int) -> None:
+        if not self.equals(expected):
+            self.fail(
+                "inline_map_incomplete" if self.equals(None) else "inline_map_unsupported_syntax"
+            )
+        self.advance()
+
+    def quoted(self, *, key: bool) -> bool:
+        if not self.one_of((34, 39)):
+            self.fail("inline_map_unsupported_syntax")
+        quote = self.current
+        limit = self.limits["quoted_key_body_bytes" if key else "plain_value_body_bytes"]
+        size = 0
+        target = prototype = key
+        self.advance()
+        while not self.equals(quote):
+            if self.equals(None):
+                self.fail("inline_map_incomplete")
+            self.capture["inline_table_byte_checks"] += 2
+            lower = 32 <= self.current
+            upper = self.current <= 126
+            if not (lower and upper) or self.equals(92):
+                self.fail("inline_map_unsupported_syntax")
+            if size >= limit:
+                self.fail("inline_map_key_limit" if key else "inline_map_value_limit")
+            if target:
+                target = size < 6 and self.equals(b"525659"[size])
+            if prototype:
+                prototype = size < 9 and self.equals(b"__proto__"[size])
+            size += 1
+            self.advance()
+        self.advance()
+        if prototype and size == 9:
+            self.fail("inline_map_unsupported_syntax")
+        return target and size == 6
+
+    def number(self) -> bool:
+        start = self.position
+        coefficient = fraction = exponent = 0
+
+        def take() -> None:
+            if self.position - start >= self.limits["numeric_token_bytes"]:
+                self.fail("inline_map_numeric_limit")
+
+        if self.equals(48):
+            take()
+            self.advance()
+            if self.digit():
+                self.fail("inline_map_unsupported_numeric")
+        else:
+            while self.digit():
+                take()
+                coefficient = 10 * coefficient + self.current - 48
+                self.advance()
+        if self.equals(46):
+            take()
+            self.advance()
+            if not self.digit():
+                self.fail("inline_map_unsupported_numeric")
+            while self.digit():
+                take()
+                coefficient = 10 * coefficient + self.current - 48
+                fraction += 1
+                self.advance()
+        negative = False
+        if self.one_of((101, 69)):
+            take()
+            self.advance()
+            if self.one_of((43, 45)):
+                negative = self.equals(45)
+                take()
+                self.advance()
+            digits = 0
+            if not self.digit():
+                self.fail("inline_map_unsupported_numeric")
+            while self.digit():
+                take()
+                if digits >= self.limits["numeric_exponent_digits"]:
+                    self.fail("inline_map_numeric_limit")
+                digits += 1
+                digit = self.current - 48
+                if exponent > (self.limits["numeric_exponent_abs"] - digit) // 10:
+                    self.fail("inline_map_numeric_limit")
+                exponent = 10 * exponent + digit
+                self.advance()
+        if not self.one_of((58, 32, 9, 10, 13)):
+            self.fail("inline_map_unsupported_numeric")
+        scale = (-exponent if negative else exponent) - fraction
+        if scale < 0:
+            divisor = 10 ** (-scale)
+            if coefficient % divisor:
+                self.fail("inline_map_unsupported_numeric")
+            value = coefficient // divisor
+        else:
+            value = coefficient * 10**scale
+        if value > self.limits["exact_nonnegative_integer_max"]:
+            self.fail("inline_map_numeric_limit")
+        return value == 525659
+
+    def parse(self) -> None:
+        self.space()
+        if self.equals(None):
+            return
+        while True:
+            key_start = self.position
+            quoted = self.one_of((34, 39))
+            if quoted:
+                target = self.quoted(key=True)
+            elif self.digit():
+                target = self.number()
+            else:
+                self.fail("inline_map_unsupported_syntax")
+            key_end = self.position
+            self.space()
+            self.expect(58)
+            self.space()
+            value_start = self.position
+            self.quoted(key=False)
+            value_end = self.position
+            self.capture["inline_table_properties_validated"] += 1
+            self.capture[
+                "inline_table_quoted_keys_validated"
+                if quoted
+                else "inline_table_numeric_keys_validated"
+            ] += 1
+            if target:
+                self.targets += 1
+                self.unique = (
+                    (key_start, key_end, value_start, value_end) if self.targets == 1 else None
+                )
+            self.space()
+            if self.equals(None):
+                return
+            self.expect(44)
+            self.space()
+            if self.equals(None):
+                return
+
+
+def _plugin_runtime_inline_table_probe(data: bytes | mmap.mmap, capture: dict) -> None:
+    start, end = capture["prefix_span_end"], capture["js_shape_span_start"]
+    capture.update(
+        inline_table_span_start=start,
+        inline_table_span_end=end,
+        inline_table_span_bytes=end - start,
+    )
+    if not start <= capture["key_span_start"] < capture["key_span_end"] <= end:
+        capture["reason"] = "inline_map_key_outside_bounds"
+        return
+    if end - start > capture["inline_table_limits"]["table_bytes"]:
+        capture["reason"] = "inline_map_span_limit"
+        return
+    capture["inline_table_scan_performed"] = True
+    lexer = _PluginInlineTableLexer(data, start, end, capture)
+    try:
+        lexer.parse()
+    except _PluginInlineTableInvalid as error:
+        capture.update(
+            inline_table_scan_complete=False, inline_table_lexically_valid=False, reason=str(error)
+        )
+        return
+    capture.update(
+        inline_table_scan_complete=True,
+        inline_table_lexically_valid=True,
+        inline_table_target_property_count=lexer.targets,
+    )
+    if lexer.targets != 1:
+        capture["reason"] = (
+            "inline_map_target_ambiguous" if lexer.targets else "inline_map_target_absent"
+        )
+        return
+    key_start, key_end, value_start, value_end = lexer.unique
+    matches = (key_start, key_end) == (capture["key_span_start"], capture["key_span_end"])
+    capture.update(
+        inline_table_target_key_span_start=key_start,
+        inline_table_target_key_span_end=key_end,
+        inline_table_target_value_span_start=value_start,
+        inline_table_target_value_span_end=value_end,
+        inline_table_target_span_matches_existing=matches,
+        inline_table_local_association_proven=matches,
+        reason="probe_candidate_unresolved" if matches else "inline_map_target_span_mismatch",
+    )
+
+
+def _plugin_runtime_map_accounting(source: dict) -> None:
+    records = sum(
+        len(source[key])
+        for key in (
+            "references",
+            "module_observations",
+            "loader_observations",
+            "entry_prefix_observations",
+            "runtime_symbol_observations",
+            "runtime_symbol_member_observations",
+            "runtime_symbol_key_getter_map_observations",
+        )
+    )
+    source["runtime_symbol_key_getter_map_capture"].update(
+        combined_records_exported=records, combined_context_segments_exported=records
+    )
+
+
+def _plugin_runtime_map_summary(report: dict, state: dict, capture: dict) -> None:
+    sources = report["sources"]
+    for source in sources:
+        _plugin_runtime_map_accounting(source)
+    actual = [source["runtime_symbol_key_getter_map_capture"] for source in sources]
+    for stage in ("js_shape_classification", "inline_table_scan"):
+        capture[stage + "_performed"] = any(c[stage + "_performed"] for c in actual)
+    for field in (
+        "js_shape_byte_checks",
+        "inline_table_bytes_loaded",
+        "inline_table_byte_checks",
+        "inline_table_properties_validated",
+        "inline_table_numeric_keys_validated",
+        "inline_table_quoted_keys_validated",
+        "runtime_context_read_attempts",
+        "combined_records_exported",
+        "combined_context_segments_exported",
+    ):
+        capture[field] = sum(c[field] for c in actual)
+    js = [c for c in actual if c["js_shape_classification_performed"]]
+    if js:
+        for field in ("js_shape_count", "js_shape_unclassified_count"):
+            capture[field] = sum(c[field] for c in js)
+        capture["js_shape_inventory_complete"] = all(c["js_shape_inventory_complete"] for c in js)
+    parsed = [c for c in actual if c["inline_table_scan_performed"]]
+    if parsed:
+        for field in ("inline_table_scan_complete", "inline_table_lexically_valid"):
+            capture[field] = all(c[field] for c in parsed)
+    previous = state["candidate_source"]
+    if previous is not None:
+        candidate = previous["runtime_symbol_key_getter_map_capture"]
+        for field in (
+            "js_shape_span_start",
+            "js_shape_span_end",
+            "inline_table_span_start",
+            "inline_table_span_end",
+            "inline_table_span_bytes",
+            "inline_table_target_property_count",
+            "inline_table_target_key_span_start",
+            "inline_table_target_key_span_end",
+            "inline_table_target_value_span_start",
+            "inline_table_target_value_span_end",
+            "inline_table_target_span_matches_existing",
+            "inline_table_local_association_proven",
+            "inline_table_failure_offset",
+            "inline_table_failure_kind",
+        ):
+            capture[field] = candidate[field]
 
 
 def _plugin_runtime_pair_capture() -> dict:
@@ -1143,11 +1547,11 @@ def _plugin_runtime_key_discard(
             truncated=True,
             reason=reason,
         )
-        if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1"):
+        if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1", "map-v1"):
             previous[capture_key].update(
                 getter_candidate_span_start=None, getter_candidate_span_end=None
             )
-        if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1"):
+        if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1"):
             previous[capture_key].update(
                 prefix_span_start=None,
                 prefix_span_end=None,
@@ -1155,7 +1559,7 @@ def _plugin_runtime_key_discard(
                 lookup_candidate_span_end=None,
                 key_span_between_opener_and_lookup=None,
             )
-        if runtime_context_policy in ("span-v1", "pair-v1"):
+        if runtime_context_policy in ("span-v1", "pair-v1", "map-v1"):
             previous[capture_key].update(
                 lookup_other_span_start=None,
                 lookup_other_span_end=None,
@@ -1163,6 +1567,24 @@ def _plugin_runtime_key_discard(
                 lookup_other_span_within_limit=None,
                 key_span_before_other_span=None,
             )
+        if runtime_context_policy == "map-v1":
+            previous[capture_key].update(
+                inline_table_local_association_proven=False,
+                inline_table_target_span_matches_existing=None,
+            )
+            for field in (
+                "js_shape_span_start",
+                "js_shape_span_end",
+                "inline_table_span_start",
+                "inline_table_span_end",
+                "inline_table_span_bytes",
+                "inline_table_target_key_span_start",
+                "inline_table_target_key_span_end",
+                "inline_table_target_value_span_start",
+                "inline_table_target_value_span_end",
+                "inline_table_failure_offset",
+            ):
+                previous[capture_key][field] = None
         if runtime_context_policy == "pair-v1":
             previous[capture_key].update(
                 pair_eligible=False, pair_captured_segment_count=0, pair_context_gap_bytes=None
@@ -1252,7 +1674,14 @@ def _plugin_runtime_key_observe(
         capture["reason"] = "key_span_limit"
         return
     focus_start, focus_end = key_start, key_end
-    if runtime_context_policy in ("member-v1", "getter-v1", "tail-v1", "span-v1", "pair-v1"):
+    if runtime_context_policy in (
+        "member-v1",
+        "getter-v1",
+        "tail-v1",
+        "span-v1",
+        "pair-v1",
+        "map-v1",
+    ):
         focus_start, focus_end = member_start, member_end
         span = focus_end - focus_start
         if span > _PLUGIN_RUNTIME_CONTEXT_LIMIT:
@@ -1272,7 +1701,7 @@ def _plugin_runtime_key_observe(
         capture.update(reason="observation_budget", budget_omitted=True)
         return
     name, entry_start, entry_end = entry
-    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1"):
+    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1", "map-v1"):
         capture.update(_plugin_runtime_getter_probe(data, entry_start, entry_end))
         if capture["getter_candidate_span_start"] is None:
             return
@@ -1306,11 +1735,48 @@ def _plugin_runtime_key_observe(
         if capture["lookup_other_span_complete"]:
             _plugin_runtime_pair_observe(data, entry, slots, source, state)
         return
+    if runtime_context_policy == "map-v1":
+        capture.update(
+            _plugin_runtime_tail_probe(
+                data,
+                focus_start,
+                entry_end,
+                key_start,
+                key_end,
+                collect_other_span=True,
+                classify_js_shape=True,
+            )
+        )
+        if not capture["js_shape_inventory_complete"]:
+            capture["reason"] = "js_shape_scan_or_classification_incomplete"
+            return
+        if capture["js_shape_count"] != 1:
+            capture["reason"] = (
+                "js_shape_ambiguous"
+                if capture["js_shape_count"]
+                else "js_shape_absent_in_selected_suffix"
+            )
+            return
+        _plugin_runtime_inline_table_probe(data, capture)
+        if not capture["inline_table_local_association_proven"]:
+            return
+        focus_start, focus_end = key_start, key_end
+        span = focus_end - focus_start
     remaining = _PLUGIN_RUNTIME_CONTEXT_LIMIT - span
     before = min(_PLUGIN_CONTEXT_SIDE, remaining // 2)
     after = min(_PLUGIN_CONTEXT_SIDE, remaining - before)
     start = max(entry_start, focus_start - before)
     end = min(entry_end, len(data), focus_end + after)
+    if runtime_context_policy == "map-v1":
+        if (
+            not start
+            <= capture["inline_table_target_value_span_start"]
+            < capture["inline_table_target_value_span_end"]
+            <= end
+        ):
+            capture["reason"] = "inline_map_value_outside_key_context"
+            return
+        capture["runtime_context_read_attempts"] += 1
     capture["context_bytes_read"] = end - start
     capture["total_runtime_context_bytes_read"] += end - start
     state["context_bytes_read"] += end - start
@@ -1355,6 +1821,33 @@ def _plugin_runtime_key_observe(
         "mapping_resolved": False,
         "definitions_resolved": False,
     }
+    if runtime_context_policy == "map-v1":
+        observation.update(
+            reference_kind="public_p_u_inline_table_key_lexical",
+            key_span_in_context=start <= key_start and key_end <= end,
+            target_value_in_context=start <= capture["inline_table_target_value_span_start"]
+            and capture["inline_table_target_value_span_end"] <= end,
+        )
+        for field in (
+            "getter_candidate_span_start",
+            "getter_candidate_span_end",
+            "prefix_span_start",
+            "prefix_span_end",
+            "js_shape_span_start",
+            "js_shape_span_end",
+            "inline_table_grammar",
+            "inline_table_span_start",
+            "inline_table_span_end",
+            "inline_table_span_bytes",
+            "inline_table_target_property_count",
+            "inline_table_target_key_span_start",
+            "inline_table_target_key_span_end",
+            "inline_table_target_value_span_start",
+            "inline_table_target_value_span_end",
+            "inline_table_target_span_matches_existing",
+            "inline_table_local_association_proven",
+        ):
+            observation[field] = capture[field]
     if runtime_context_policy == "member-v1":
         observation["key_span_in_context"] = start <= key_start and key_end <= end
     if runtime_context_policy == "getter-v1":
@@ -1463,7 +1956,7 @@ def _plugin_runtime_key_summary(
         if scanned
         else "not_scanned",
     )
-    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1"):
+    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1", "map-v1"):
         probed = [source for source in sources if source["probe_performed"]]
         capture.update(
             probe_performed=bool(probed),
@@ -1485,7 +1978,7 @@ def _plugin_runtime_key_summary(
         if candidate is not None:
             for key in ("getter_candidate_span_start", "getter_candidate_span_end"):
                 capture[key] = candidate[key]
-    if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1"):
+    if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1"):
         for source in sources:
             if source["prefix_check_performed"]:
                 capture["prefix_check_performed"] = True
@@ -1517,7 +2010,7 @@ def _plugin_runtime_key_summary(
                 "key_span_between_opener_and_lookup",
             ):
                 capture[key] = candidate[key]
-    if runtime_context_policy in ("span-v1", "pair-v1"):
+    if runtime_context_policy in ("span-v1", "pair-v1", "map-v1"):
         for source in sources:
             if source["lookup_other_span_complete"] is not None:
                 capture["lookup_other_span_complete"] = (
@@ -1535,6 +2028,8 @@ def _plugin_runtime_key_summary(
                 capture[key] = candidate[key]
     if runtime_context_policy == "pair-v1":
         _plugin_runtime_pair_summary(report, state, capture)
+    if runtime_context_policy == "map-v1":
+        _plugin_runtime_map_summary(report, state, capture)
     return capture
 
 
@@ -2580,6 +3075,8 @@ def _plugin_source_references(
         pass
     if runtime_context_policy == "pair-v1":
         _plugin_runtime_pair_accounting(report)
+    if runtime_context_policy == "map-v1":
+        _plugin_runtime_map_accounting(report)
     return report
 
 
@@ -2594,6 +3091,7 @@ def bundled_plugin_lifecycle(
         "tail-v1",
         "span-v1",
         "pair-v1",
+        "map-v1",
     ):
         raise ValueError("Unsupported runtime context policy")
     capture_key, _ = _plugin_runtime_context_fields(runtime_context_policy)
@@ -2669,6 +3167,21 @@ def bundled_plugin_lifecycle(
             "pair_segment_count_limit": 2,
             "pair_read_attempt_limit": 2,
             "record_budget_policy": "pair_entry_group_exception_v1",
+        }
+    if runtime_context_policy == "map-v1":
+        report["runtime_context_selection"] = {
+            "policy": "map-v1",
+            "key_context": "not_requested",
+            "member_context": "not_requested",
+            "getter_context": "not_requested",
+            "tail_context": "not_requested",
+            "span_context": "not_requested",
+            "pair_context": "not_requested",
+            "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+            "runtime_read_attempt_limit": 1,
+            "record_budget_policy": "strict_single_context_v1",
+            "combined_record_limit_per_source": 16,
+            "combined_context_segment_limit_per_source": 16,
         }
     resources = bundle / "Contents/Resources" if resources is None else resources
     try:
