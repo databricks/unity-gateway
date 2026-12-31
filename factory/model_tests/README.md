@@ -160,8 +160,12 @@ Every attempt starts from a fresh home and folder.
   is optional, since gateways have rejected schemas with an optional property. The check passes when
   the final answer is an object whose `city` names Canberra, with no keys but `city` and `country`,
   and `country` a string if present. Codex reads the schema from a file, and Claude Code takes it on
-  its command line; Claude's answer is its `structured_output` field, or else its `result` text read
-  as JSON. Each try records `structured`, the parsed object or `null`. Pi has no such option, so its
+  its command line. Codex's `--output-schema` follows OpenAI strict mode, which needs every property
+  in `required`: OpenAI refused the optional `country` with "'required' is required to be supplied
+  and to be an array including every key in properties" (run 52876283240). So a harness file with
+  `"strict": true`, Codex's, sends `country` as required with type `["string", "null"]`, and its
+  answer must give `country` as a string or `null`. Claude's answer is its `structured_output`
+  field, or else its `result` text read as JSON. Each try records `structured`, the parsed object or `null`. Pi has no such option, so its
   check stays `NOT RUN` and its reason says so.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
@@ -299,6 +303,8 @@ run the agent and read its output:
   `{schema}`, the schema as JSON text, and `{schema_file}`, a path the runner writes the schema to,
   for an agent that reads it from a file. `answer.where` picks the final event, as `answers` does,
   and `answer.value` is a path, or a list of paths tried in order using the first non-null one.
+  `strict: true` sends the strict-mode schema, every property required and the optional one
+  nullable, for an agent whose schema option follows OpenAI strict mode.
   Text there is parsed as JSON. The check needs no workflow input; it runs for every harness whose
   file has this entry.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other

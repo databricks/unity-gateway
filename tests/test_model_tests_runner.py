@@ -170,6 +170,9 @@ if structured:
         path = args[args.index("--output-schema") + 1]
         seen["schema_path"] = path
         seen["schema_file"] = json.loads(pathlib.Path(path).read_text())
+        # A strict-mode schema requires country, so a model gives it as null.
+        if "country" in seen["schema_file"]["required"] and answer.startswith("{{"):
+            answer = json.dumps({{**json.loads(answer), "country": None}})
     pathlib.Path(sys.argv[0]).with_name("structured.json").write_text(json.dumps(seen))
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
@@ -786,7 +789,10 @@ def test_structured_output_passes_when_the_final_answer_fits_the_schema(launch, 
     assert code == 0 and row["status"] == "PASS"
     assert row["checks"]["structured_output"] == "PASS"
     [attempt] = row["tries"]["structured_output"]
-    assert attempt["structured"] == {"city": "Canberra"}
+    assert attempt["structured"] == {
+        "city": "Canberra",
+        **({"country": None} if harness == "codex" else {}),
+    }
 
 
 @posix_only
@@ -811,6 +817,8 @@ def test_structured_output_fails_on_a_bad_final_answer(launch, harness, mode, st
     assert row["checks"]["structured_output"] == "FAIL" and row["status"] == "PARTIAL"
     tries = row["tries"]["structured_output"]
     assert len(tries) == run.ATTEMPTS
+    if harness == "codex" and structured:
+        structured = {**structured, "country": None}
     assert {json.dumps(attempt["structured"]) for attempt in tries} == {json.dumps(structured)}
     assert tries[0]["error"] == error
 
@@ -824,7 +832,7 @@ def test_codex_is_given_a_schema_file_that_holds_the_schema(launch):
     args = seen["args"]
     assert Path(seen["schema_path"]).is_absolute()
     assert args[args.index("--output-schema") + 1] == seen["schema_path"]
-    assert seen["schema_file"] == json.loads(run.STRUCTURED_SCHEMA_TEXT)
+    assert seen["schema_file"] == run.STRUCTURED_STRICT_SCHEMA
     assert args[-1] == run.STRUCTURED_TASK
 
 
@@ -834,7 +842,7 @@ def test_claude_is_given_the_schema_inline_and_only_the_read_tool(launch):
 
     assert row["checks"]["structured_output"] == "PASS"
     args = json.loads((binaries / "structured.json").read_text())["args"]
-    assert args[args.index("--json-schema") + 1] == run.STRUCTURED_SCHEMA_TEXT
+    assert json.loads(args[args.index("--json-schema") + 1]) == run.STRUCTURED_SCHEMA
     assert args[args.index("--allowedTools") + 1] == "Read"
     assert args[args.index("--output-format") + 1] == "json"
 
@@ -919,6 +927,37 @@ def test_structured_problem_names_the_first_way_the_answer_misses(value, problem
     )
 
     assert run.structured_problem(output, rule) == problem
+
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        ({"city": "Canberra", "country": None}, ""),
+        ({"city": "Canberra", "country": "Australia"}, ""),
+        ({"city": "Canberra"}, "The final answer didn't fit the schema: country is missing."),
+        (
+            {"city": "Canberra", "country": 1},
+            "The final answer didn't fit the schema: country isn't a string or null.",
+        ),
+    ],
+)
+def test_the_strict_schema_needs_country_as_a_string_or_null(value, problem):
+    rule = SPECS["codex"]["structured_output"]["answer"]
+    output = json.dumps(
+        {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(value)}}
+    )
+
+    assert run.structured_problem(output, rule, strict=True) == problem
+
+
+def test_only_codex_sends_the_strict_schema():
+    strict = run.STRUCTURED_STRICT_SCHEMA
+    assert set(strict["required"]) == set(strict["properties"])
+    assert {
+        harness
+        for harness in run.HARNESSES
+        if SPECS[harness].get("structured_output", {}).get("strict")
+    } == {"codex"}
 
 
 def test_each_clue_leads_to_the_next_and_the_last_to_the_token(tmp_path):

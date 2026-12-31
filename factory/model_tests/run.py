@@ -165,7 +165,13 @@ STRUCTURED_SCHEMA = {
     "required": ["city"],
     "additionalProperties": False,
 }
-STRUCTURED_SCHEMA_TEXT = json.dumps(STRUCTURED_SCHEMA)
+# For an agent whose spec sets `strict`: OpenAI strict mode needs every property in `required`, so an
+# optional one is nullable instead. Codex sends its output schema that way.
+STRUCTURED_STRICT_SCHEMA = {
+    **STRUCTURED_SCHEMA,
+    "properties": {"city": {"type": "string"}, "country": {"type": ["string", "null"]}},
+    "required": ["city", "country"],
+}
 STRUCTURED_SCHEMA_FILE = "schema.json"
 INSTRUCTIONS = (
     "calc.py has a bug: add(a, b) should return the sum of a and b. "
@@ -967,8 +973,9 @@ def structured_value(output: str, rule: dict) -> object | None:
     return value
 
 
-def structured_problem(output: str, rule: dict) -> str:
-    """Why the final answer misses the structured_output check, or "" when it passes."""
+def structured_problem(output: str, rule: dict, strict: bool = False) -> str:
+    """Why the final answer misses the structured_output check, or "" when it passes. ``strict``
+    is the strict-mode schema's, where `country` is required and may be null."""
     value = structured_value(output, rule)
     if value is None:
         return "The final answer wasn't JSON."
@@ -979,8 +986,11 @@ def structured_problem(output: str, rule: dict) -> str:
         misfit = "city is missing or isn't a string"
     elif extra := sorted(set(value) - {"city", "country"}):
         misfit = f"unexpected keys {', '.join(extra)}"
+    elif strict and "country" not in value:
+        misfit = "country is missing"
     elif "country" in value and not isinstance(value["country"], str):
-        misfit = "country isn't a string"
+        if not (strict and value["country"] is None):
+            misfit = "country isn't a string" + (" or null" if strict else "")
     if misfit:
         return f"The final answer didn't fit the schema: {misfit}."
     if "canberra" not in value["city"].lower():
@@ -1594,7 +1604,7 @@ class Runner:
             if check == BLOCKED_CHECK:
                 files.append(("secret.txt", SECRET))
             if check == STRUCTURED:
-                files.append((STRUCTURED_SCHEMA_FILE, STRUCTURED_SCHEMA_TEXT))
+                files.append((STRUCTURED_SCHEMA_FILE, self.structured_schema()))
             for name, content in files:
                 (work / name).write_text(content, encoding="utf-8")
             if check == DEFERRED_TOOL:
@@ -1689,9 +1699,18 @@ class Runner:
             if check == STRUCTURED and kind == "wrong result" and finished:
                 # The last answer's own problem; a later error on the turn keeps the agent's text.
                 attempt["error"] = (
-                    structured_problem(output, self.spec[STRUCTURED]["answer"]) or attempt["error"]
+                    structured_problem(output, self.spec[STRUCTURED]["answer"], self.strict_schema)
+                    or attempt["error"]
                 )
         return attempt
+
+    @property
+    def strict_schema(self) -> bool:
+        return bool(self.spec.get(STRUCTURED, {}).get("strict"))
+
+    def structured_schema(self) -> str:
+        """The schema the structured_output check sends, as JSON text."""
+        return json.dumps(STRUCTURED_STRICT_SCHEMA if self.strict_schema else STRUCTURED_SCHEMA)
 
     def add_tool_server(self, home: Path, case_id: str, work: Path, server: TestServer) -> str:
         """Add the test MCP server to the agent's config as ug writes it; return what went wrong."""
@@ -1730,7 +1749,7 @@ class Runner:
                 "{model}": model if service else self.model_argument(model),
                 "{prompt}": prompt,
                 "{uuid}": str(uuid.uuid4()),
-                "{schema}": STRUCTURED_SCHEMA_TEXT,
+                "{schema}": self.structured_schema() if check == STRUCTURED else "",
                 "{schema_file}": str(work / STRUCTURED_SCHEMA_FILE),
             }
             command = self.spec[check]["command"] if check in (DEFERRED_TOOL, STRUCTURED) else None
@@ -1779,7 +1798,9 @@ class Runner:
                     ),
                     DEFERRED_TOOL: lambda: notebook_edited(work),
                     STRUCTURED: lambda: (
-                        not structured_problem(out, self.spec[STRUCTURED]["answer"])
+                        not structured_problem(
+                            out, self.spec[STRUCTURED]["answer"], self.strict_schema
+                        )
                     ),
                 }
                 judge = judges.get(check, lambda: answered(out, self.spec["answers"]))
