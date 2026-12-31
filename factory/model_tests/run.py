@@ -1452,10 +1452,15 @@ class Runner:
                 server = TestServer.new(root / "tool-calls.jsonl")
                 prompt = prompt.replace("{clue}", server.clues[0])
             code, output, kind = self._launch(check, prompt, model, row, home, work, server)
-            calls = server and check == "tool_call"
-            used = used_test_tools(server.word, server.log) if server and calls else None
-            calc_fixed = bool(calls) and kind == "wrong result" and fixed(work)
+            checks_test_tools = server is not None and check == "tool_call"
+            used = (
+                used_test_tools(server.word, server.log) if server and checks_test_tools else None
+            )
+            calc_fixed = checks_test_tools and kind == "wrong result" and fixed(work)
             hops = clue_hops(server.log) if server and check == MULTI_TURN else None
+            # Only an agent that ran to a final message gets the clue count in place of its error;
+            # a crash keeps the agent's own output.
+            finished = code == 0 and bool(read_events(output, self.spec["answers"]))
             names = {*row["reported_models"], *self.reported_models(home)}
             row["reported_models"] = sorted(names)
             searched = check == DEFERRED_TOOL and used_tool_search(home)
@@ -1483,7 +1488,7 @@ class Runner:
             attempt["error"] = cleaned[:900] if refused else cleaned[-900:]
             if calc_fixed and used and not all(used.values()):
                 attempt["error"] = TOOLS_UNUSED
-            if hops is not None and kind == "wrong result":
+            if hops is not None and kind == "wrong result" and finished:
                 attempt["error"] = (
                     f"The agent passed {hops} of the {CLUE_HOPS} clues to next_clue."
                     if hops < CLUE_HOPS

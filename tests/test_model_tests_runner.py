@@ -113,7 +113,7 @@ if first_clue and mcp.exists() and mode not in ("notools", "textonly"):
     server, rpc = serve()
     # Walk the chain the way a model would, one call per clue, unless the mode cuts it short.
     reply = first_clue.group()
-    for number in range(1 if mode == "skipclue" else 9):
+    for number in range(1 if mode in ("skipclue", "crashclue") else 9):
         text = rpc(2 + number, "tools/call", {{"name": "next_clue", "arguments": {{"clue": reply}}}})
         text = text["content"][0]["text"]
         reply = text.rsplit(" ", 1)[1].rstrip(".")
@@ -122,6 +122,8 @@ if first_clue and mcp.exists() and mode not in ("notools", "textonly"):
     answer = "Canberra" if mode == "notoken" else reply
     server.stdin.close()
     server.wait()
+    if mode == "crashclue":
+        sys.exit("Error: the agent fell over mid-chain")
 elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "textonly"):
     server, rpc = serve()
     word = rpc(2, "tools/call", {{"name": "get_word", "arguments": {{}}}})["content"][0]["text"]
@@ -430,6 +432,17 @@ def test_multi_turn_fails_unless_every_clue_is_passed_on_and_the_token_given(
     assert len(tries) == run.ATTEMPTS
     assert {attempt["clue_hops"] for attempt in tries} == {hops}
     assert tries[0]["error"] == error
+
+
+@posix_only
+def test_a_multi_turn_crash_keeps_the_agents_own_error(launch):
+    code, [row], _, _ = launch("crashclue")
+
+    assert row["checks"]["multi_turn"] == "FAIL"
+    tries = row["tries"]["multi_turn"]
+    assert {(attempt["kind"], attempt["clue_hops"]) for attempt in tries} == {("wrong result", 1)}
+    assert "the agent fell over mid-chain" in tries[0]["error"]
+    assert "clues to next_clue" not in tries[0]["error"]
 
 
 def test_pi_reports_multi_turn_as_untested(monkeypatch, tmp_path):
