@@ -22,7 +22,8 @@
     },
     {
       "model": "grok-4-6",
-      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#xai-grok-46"
+      "source": "https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models#xai-grok-46",
+      "reason": "the gateway won't take an image in a tool result for it"
     },
     {
       "model": "meta-llama-3-1-8b-instruct",
