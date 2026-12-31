@@ -3891,6 +3891,14 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "@pytest.fixture\n"
         "def mode(): return 0\n"
         "def test_redefined_fixture(mode): pass\n"
+        "@pytest.fixture(params=[1, 2, 3])\n"
+        "def flavor(request): return request.param\n"
+        "def flavor(): return 0\n"
+        "def test_rebound_fixture(flavor): pass\n"
+        "import dataclasses\n"
+        "@dataclasses.dataclass\n"
+        "class TestGeneratedInit:\n"
+        "    def test_skipped(self): pass\n"
         "class ParamsIgnored(unittest.TestCase):\n"
         "    @pytest.mark.parametrize('x', [1, 2])\n"
         "    def test_once(self, x=0): pass\n"
@@ -3910,11 +3918,16 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # + class parametrize overriding it 2 + a redefined test 1 + a TestCase method once 1
     # + a defaulted argument, which no fixture fills, 1 + unpacked constants 2 + 3
     # + an extended constant 3 + an unpacked empty constant 2 + a fixture redefined without
-    # params 1.
-    assert shard.defined_tests(str(source)) == 42
+    # params 1 + a fixture rebound to a plain function 1.
+    assert shard.defined_tests(str(source)) == 43
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
-    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 42
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 43
+    # So does a coding line for another encoding, which import honors.
+    (tmp_path / "test_latin1.py").write_bytes(
+        "# -*- coding: latin-1 -*-\n# caf\u00e9\ndef test_one(): pass\n".encode("latin-1")
+    )
+    assert shard.defined_tests(str(tmp_path / "test_latin1.py")) == 1
     autouse = tmp_path / "test_autouse.py"
     autouse.write_text(
         "import unittest\n"
@@ -3954,12 +3967,16 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "@pytest.mark.parametrize('x', IMPORTED)\n"
         "def test_imported(x): pass\n"
         "@pytest.mark.parametrize('x', [*range(3)])\n"
-        "def test_unpacked_call(x): pass\n",
+        "def test_unpacked_call(x): pass\n"
+        "TUPLED = [1, 2, 3, 4, 5]\n"
+        "TUPLED, OTHER = [1], 0\n"
+        "@pytest.mark.parametrize('x', TUPLED)\n"
+        "def test_tupled(x): pass\n",
         encoding="utf-8",
     )
     # A list it can't size counts as at least one case, and never as more than pytest collects
-    # (2 + 1 + 10 + 3).
-    assert 4 <= shard.defined_tests(str(unsized)) <= 16
+    # (2 + 1 + 10 + 3 + 1).
+    assert 5 <= shard.defined_tests(str(unsized)) <= 17
     with pytest.raises(OSError):
         shard.defined_tests(str(tmp_path / "test_missing.py"))
     (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")

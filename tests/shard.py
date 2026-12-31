@@ -23,6 +23,7 @@ import heapq
 import json
 import math
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 TESTS = Path(__file__).parent
@@ -38,6 +39,9 @@ CHUNK_SECONDS = 4.0
 UNKNOWN_FILE_SECONDS = 1.0
 # Seconds per test for estimating an unrecorded file when the timings record no tests at all.
 UNKNOWN_TEST_SECONDS = 0.1
+# Class decorators that give a class a constructor, so pytest won't collect it as a Test class:
+# dataclasses and attrs.
+CONSTRUCTOR_DECORATORS = {"dataclass", "define", "frozen", "mutable", "attrs", "s"}
 
 # ("test", nodeid) or ("chunk", file, chunk, chunks); chunks count from 1.
 Unit = tuple
@@ -105,49 +109,61 @@ def _parametrize_cases(decorators: list[ast.expr], constants: dict[str, int]) ->
     return cases
 
 
+def _bound_names(node: ast.AST) -> Iterator[str]:
+    """Names a module-level statement binds, not counting those inside its functions or classes."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        yield node.name
+    elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        for alias in node.names:
+            yield (alias.asname or alias.name).split(".")[0]
+    else:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            yield node.id
+        for child in ast.iter_child_nodes(node):
+            yield from _bound_names(child)
+
+
 def _literal_lengths(module: ast.Module) -> dict[str, int]:
     """``{name: length}`` for module-level names last bound to a literal list, tuple or set.
 
-    Unpacking may refer to names bound earlier, and ``NAME += [...]`` adds to a sized name; a
-    name rebound to anything else, by an import or inside a block, can't be sized.
+    Unpacking may refer to names bound earlier, and ``NAME += [...]`` adds to a sized name. A
+    name bound any other way (unpacked, imported, defined, or inside a block) can't be sized,
+    nor can any name after ``from ... import *``. Mutating calls such as ``NAME.pop()`` aren't
+    followed.
     """
     lengths: dict[str, int] = {}
     for node in module.body:
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            length = _case_count(node.value, lengths) if node.value is not None else None
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        elif isinstance(node, ast.AugAssign):
+            length = _case_count(node.value, lengths)
+            if length is not None and all(isinstance(target, ast.Name) for target in targets):
+                lengths.update(dict.fromkeys((target.id for target in targets), length))
+                continue
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            known = lengths.get(node.target.id)
             extra = _case_count(node.value, lengths)
-            known = lengths.get(node.target.id) if isinstance(node.target, ast.Name) else None
-            grows = isinstance(node.op, ast.Add) and known is not None and extra is not None
-            length, targets = (known + extra if grows else None), [node.target]
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                lengths.pop((alias.asname or alias.name).split(".")[0], None)
+            if isinstance(node.op, ast.Add) and known is not None and extra is not None:
+                lengths[node.target.id] = known + extra
+                continue
+        elif isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
+            lengths.clear()
             continue
-        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            # A name bound inside a module-level block may or may not be rebound at import.
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
-                    lengths.pop(inner.id, None)
-            continue
-        else:
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name):
-                if length is None:
-                    lengths.pop(target.id, None)
-                else:
-                    lengths[target.id] = length
+        for name in _bound_names(node):
+            lengths.pop(name, None)
     return lengths
+
+
+def _decorator_name(decorator: ast.expr) -> str:
+    """``dataclass`` for ``@dataclass``, ``@dataclasses.dataclass`` or ``@dataclass(...)``."""
+    func = decorator.func if isinstance(decorator, ast.Call) else decorator
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return func.id if isinstance(func, ast.Name) else ""
 
 
 def _is_fixture(decorator: ast.expr) -> bool:
     """``@pytest.fixture`` or ``@pytest.fixture(...)``, by attribute or bare name."""
-    func = decorator.func if isinstance(decorator, ast.Call) else decorator
-    return (isinstance(func, ast.Attribute) and func.attr == "fixture") or (
-        isinstance(func, ast.Name) and func.id == "fixture"
-    )
+    return _decorator_name(decorator) == "fixture"
 
 
 def _parametrized_names(decorators: list[ast.expr]) -> set[str]:
@@ -177,9 +193,16 @@ def _fixture_params(
 ) -> tuple[dict[str, int], set[str]]:
     """``{fixture: cases}`` for the module's fixtures with sized ``params``, and which of them
     are ``autouse``."""
-    params = {}
-    autouse = set()
+    params: dict[str, int] = {}
+    autouse: set[str] = set()
+    # The module attribute holding each fixture: rebinding it, to anything, drops the fixture.
+    holder: dict[str, str] = {}
     for node in module.body:
+        for name in set(_bound_names(node)):
+            for fixture in [fixture for fixture, held in holder.items() if held == name]:
+                params.pop(fixture, None)
+                autouse.discard(fixture)
+                del holder[fixture]
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for decorator in node.decorator_list:
@@ -190,12 +213,13 @@ def _fixture_params(
             count = _case_count(keywords.get("params"), constants)
             name = keywords.get("name")
             fixture = name.value if isinstance(name, ast.Constant) else node.name
-            # A later definition replaces an earlier one, params and all.
+            # A later fixture of the same name replaces an earlier one, params and all.
             params.pop(fixture, None)
             autouse.discard(fixture)
             if not count:
                 continue
             params[fixture] = count
+            holder[fixture] = node.name
             used = keywords.get("autouse")
             if isinstance(used, ast.Constant) and used.value is True:
                 autouse.add(fixture)
@@ -219,7 +243,8 @@ def _opts_out(statement: ast.stmt) -> bool:
 
 def _test_class_kind(node: ast.ClassDef) -> str | None:
     """``"unittest"`` for a ``unittest.TestCase`` subclass, which pytest collects by any name;
-    ``"pytest"`` for a ``Test`` class without ``__init__`` or ``__new__``; else None.
+    ``"pytest"`` for a ``Test`` class without ``__init__`` or ``__new__``, written or generated
+    by a decorator such as ``dataclass``; else None.
     ``__test__ = False`` opts either out.
 
     A ``TestCase`` subclass is recognized by a base whose name ends in ``TestCase``; same-file
@@ -236,6 +261,8 @@ def _test_class_kind(node: ast.ClassDef) -> str | None:
     has_constructor = any(
         isinstance(statement, ast.FunctionDef) and statement.name in ("__init__", "__new__")
         for statement in node.body
+    ) or any(
+        _decorator_name(decorator) in CONSTRUCTOR_DECORATORS for decorator in node.decorator_list
     )
     return "pytest" if node.name.startswith("Test") and not has_constructor else None
 
@@ -331,8 +358,9 @@ def defined_tests(path: str) -> int:
     """
     # A read error raises rather than counting as none: it could strike one shard and not the
     # others, which would then plan differently.
-    source = (TESTS.parent / path).read_text(encoding="utf-8-sig")
+    source = (TESTS.parent / path).read_bytes()
     try:
+        # From bytes, the parser honors a byte-order mark and a coding line, as import does.
         module = ast.parse(source)
         constants = _literal_lengths(module)
         fixtures, autouse = _fixture_params(module, constants)
