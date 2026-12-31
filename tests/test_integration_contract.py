@@ -3868,6 +3868,20 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "def test_redefined(): pass\n"
         "def test_redefined(): pass\n"
         "def test_defaulted(platform=None): pass\n"
+        "MORE = [*CASES, 3]\n"
+        "@pytest.mark.parametrize('x', [*CASES, *MORE])\n"
+        "def test_unpacked(x): pass\n"
+        "GROWN = [1, 2]\n"
+        "GROWN += [3]\n"
+        "@pytest.mark.parametrize('x', GROWN)\n"
+        "def test_grown(x): pass\n"
+        "def test_replaced_in_branch(): pass\n"
+        "if True:\n"
+        "    @pytest.fixture\n"
+        "    def test_replaced_in_branch(): return 1\n"
+        "class TestWithNew:\n"
+        "    def __new__(cls): return super().__new__(cls)\n"
+        "    def test_skipped(self): pass\n"
         "class ParamsIgnored(unittest.TestCase):\n"
         "    @pytest.mark.parametrize('x', [1, 2])\n"
         "    def test_once(self, x=0): pass\n"
@@ -3885,11 +3899,12 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # + class 2 methods x 2 cases + renamed keyword-only fixture 2 + one if/else branch 1
     # + try/else 1 + TestCase with __init__ 1 + parametrize overriding a params fixture 2
     # + class parametrize overriding it 2 + a redefined test 1 + a TestCase method once 1
-    # + a defaulted argument, which no fixture fills, 1.
-    assert shard.defined_tests(str(source)) == 31
+    # + a defaulted argument, which no fixture fills, 1 + unpacked constants 2 + 3
+    # + an extended constant 3.
+    assert shard.defined_tests(str(source)) == 39
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
-    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 31
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 39
     autouse = tmp_path / "test_autouse.py"
     autouse.write_text(
         "import unittest\n"
@@ -3909,6 +3924,19 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # An autouse fixture's params multiply each pytest test once, named or not, unless
     # parametrize overrides it; a TestCase method runs once.
     assert shard.defined_tests(str(autouse)) == 3 * 2 + 3 + 1
+    unsized = tmp_path / "test_unsized.py"
+    unsized.write_text(
+        "import pytest\n"
+        "REBOUND = [1, 2]\n"
+        "REBOUND = list(range(4))\n"
+        "@pytest.mark.parametrize('x', REBOUND)\n"
+        "def test_rebound(x): pass\n"
+        "@pytest.mark.parametrize('x', [*range(3)])\n"
+        "def test_unpacked_call(x): pass\n",
+        encoding="utf-8",
+    )
+    # A list the source can't size counts as one case, not a stale or partial length.
+    assert shard.defined_tests(str(unsized)) == 2
     assert shard.defined_tests(str(tmp_path / "test_missing.py")) == 0
     (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
     assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0

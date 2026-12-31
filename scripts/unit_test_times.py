@@ -34,11 +34,11 @@ def last_attempt_seconds(cases: Iterable[ElementTree.Element]) -> dict[str, floa
     """``{nodeid: seconds}`` of each test's last attempt in one shard's JUnit cases.
 
     pytest-rerunfailures writes every attempt as its own case, and only the last carries an
-    outcome. After a failed or skipped call, junitxml writes a teardown error as one more case
-    holding only the teardown's time, so that case adds to its attempt instead of replacing it.
+    outcome. After a failed call, junitxml writes a teardown error as one more case holding only
+    the teardown's time, so that case adds to its attempt instead of replacing it.
     """
     seconds: dict[str, float] = {}
-    outcome: dict[str, bool] = {}
+    failed: dict[str, bool] = {}
     for case in cases:
         test = nodeid(case)
         took = float(case.get("time", 0))
@@ -46,8 +46,8 @@ def last_attempt_seconds(cases: Iterable[ElementTree.Element]) -> dict[str, floa
             child.tag == "error" and child.get("message", "").startswith("failed on teardown")
             for child in case
         )
-        seconds[test] = seconds[test] + took if teardown and outcome.get(test) else took
-        outcome[test] = any(child.tag in ("failure", "error", "skipped") for child in case)
+        seconds[test] = seconds[test] + took if teardown and failed.get(test) else took
+        failed[test] = any(child.tag == "failure" for child in case)
     return seconds
 
 

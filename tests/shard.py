@@ -61,9 +61,16 @@ def file_of(nodeid: str) -> str:
 
 
 def _case_count(values: ast.expr | None, constants: dict[str, int]) -> int | None:
-    """Length of a literal list, tuple or set, or of a module-level name bound to one."""
+    """Length of a literal list, tuple or set, or of a module-level name bound to one.
+
+    An unpacked ``*NAME`` adds that name's length; anything else unpacked counts as one, the
+    least it is likely to hold.
+    """
     if isinstance(values, (ast.List, ast.Tuple, ast.Set)):
-        return len(values.elts)
+        return sum(
+            (_case_count(element.value, constants) or 1) if isinstance(element, ast.Starred) else 1
+            for element in values.elts
+        )
     if isinstance(values, ast.Name):
         return constants.get(values.id)
     return None
@@ -96,14 +103,28 @@ def _parametrize_cases(decorators: list[ast.expr], constants: dict[str, int]) ->
 
 
 def _literal_lengths(module: ast.Module) -> dict[str, int]:
-    """``{name: length}`` for module-level names assigned a literal list, tuple or set."""
-    lengths = {}
+    """``{name: length}`` for module-level names last bound to a literal list, tuple or set.
+
+    Unpacking may refer to names bound earlier, and ``NAME += [...]`` adds to a sized name; a
+    name rebound to anything else can't be sized.
+    """
+    lengths: dict[str, int] = {}
     for node in module.body:
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            length = _case_count(node.value, {})
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            length = _case_count(node.value, lengths) if node.value is not None else None
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if length is not None and isinstance(target, ast.Name):
+        elif isinstance(node, ast.AugAssign):
+            extra = _case_count(node.value, lengths)
+            known = lengths.get(node.target.id) if isinstance(node.target, ast.Name) else None
+            grows = isinstance(node.op, ast.Add) and known is not None and extra is not None
+            length, targets = (known + extra if grows else None), [node.target]
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                if length is None:
+                    lengths.pop(target.id, None)
+                else:
                     lengths[target.id] = length
     return lengths
 
@@ -180,11 +201,11 @@ def _opts_out(statement: ast.stmt) -> bool:
 
 def _test_class_kind(node: ast.ClassDef) -> str | None:
     """``"unittest"`` for a ``unittest.TestCase`` subclass, which pytest collects by any name;
-    ``"pytest"`` for a ``Test`` class without ``__init__``; else None. ``__test__ = False`` opts
-    either out.
+    ``"pytest"`` for a ``Test`` class without ``__init__`` or ``__new__``; else None.
+    ``__test__ = False`` opts either out.
 
-    A ``TestCase`` subclass is recognized by a base whose name ends in ``TestCase``, so a
-    same-file base with another name isn't followed.
+    A ``TestCase`` subclass is recognized by a base whose name ends in ``TestCase``; same-file
+    bases aren't followed, for their name, ``__init__`` or ``__test__``.
     """
     if any(_opts_out(statement) for statement in node.body):
         return None
@@ -194,11 +215,11 @@ def _test_class_kind(node: ast.ClassDef) -> str | None:
     ]
     if any(base.endswith("TestCase") for base in bases):
         return "unittest"
-    has_init = any(
-        isinstance(statement, ast.FunctionDef) and statement.name == "__init__"
+    has_constructor = any(
+        isinstance(statement, ast.FunctionDef) and statement.name in ("__init__", "__new__")
         for statement in node.body
     )
-    return "pytest" if node.name.startswith("Test") and not has_init else None
+    return "pytest" if node.name.startswith("Test") and not has_constructor else None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -234,18 +255,18 @@ def _function_cases(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _Scope)
 
 
 def _defined_tests(body: list[ast.stmt], scope: _Scope) -> dict[str, int]:
-    """``{name: cases}`` for the tests and test classes a block binds; a later binding of a name
-    replaces an earlier one, as it does at import."""
+    """``{name: cases}`` for the functions and classes a block binds, zero for those that aren't
+    tests; a later binding of a name replaces an earlier one, as it does at import, including one
+    inside an ``if``, ``try`` or ``with``."""
     tests: dict[str, int] = {}
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            tests.pop(node.name, None)
-            if node.name.startswith("test") and not any(
+            is_test = node.name.startswith("test") and not any(
                 _is_fixture(decorator) for decorator in node.decorator_list
-            ):
-                tests[node.name] = _function_cases(node, scope)
+            )
+            tests[node.name] = _function_cases(node, scope) if is_test else 0
         elif isinstance(node, ast.ClassDef):
-            tests.pop(node.name, None)
+            tests[node.name] = 0
             kind = None if scope.unittest else _test_class_kind(node)
             if kind == "unittest":
                 tests[node.name] = sum(
@@ -280,13 +301,14 @@ def defined_tests(path: str) -> int:
 
     Counts test functions and test class methods, times their ``parametrize`` cases and the
     ``params`` of fixtures in the same file that they take or that are ``autouse``, when those
-    lists are literals or module-level names bound to literals; a ``unittest.TestCase`` method
-    counts once. Of an ``if`` or ``try``, it counts the path defining the most tests. It misses
-    cases it can't size from the source (computed lists, inherited methods, fixtures from conftest
-    or test classes, fixtures reached through other fixtures or ``usefixtures``, ``pytestmark``)
-    and counts tests that ``skipif`` skips on this OS; the audit's stale-weight warning asks for a
-    measured weight either way. An unreadable file counts as none. Every shard parses the same
-    source, so all agree.
+    lists are literals or module-level names bound to literals. A ``unittest.TestCase`` method
+    counts once, though a ``TestCase`` nested in a parametrized class is multiplied by it. Of an
+    ``if`` or ``try``, it counts the path defining the most tests, even where a platform check
+    picks the other. It misses cases it can't size from the source (computed lists, inherited
+    methods, fixtures from conftest or test classes, fixtures reached through other fixtures or
+    ``usefixtures``, ``pytestmark``) and counts tests that ``skipif`` skips on this OS; the
+    audit's stale-weight warning asks for a measured weight either way. An unreadable file counts
+    as none. Every shard parses the same source, so all agree.
     """
     try:
         module = ast.parse((TESTS.parent / path).read_text(encoding="utf-8-sig"))
