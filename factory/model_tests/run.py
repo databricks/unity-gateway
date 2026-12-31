@@ -11,10 +11,13 @@ import argparse
 import base64
 import concurrent.futures
 import datetime
+import functools
 import http.client
 import importlib
+import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -23,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -67,7 +71,7 @@ APIS = {
 }
 # Harnesses whose files together have an example request for every API.
 EXAMPLES = ("copilot", "antigravity")
-CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming")
+CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming", "image_tool_result")
 # Opt-in, and run instead of the other checks. Google's safety filter blocks the prompt for some
 # Gemini models; a turn that ends on that block must end with a clear error, not a silent stop.
 BLOCKED_CHECK = "blocked_prompt"
@@ -109,6 +113,13 @@ STREAM_COUNT = 300
 STREAMING_TASK = (
     f"Reply with the whole numbers from 1 to {STREAM_COUNT} in order, separated by single spaces, "
     "and nothing else. Don't use any tools."
+)
+# `image_tool_result` has the agent read an image that a tool returns, so the code is only in the
+# picture, not in the tool's text. The final message must give the code.
+IMAGE_CHECK = "image_tool_result"
+IMAGE_TASK = (
+    "Call the `get_image` tool, which takes no arguments. It returns an image showing a 4-digit "
+    "code. Reply with only that code."
 )
 # The opt-in `deferred_tool` check: an agent that loads some tools only on request, through tool
 # search, must find one and use it. Claude Code defers NotebookEdit.
@@ -288,6 +299,16 @@ EXTERNAL_MODELS = [
     for model in models
 ]
 PROVIDERS = tuple(dict.fromkeys(one.provider for one in EXTERNAL_MODELS))
+# Models whose documentation says they take no image input, each citing it as its source: a
+# system.ai name, or an external provider with its exact model ID. A failed run alone doesn't put a
+# model here: a gateway can drop an image a model would read.
+NO_IMAGE_INPUT: frozenset[tuple[str | None, str]] = frozenset(
+    (entry.get("provider"), entry["model"])
+    for entry in json.loads((HERE / "image_input.json").read_text(encoding="utf-8"))[
+        "no_image_input"
+    ]
+)
+NO_IMAGE_REASON = f"{IMAGE_CHECK}: not tested, the model takes no image input."
 
 
 @dataclass
@@ -869,6 +890,27 @@ def answered(output: str, rules: list[dict], answer: str = "canberra") -> bool:
     return bool(messages) and answer.lower() in messages[-1].lower()
 
 
+def code_candidates(output: str, rules: list[dict], digits: int) -> list[str]:
+    """The numbers in the final message as long as the code: what the agent offers as the code.
+    A number said twice is one answer."""
+    messages = read_events(output, rules)
+    said = re.findall(r"[0-9]+", messages[-1].strip() if messages else "")
+    return list(dict.fromkeys(number for number in said if len(number) == digits))
+
+
+def code_read(output: str, rules: list[dict], code: str) -> str | None:
+    """The code the final message gives, if it gives just one: exact, or with one digit misread.
+
+    A model that did get the image can misread a digit; one made-up code is that close 0.4% of the
+    time per try. Several candidates would each get that chance, so a list of guesses reads as none.
+    """
+    candidates = code_candidates(output, rules, len(code))
+    if len(candidates) != 1:
+        return None
+    [read] = candidates
+    return read if sum(a != b for a, b in zip(read, code, strict=True)) <= 1 else None
+
+
 def counted_to(output: str, rules: list[dict]) -> int:
     """The longest run 1, 2, 3, ... in the final message, so a preamble doesn't count against it."""
     messages = read_events(output, rules)
@@ -1296,6 +1338,7 @@ class Runner:
                 "tool_call": [],
                 MULTI_TURN: [],
                 STREAMING: [],
+                IMAGE_CHECK: [],
                 **({DEFERRED_TOOL: []} if self.deferred_tool else {}),
             },
             "reported_models": [],
@@ -1323,6 +1366,8 @@ class Runner:
             later = [row["checks"][STREAMING], row["checks"]["tool_call"]]
             if self.spec.get("tool_server"):
                 later.append(row["checks"][MULTI_TURN])
+                if not takes_no_image(model, external):
+                    later.append(row["checks"][IMAGE_CHECK])
             if self.deferred_tool:
                 later.append(row["checks"][DEFERRED_TOOL])
             if "FAIL" in later:
@@ -1400,11 +1445,16 @@ class Runner:
         problems.append(self._check("tool_call", task, model, row))
         if self.spec.get("tool_server"):
             problems.append(self._check(MULTI_TURN, MULTI_TURN_TASK, model, row))
+            if takes_no_image(model, external):
+                problems.append(NO_IMAGE_REASON)
+            else:
+                problems.append(self._check(IMAGE_CHECK, IMAGE_TASK, model, row))
         else:
             problems.append(
                 f"tool_call sent no MCP tools: ug can't add an MCP server to {self.harness}."
             )
             problems.append(f"{MULTI_TURN}: not tested, it needs the test MCP server.")
+            problems.append(f"{IMAGE_CHECK}: not tested, it needs the test MCP server.")
         if self.deferred_tool:
             problems.append(self._check(DEFERRED_TOOL, DEFERRED_TASK, model, row))
         unverified = "right_model is unverified: CI has no gateway usage records."
@@ -1440,7 +1490,7 @@ class Runner:
             row["seconds"][check] = round(row["seconds"].get(check, 0) + attempt["seconds"], 1)
             if attempt["outcome"] == "pass":
                 row["checks"][check] = "PASS"
-                return ""
+                return attempt.get("note", "")
             if attempt["outcome"] == NOT_BLOCKED:
                 # An answer is the end of the check, not a reason to try again.
                 row["checks"][check] = "NOT BLOCKED"
@@ -1495,7 +1545,7 @@ class Runner:
             if check == DEFERRED_TOOL:
                 (work / "notebook.ipynb").write_text(NOTEBOOK, encoding="utf-8")
             server = None
-            if check in ("tool_call", MULTI_TURN) and self.spec.get("tool_server"):
+            if check in ("tool_call", MULTI_TURN, IMAGE_CHECK) and self.spec.get("tool_server"):
                 server = TestServer.new(root / "tool-calls.jsonl")
                 prompt = prompt.replace("{clue}", server.clues[0])
             code, output, kind = self._launch(check, prompt, model, row, home, work, server)
@@ -1505,8 +1555,13 @@ class Runner:
             )
             calc_fixed = checks_test_tools and kind == "wrong result" and fixed(work)
             hops = clue_hops(server.log) if server and check == MULTI_TURN else None
-            # Only an agent that ran to a final message gets the clue count in place of its error;
-            # a crash keeps the agent's own output.
+            images = image_calls(server.log) if server and check == IMAGE_CHECK else None
+            refused_images = rejected_image_calls(server.log) if server and images == 0 else 0
+            read = (
+                code_read(output, self.spec["answers"], server.code) if server and images else None
+            )
+            # Only an agent that ran to a final message gets the clue or image count in place of its
+            # error; a crash keeps the agent's own output.
             finished = code == 0 and bool(read_events(output, self.spec["answers"]))
             names = {*row["reported_models"], *self.reported_models(home)}
             row["reported_models"] = sorted(names)
@@ -1522,9 +1577,14 @@ class Runner:
             **({"tool_search": searched} if check == DEFERRED_TOOL else {}),
             **({"test_tools": used} if used else {}),
             **({"clue_hops": hops} if hops is not None else {}),
+            **({"image_calls": images} if images is not None else {}),
+            **({"image_read": read} if images is not None else {}),
             # None when the harness doesn't report one.
             **({"stop_reason": stop_reason(output, self.spec)} if check == STREAMING else {}),
         }
+        if not kind and server and read and read != server.code:
+            # A pass on a misread digit stays visible in the reason.
+            attempt["note"] = f"{IMAGE_CHECK}: read {read} for {server.code} (1 digit off)."
         if kind:
             if kind in {*UNTESTED, NOT_OFFERED}:
                 attempt["outcome"] = "untested"
@@ -1546,6 +1606,34 @@ class Runner:
                     "give the token."
                 )
             ended_badly = ended_in_error(output, self.spec)
+            if (
+                server
+                and images is not None
+                and kind == "wrong result"
+                and finished
+                and not ended_badly
+            ):
+                # What the agent said tells a lost image apart from a misread one.
+                said = self.clean(read_events(output, self.spec["answers"])[-1])[-200:]
+                offered = len(code_candidates(output, self.spec["answers"], len(server.code)))
+                if not images and refused_images:
+                    # A second server process has no picture to serve, so say what was refused.
+                    attempt["error"] = (
+                        f"The agent called get_image {refused_images} time(s), but the test server "
+                        f"refused each call: bad arguments, or no image left to serve."
+                    )
+                elif not images:
+                    attempt["error"] = "The agent didn't call get_image."
+                elif offered > 1:
+                    attempt["error"] = (
+                        f"The agent called get_image, but its final message gave {offered} "
+                        f"codes, not one: {said!r}"
+                    )
+                else:
+                    attempt["error"] = (
+                        f"The agent called get_image, but its final message didn't give the code "
+                        f"{server.code}: {said!r}"
+                    )
             if check == STREAMING and kind == "wrong result" and finished and not ended_badly:
                 # A turn that ended in an error keeps it: it says more than the count or the stop.
                 normal = self.spec.get("stop", {}).get("normal", [])
@@ -1623,6 +1711,13 @@ class Runner:
                     return False
                 return answered(out, self.spec["answers"], server.token)
 
+            def read_image(server: TestServer | None, out: str) -> bool:
+                """A valid get_image call, and the code it drew, or one digit off, in the final
+                message."""
+                if server is None or not image_calls(server.log):
+                    return False
+                return code_read(out, self.spec["answers"], server.code) is not None
+
             if check == BLOCKED_CHECK:
                 kind = blocked_kind(code, out, err, self.spec)
             else:
@@ -1632,6 +1727,7 @@ class Runner:
                         and (not server or all(used_test_tools(server.word, server.log).values()))
                     ),
                     MULTI_TURN: lambda: walked_clues(server, out),
+                    IMAGE_CHECK: lambda: read_image(server, out),
                     STREAMING: lambda: (
                         counted_to(out, self.spec["answers"]) >= STREAM_COUNT
                         and normal_stop(out, self.spec)
@@ -1653,12 +1749,14 @@ class Runner:
 @dataclass(frozen=True)
 class TestServer:
     """One launch's test MCP server: the word get_word hands out, the clue chain next_clue hands
-    out (its last entry is the token), and the log of calls. The log sits outside the work folder,
-    so the agent's edits there can't reach it."""
+    out (its last entry is the token), the code get_image draws, and the log of calls. The log
+    sits outside the work folder, so the agent's edits there can't reach it."""
 
     word: str
     clues: tuple[str, ...]
     log: Path
+    code: str
+    image: Path
 
     @classmethod
     def new(cls, log: Path) -> TestServer:
@@ -1666,7 +1764,13 @@ class TestServer:
             return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
         clues = tuple(fresh("clue") for _ in range(CLUE_HOPS)) + (fresh("token"),)
-        return cls(fresh("word"), clues, log)
+        # Four digits with no leading zero, so the picture reads as a plain number.
+        code = str(random.randint(1000, 9999))
+        # The server gets only the picture's path: its arguments sit in the agent's config, which
+        # the agent can read, so the code itself stays here with the judge.
+        image = log.with_name(f"image-{uuid.uuid4().hex[:8]}.png")
+        image.write_bytes(tool_server_module().image_png(code))
+        return cls(fresh("word"), clues, log, code, image)
 
     @property
     def token(self) -> str:
@@ -1674,11 +1778,38 @@ class TestServer:
 
     def argv(self) -> list[str]:
         serve = [sys.executable, "-I", str(TOOL_SERVER), "serve", "--word", self.word]
-        return [*serve, "--log", str(self.log), "--clues", ",".join(self.clues)]
+        return [
+            *serve,
+            "--log",
+            str(self.log),
+            "--image",
+            str(self.image),
+            "--clues",
+            ",".join(self.clues),
+        ]
 
 
-def logged_calls(log: Path) -> list[dict]:
-    """The test server's logged calls whose arguments fit the tool's schema."""
+def takes_no_image(model: str, external: External | None) -> bool:
+    """Whether ``model`` is listed as taking no image input: by its system.ai name, or for an
+    external route by its provider and exact model ID. Both running the check and the row's status
+    ask this. Only an exact match counts, so a FAIL from a model that does take images, or from a
+    route nobody listed, is never hidden."""
+    key = (external.provider, external.model) if external else (None, model)
+    return key in NO_IMAGE_INPUT
+
+
+@functools.cache
+def tool_server_module() -> types.ModuleType:
+    """The test MCP server's module, for the PNG it serves; it isn't a package import."""
+    spec = importlib.util.spec_from_file_location("model_test_tool_server", TOOL_SERVER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def logged_entries(log: Path) -> list[dict]:
+    """Every call the test server logged, skipping a line cut off mid-write."""
     calls = []
     if log.exists():
         for line in log.read_text(encoding="utf-8").splitlines():
@@ -1686,15 +1817,31 @@ def logged_calls(log: Path) -> list[dict]:
                 call = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(call, dict) and call.get("valid"):
+            if isinstance(call, dict):
                 calls.append(call)
     return calls
+
+
+def logged_calls(log: Path) -> list[dict]:
+    """The test server's logged calls whose arguments fit the tool's schema."""
+    return [call for call in logged_entries(log) if call.get("valid")]
 
 
 def clue_hops(log: Path) -> int:
     """How many of the chain's clues the agent passed to next_clue, each a call of its own."""
     hops = {call.get("hop") for call in logged_calls(log) if call.get("tool") == "next_clue"}
     return len(hops & set(range(CLUE_HOPS)))
+
+
+def rejected_image_calls(log: Path) -> int:
+    """How many get_image calls the test server logged as not valid."""
+    calls = logged_entries(log)
+    return sum(call.get("tool") == "get_image" and not call.get("valid") for call in calls)
+
+
+def image_calls(log: Path) -> int:
+    """How many valid get_image calls the test server logged."""
+    return sum(call.get("tool") == "get_image" for call in logged_calls(log))
 
 
 def used_test_tools(word: str, log: Path) -> dict[str, bool]:
@@ -1797,7 +1944,15 @@ def summary(rows: list[dict]) -> str:
         for check, title in ((BLOCKED_CHECK, "Blocked prompt"), (DEFERRED_TOOL, "Deferred tool"))
         if any(check in row["checks"] for row in rows)
     ]
-    head = ["Model", "Status", "Prompt", "Tool call", "Multi-turn", "Streaming"]
+    head = [
+        "Model",
+        "Status",
+        "Prompt",
+        "Tool call",
+        "Multi-turn",
+        "Streaming",
+        "Image tool result",
+    ]
     head += [*(title for _, title in extras), "Reason"]
     lines = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for row in rows:
@@ -1809,6 +1964,7 @@ def summary(rows: list[dict]) -> str:
             checks["tool_call"],
             checks.get(MULTI_TURN, "NOT RUN"),
             checks.get(STREAMING, "NOT RUN"),
+            checks.get(IMAGE_CHECK, "NOT RUN"),
             *(checks.get(check, "NOT RUN") for check, _ in extras),
             row["reason"],
         ]

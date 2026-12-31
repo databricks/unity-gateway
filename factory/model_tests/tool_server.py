@@ -1,23 +1,28 @@
-"""A stdio MCP server whose tools the `tool_call` and `multi_turn` checks have the agent use, and
-its registration.
+"""A stdio MCP server whose tools the `tool_call`, `multi_turn` and `image_tool_result` checks have
+the agent use, and its registration.
 
 For `tool_call`, its tools have schema shapes that gateways have refused when translating a
 request: a tool with no arguments, and an optional argument written as ``anyOf`` string or null.
 For `multi_turn`, `next_clue` hands out a chain of clues one call at a time, so the agent has to
-make a request per clue, each after the last call's result. The server logs
-each call, with whether it fits the schema, so the runner judges the calls themselves and not the
-agent's final text.
+make a request per clue, each after the last call's result. For `image_tool_result`, `get_image`
+returns a PNG of a code, so the agent has to read an image result. The server logs each call, with
+whether it fits the schema, so the runner judges the calls themselves and not the agent's final
+text.
 
-`serve` uses only the standard library. `register` adds the server to an agent's own MCP config
+`serve` uses only the standard library, and so does `image_png`, which the runner calls to draw
+the picture it hands the server by path. `register` adds the server to an agent's own MCP config
 through ug's writer for that agent, so it needs ucode.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import importlib
 import json
+import struct
 import sys
+import zlib
 from pathlib import Path
 from typing import cast
 
@@ -25,6 +30,7 @@ NAME = "model_test"
 WORD_TOOL = "get_word"
 RECORD_TOOL = "record_result"
 CLUE_TOOL = "next_clue"
+IMAGE_TOOL = "get_image"
 PROTOCOL_VERSION = "2025-06-18"
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
 TOOLS = [
@@ -63,14 +69,75 @@ TOOLS = [
         },
         "annotations": READ_ONLY,
     },
+    {
+        "name": IMAGE_TOOL,
+        "description": "Return an image showing a code. Takes no arguments.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": READ_ONLY,
+    },
 ]
+# A 5x7 bitmap font for the digits, drawn large and black on white so a vision model can read it.
+FONT = {
+    "0": (".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
+    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "2": (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    "3": ("#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."),
+    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+    "6": ("..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."),
+    "7": ("#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."),
+    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    "9": (".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."),
+}
+SCALE = 16  # Pixels per font cell.
+GAP = 2  # Font cells between two digits.
+MARGIN = 64  # White pixels around the digits.
+
+
+def image_png(code: str) -> bytes:
+    """A PNG of the digits in ``code``, drawn from FONT with the standard library."""
+    glyph_width, glyph_height = len(FONT["0"][0]), len(FONT["0"])
+    width = (len(code) * (glyph_width + GAP) - GAP) * SCALE + 2 * MARGIN
+    height = glyph_height * SCALE + 2 * MARGIN
+    pixels = bytearray(b"\xff" * (width * height))
+    for index, digit in enumerate(code):
+        left = MARGIN + index * (glyph_width + GAP) * SCALE
+        for row, bits in enumerate(FONT[digit]):
+            for column, bit in enumerate(bits):
+                if bit != "#":
+                    continue
+                for y in range(MARGIN + row * SCALE, MARGIN + (row + 1) * SCALE):
+                    start = y * width + left + column * SCALE
+                    pixels[start : start + SCALE] = bytes(SCALE)
+    # Each scanline starts with its filter type, 0 for none.
+    scanlines = b"".join(
+        b"\x00" + bytes(pixels[y * width : (y + 1) * width]) for y in range(height)
+    )
+    return _png_file(width, height, scanlines)
+
+
+def _png_file(width: int, height: int, scanlines: bytes) -> bytes:
+    """An 8-bit grayscale PNG file around already filtered scanlines."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(scanlines, 9))
+        + chunk(b"IEND", b"")
+    )
 
 
 def arguments_problem(tool: str, arguments: object) -> str:
     """Why a call's arguments don't fit the tool's schema, or an empty string if they do."""
     # Some agents send no arguments at all for a tool that takes none.
-    if tool == WORD_TOOL:
-        return "" if arguments in (None, {}) else "get_word takes no arguments."
+    if tool in (WORD_TOOL, IMAGE_TOOL):
+        return "" if arguments in (None, {}) else f"{tool} takes no arguments."
     if not isinstance(arguments, dict):
         return "The arguments must be an object."
     if tool == CLUE_TOOL:
@@ -86,11 +153,36 @@ def arguments_problem(tool: str, arguments: object) -> str:
     return ""
 
 
-def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dict:
-    """Answer one tool call and log it. ``clues`` ends with the token the last clue leads to."""
+_IMAGES: dict[Path, bytes] = {}
+
+
+def served_image(image: Path | None) -> bytes | None:
+    """The PNG get_image returns, or None if there is none. `serve` reads it as the server starts
+    and deletes the file: its path is in the agent's own config, so an agent could otherwise open
+    the picture itself, with or without the tool result. Later calls reuse the bytes."""
+    if image is None:
+        return None
+    if image not in _IMAGES:
+        try:
+            _IMAGES[image] = image.read_bytes()
+        except OSError:
+            return None
+        try:
+            image.unlink(missing_ok=True)
+        except OSError:
+            pass  # The read bytes still serve; a file left behind only weakens the check.
+    return _IMAGES[image]
+
+
+def call(
+    params: dict, word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None
+) -> dict:
+    """Answer one tool call and log it. ``clues`` ends with the token the last clue leads to, and
+    ``image`` is the PNG get_image returns. The runner draws it, so the code never reaches the
+    server's arguments, which sit in the agent's own config."""
     tool = params.get("name")
     arguments = params.get("arguments")
-    if tool not in (WORD_TOOL, RECORD_TOOL, CLUE_TOOL):
+    if tool not in (WORD_TOOL, RECORD_TOOL, CLUE_TOOL, IMAGE_TOOL):
         problem = f"Unknown tool: {tool}."
     else:
         problem = arguments_problem(tool, arguments)
@@ -101,11 +193,25 @@ def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dic
         clue = cast("dict", arguments)["clue"].strip()
         hop = clues.index(clue) if clue in clues[:-1] else None
         problem = "" if hop is not None else "That isn't a clue this tool handed out."
+    png = None
+    if tool == IMAGE_TOOL and not problem:
+        png = served_image(image)
+        problem = (
+            ""
+            if png
+            else "No image: this server was given none, or another server process already took it."
+        )
     with log.open("a", encoding="utf-8") as file:
         entry = {"tool": tool, "arguments": arguments, "valid": not problem}
         file.write(json.dumps(entry | ({"hop": hop} if tool == CLUE_TOOL else {})) + "\n")
     if problem:
         return {"content": [{"type": "text", "text": problem}], "isError": True}
+    if tool == IMAGE_TOOL:
+        data = base64.b64encode(cast("bytes", png)).decode("ascii")
+        return {
+            "content": [{"type": "image", "data": data, "mimeType": "image/png"}],
+            "isError": False,
+        }
     if tool == CLUE_TOOL:
         following = clues[cast("int", hop) + 1]
         last = hop == len(clues) - 2
@@ -115,7 +221,9 @@ def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dic
     return {"content": [{"type": "text", "text": text}], "isError": False}
 
 
-def reply(message: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> dict | None:
+def reply(
+    message: dict, word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None
+) -> dict | None:
     """The JSON-RPC response to one message, or None for a notification."""
     if "id" not in message:
         return None
@@ -129,7 +237,7 @@ def reply(message: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> d
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
-        result = call(params, word, log, clues)
+        result = call(params, word, log, clues, image)
     elif method == "ping":
         result = {}
     else:
@@ -138,13 +246,14 @@ def reply(message: dict, word: str, log: Path, clues: tuple[str, ...] = ()) -> d
     return {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
 
-def serve(word: str, log: Path, clues: tuple[str, ...] = ()) -> None:
+def serve(word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None) -> None:
+    served_image(image)
     for line in sys.stdin:
         try:
             message = json.loads(line)
         except ValueError:
             continue
-        if isinstance(message, dict) and (response := reply(message, word, log, clues)):
+        if isinstance(message, dict) and (response := reply(message, word, log, clues, image)):
             sys.stdout.write(json.dumps(response) + "\n")
             sys.stdout.flush()
 
@@ -170,12 +279,14 @@ def main() -> None:
     serving.add_argument("--word", required=True)
     serving.add_argument("--log", type=Path, required=True)
     serving.add_argument("--clues", default="", help="comma-separated; the last is the token")
+    serving.add_argument("--image", type=Path, help="the PNG get_image returns")
     adding = commands.add_parser("register")
     adding.add_argument("harness")
     adding.add_argument("server", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     if options.command == "serve":
-        serve(options.word, options.log, tuple(filter(None, options.clues.split(","))))
+        clues = tuple(filter(None, options.clues.split(",")))
+        serve(options.word, options.log, clues, options.image)
     else:
         server = options.server[1:] if options.server[:1] == ["--"] else options.server
         register(options.harness, server)

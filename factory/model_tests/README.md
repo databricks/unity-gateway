@@ -147,14 +147,33 @@ Every attempt starts from a fresh home and folder.
   no rule (Codex, Copilot and Antigravity) is judged on the answer alone. Each try records
   `stop_reason`, `null` when none was reported. The check reads what the harness prints, not the
   stream on the wire.
+- `image_tool_result`, for an agent whose harness file sets `tool_server`: the agent calls the test
+  server's `get_image` tool, which takes no arguments and returns a PNG of a 4-digit code, drawn
+  with a built-in 5x7 font so the digits are large and plain. The runner draws the PNG and passes
+  the server only its path, since the server's arguments sit in the agent's own config. The server
+  reads the file as it starts and deletes it, so from then on the picture is only in the tool
+  result. The check passes when the log shows a valid `get_image` call and
+  the final text gives exactly one 4-digit number that is the code, or the code with one digit
+  wrong: a model that got the image can misread a digit, and a made-up code is that close 0.4% of
+  the time per try, about 1.2% over the 3 tries. A reply with several 4-digit numbers fails,
+  since each guess would get that chance.
+  Each try records `image_calls`, the valid calls it made, and `image_read`, the code it read. A
+  pass on a misread digit puts "read 7446 for 9446 (1 digit off)" in the reason, so drift stays
+  visible. The code is new for each try. A model listed in `image_input.json` reports `NOT RUN`,
+  "the model takes no image input", and doesn't count toward the status. A system.ai model is
+  listed by name; an external route by its `provider` and exact model ID, so the same name under
+  another provider still runs the check. A model goes on the list only when its documentation says
+  it takes no image input, cited in its `source`; a failed run isn't proof, since a gateway can
+  drop an image the model would read. Pi has no MCP
+  server, so its `image_tool_result` stays `NOT RUN` and its reason says so.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
   `notebook.ipynb`. It passes when the cell holds the requested source. Each try records
   `tool_search`, whether the saved session shows a `ToolSearch` call, as a hint: the edit is the test.
 
 `status` is `PASS` when every check run passes, `PARTIAL` when the prompt passes and `streaming`,
-`tool_call`, `multi_turn` or `deferred_tool` fails, `FAIL` when the prompt fails, and `NOT RUN` otherwise, when a check couldn't
-be tested. `checks` shows which.
+`tool_call`, `multi_turn`, `image_tool_result` or `deferred_tool` fails, `FAIL` when the prompt fails,
+and `NOT RUN` otherwise, when a check couldn't be tested. `checks` shows which.
 
 `NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
 agent. That is one try of kind `not offered`, with outcome `untested`, and it isn't repeated.
@@ -236,6 +255,8 @@ Anyone signed in to GitHub can read the logs and artifacts.
 - `run.py`: the runner. Tests: `tests/test_model_tests_runner.py`.
 - `providers.json`: the external services and models to test, and the `login` of any service with
   its own workspace.
+- `image_input.json`: the models that take no image input, each with the documentation that says
+  so: system.ai models by name, external routes by `provider` and exact model ID.
 - `harnesses/<harness>.json`: how to launch each agent and read its output.
 - `.github/workflows/model-compatibility.yml`: the job every harness shares.
 
@@ -272,8 +293,8 @@ run the agent and read its output:
   module's `UG_HEADERS_VERSION` says which, and a run with `ug_headers` and an older agent stops
   before it tests anything.
 - `tool_server` (optional): `true` when ug can add an MCP server to the agent, so `tool_call` also
-  sends the test tools and the job runs `multi_turn`. Claude Code's `--allowedTools` must name every
-  tool.
+  sends the test tools and the job runs `multi_turn` and `image_tool_result`. Claude Code's
+  `--allowedTools` must name every tool.
 - `deferred_tool` (optional): `{"command": [...]}`, the launch for the `deferred_tool` check, with
   the same placeholders as `command`. It should allow tool search and the tool, and nothing that
   could change the notebook another way. Add the `deferred_tool` input to the agent's workflow too;

@@ -1,7 +1,7 @@
 {
   "provider_api": "messages",
   "tool_server": true,
-  "command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "Read,Edit,Write,Bash,mcp__model_test__get_word,mcp__model_test__record_result,mcp__model_test__next_clue", "--output-format", "json"],
+  "command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "Read,Edit,Write,Bash,mcp__model_test__get_word,mcp__model_test__record_result,mcp__model_test__next_clue,mcp__model_test__get_image", "--output-format", "json"],
   "env": {"DISABLE_AUTOUPDATER": "1"},
   "forwards_ug_headers": true,
   "deferred_tool": {"command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "ToolSearch,Read,NotebookEdit", "--disallowedTools", "Write,Edit,Bash", "--output-format", "json"]},

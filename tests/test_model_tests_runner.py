@@ -10,12 +10,14 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 import pytest
@@ -135,6 +137,63 @@ elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "t
     rpc(3, "tools/call", {{"name": "record_result", "arguments": arguments}})
     server.stdin.close()
     server.wait()
+# The image prompt asks for a code that's only in the picture, so the stub reads the picture: from
+# the get_image result, or from the image file when the mode skips the call. It records what the
+# agent could see, so a test can check the code is nowhere else.
+if "4-digit code" in " ".join(args) and mcp.exists():
+    import base64, importlib.util, struct, zlib
+    drawn = json.loads(mcp.read_text())
+    if mode == "twostarts":
+        # A harness that starts the server again: the first process took the picture.
+        first, _ = serve()
+        first.stdin.close()
+        first.wait()
+    if mode not in ("noimage", "nearnoimage", "notools", "textonly"):
+        server, rpc = serve()
+        result = rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
+        server.stdin.close()
+        server.wait()
+        png = base64.b64decode(result["content"][0].get("data", ""))
+    else:
+        png = pathlib.Path(drawn[drawn.index("--image") + 1]).read_bytes()
+    answer = "I couldn't get the image."
+    if png:
+        found = importlib.util.spec_from_file_location(
+            "font", next(part for part in drawn if part.endswith("tool_server.py"))
+        )
+        font = importlib.util.module_from_spec(found)
+        found.loader.exec_module(font)
+        width = struct.unpack(">I", png[16:20])[0]
+        start = png.index(b"IDAT")
+        rows = zlib.decompress(png[start + 4 : start + 4 + struct.unpack(">I", png[start - 4 : start])[0]])
+        cell = font.SCALE
+        def ink(x, y):
+            return rows[(font.MARGIN + y * cell + cell // 2) * (width + 1) + 1 + x + cell // 2] == 0
+        answer = ""
+        for left in range(font.MARGIN, width - font.MARGIN, (5 + font.GAP) * cell):
+            glyph = tuple(
+                "".join("#" if ink(left + column * cell, row) else "." for column in range(5))
+                for row in range(7)
+            )
+            answer += next(digit for digit, shape in font.FONT.items() if shape == glyph)
+    files = [*pathlib.Path.home().rglob("*"), *pathlib.Path.cwd().rglob("*")]
+    seen = {{
+        "args": args,
+        "env": dict(os.environ),
+        "files": {{str(path): path.read_text(errors="replace") for path in files if path.is_file()}},
+        "drawn": answer,
+    }}
+    pathlib.Path(sys.argv[0]).with_name("image.json").write_text(json.dumps(seen))
+    # Shift digits by 5 so a wrong one can't land back on the drawn digit.
+    shift = lambda digit: str((int(digit) + 5) % 10)
+    if mode in ("wrongcode", "imageerror"):
+        answer = shift(answer[0]) + shift(answer[1]) + answer[2:]
+    if mode in ("nearcode", "nearnoimage"):
+        answer = answer[:3] + shift(answer[3])
+    if mode == "shortcode":
+        answer = answer[:3]
+    if mode == "twocodes":
+        answer = f"It is {{answer}} or {{answer[:3] + shift(answer[3])}}."
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
@@ -159,7 +218,9 @@ else:
     if counting and mode in ("nostop", "counterror"):
         del result["stop_reason"]
     print(json.dumps(result))
-    if counting and mode == "counterror":
+    if (counting and mode == "counterror") or (
+        mode == "imageerror" and "4-digit code" in " ".join(args)
+    ):
         print(json.dumps({{"type": "result", "is_error": True, "result": "The stream broke off."}}))
 """
 
@@ -351,11 +412,15 @@ def test_the_test_tools_have_the_shapes_gateways_have_refused():
         ("record_result", {"note": "n"}, False),
         ("record_result", {"word": "w", "extra": 1}, False),
         ("record_result", "w", False),
+        ("get_image", {}, True),
+        ("get_image", {"x": 1}, False),
         ("other_tool", {}, False),
     ],
 )
 def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, arguments, valid):
     log = tmp_path / "log.jsonl"
+    image = tmp_path / "image.png"
+    image.write_bytes(tool_server.image_png("4821"))
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -368,7 +433,18 @@ def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, 
         },
     ]
     result = subprocess.run(
-        [sys.executable, "-I", str(run.TOOL_SERVER), "serve", "--word", "kiwi", "--log", str(log)],
+        [
+            sys.executable,
+            "-I",
+            str(run.TOOL_SERVER),
+            "serve",
+            "--word",
+            "kiwi",
+            "--log",
+            str(log),
+            "--image",
+            str(image),
+        ],
         input="".join(json.dumps(one) + "\n" for one in messages),
         capture_output=True,
         text=True,
@@ -382,6 +458,7 @@ def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, 
         "get_word",
         "record_result",
         "next_clue",
+        "get_image",
     ]
     assert replies[2]["result"]["isError"] is not valid
     if valid and tool == "get_word":
@@ -544,6 +621,348 @@ def test_pi_reports_multi_turn_as_untested(monkeypatch, tmp_path):
     assert not any("next_clue" in " ".join(argv) for argv in launches)
 
 
+def read_png(png: bytes) -> tuple[int, int, bytes]:
+    """Parse a PNG the standard way, checking each chunk's CRC: its size, and its gray pixels row
+    by row with each row's filter byte removed."""
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    chunks, position = {}, 8
+    while position < len(png):
+        (length,) = struct.unpack(">I", png[position : position + 4])
+        kind = png[position + 4 : position + 8]
+        data = png[position + 8 : position + 8 + length]
+        (crc,) = struct.unpack(">I", png[position + 8 + length : position + 12 + length])
+        assert zlib.crc32(kind + data) == crc
+        chunks[kind] = data
+        position += 12 + length
+    assert b"IEND" in chunks and chunks[b"IEND"] == b""
+    width, height, depth, color, _, _, _ = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+    assert (depth, color) == (8, 0)  # 8-bit grayscale
+    stride = width + 1
+    lines = zlib.decompress(chunks[b"IDAT"])
+    assert len(lines) == height * stride and all(lines[row * stride] == 0 for row in range(height))
+    return (
+        width,
+        height,
+        b"".join(lines[row * stride + 1 : (row + 1) * stride] for row in range(height)),
+    )
+
+
+def read_code(png: bytes, digits: int) -> str:
+    """The digits a test server's PNG shows. Each font cell must be one solid block, so the digits
+    read back exactly as the font draws them."""
+    scale, margin, gap = tool_server.SCALE, tool_server.MARGIN, tool_server.GAP
+    width, _, pixels = read_png(png)
+    found = ""
+    for index in range(digits):
+        left = margin + index * (5 + gap) * scale
+        rows = []
+        for row in range(7):
+            line = ""
+            for column in range(5):
+                block = {
+                    pixels[y * width + x]
+                    for y in range(margin + row * scale, margin + (row + 1) * scale)
+                    for x in range(left + column * scale, left + (column + 1) * scale)
+                }
+                assert len(block) == 1, "a font cell isn't one solid block"
+                line += "#" if block == {0} else "."
+            rows.append(line)
+        [digit] = [digit for digit, glyph in tool_server.FONT.items() if tuple(rows) == glyph]
+        found += digit
+    return found
+
+
+@pytest.mark.parametrize("code", ["4821", "9876", "0123456789"])
+def test_get_image_draws_the_code_as_a_black_on_white_png(code):
+    png = tool_server.image_png(code)
+
+    assert read_code(png, len(code)) == code
+    assert tool_server.image_png("4822") != tool_server.image_png("4821")
+
+
+def test_the_test_server_lists_and_answers_get_image(tmp_path):
+    log = tmp_path / "log.jsonl"
+    image = tmp_path / "image.png"
+    image.write_bytes(tool_server.image_png("4821"))
+    get_image = {"name": "get_image", "arguments": {}}
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": get_image},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": get_image},
+    ]
+    serve = [
+        sys.executable,
+        "-I",
+        str(run.TOOL_SERVER),
+        "serve",
+        "--word",
+        "kiwi",
+        "--log",
+        str(log),
+        "--image",
+        str(image),
+    ]
+
+    def replies(sent: list[dict]) -> list[dict]:
+        lines = "".join(json.dumps(one) + "\n" for one in sent)
+        result = subprocess.run(serve, input=lines, capture_output=True, text=True, check=True)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    first = replies(messages)
+    [listed] = [tool for tool in first[1]["result"]["tools"] if tool["name"] == "get_image"]
+    assert listed["inputSchema"] == {"type": "object", "properties": {}}
+    assert listed["annotations"]["readOnlyHint"] is True
+    for answer in first[2:]:
+        [picture] = answer["result"]["content"]
+        assert answer["result"]["isError"] is False
+        assert picture["type"] == "image" and picture["mimeType"] == "image/png"
+        assert read_code(base64.b64decode(picture["data"]), 4) == "4821"
+    # Read as the server started, the file is gone, so the agent can't open it instead.
+    assert not image.exists()
+    [*_, again] = replies(messages[:1] + messages[2:3])
+    assert again["result"]["isError"] is True
+    assert run.image_calls(log) == 2 and run.rejected_image_calls(log) == 1
+    assert f"`{tool_server.IMAGE_TOOL}`" in run.IMAGE_TASK
+
+
+def test_rejected_image_calls_counts_get_image_calls_the_server_refused(tmp_path):
+    log = tmp_path / "log.jsonl"
+    calls = [
+        {"tool": "get_image", "arguments": {}, "valid": True},
+        {"tool": "get_image", "arguments": {}, "valid": False},
+        {"tool": "get_word", "arguments": {"x": 1}, "valid": False},
+    ]
+    # The last line was cut off mid-write, as when a server is killed.
+    log.write_text("".join(json.dumps(one) + "\n" for one in calls) + '{"tool": "get_im')
+
+    assert run.rejected_image_calls(log) == 1
+    assert run.rejected_image_calls(tmp_path / "missing.jsonl") == 0
+
+
+def test_image_calls_counts_only_valid_get_image_calls(tmp_path):
+    log = tmp_path / "log.jsonl"
+    calls = [
+        {"tool": "get_image", "arguments": {}, "valid": True},
+        {"tool": "get_image", "arguments": {"x": 1}, "valid": False},
+        {"tool": "get_word", "arguments": {}, "valid": True},
+    ]
+    log.write_text("".join(json.dumps(one) + "\n" for one in calls))
+
+    assert run.image_calls(log) == 1
+    assert run.image_calls(tmp_path / "missing") == 0
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_image_tool_result_passes_when_the_agent_reads_the_code(launch, harness):
+    code, [row], _, _ = launch(
+        "works", "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert code == 0 and row["status"] == "PASS"
+    assert row["checks"]["image_tool_result"] == "PASS"
+    [attempt] = row["tries"]["image_tool_result"]
+    assert attempt["image_calls"] == 1
+    assert re.fullmatch(r"\d{4}", attempt["image_read"]) and "digit off" not in row["reason"]
+
+
+@posix_only
+def test_image_tool_result_passes_one_digit_off_and_says_what_it_read(launch):
+    code, [row], _, _ = launch("nearcode")
+
+    assert code == 0 and row["status"] == "PASS"
+    assert row["checks"]["image_tool_result"] == "PASS"
+    [attempt] = row["tries"]["image_tool_result"]
+    note = re.fullmatch(
+        r"image_tool_result: read (\d{4}) for (\d{4}) \(1 digit off\)\.", attempt["note"]
+    )
+    assert note and note[1] == attempt["image_read"] and note[1] != note[2]
+    assert attempt["note"] in row["reason"]
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("mode", "calls", "error"),
+    [
+        ("noimage", 0, re.escape("The agent didn't call get_image.")),
+        ("nearnoimage", 0, re.escape("The agent didn't call get_image.")),
+        (
+            "twostarts",
+            0,
+            re.escape(
+                "The agent called get_image 1 time(s), but the test server refused each call: "
+                "bad arguments, or no image left to serve."
+            ),
+        ),
+        (
+            "wrongcode",
+            1,
+            r"The agent called get_image, but its final message didn't give the code \d{4}: '\d{4}'",
+        ),
+        (
+            "twocodes",
+            1,
+            r"The agent called get_image, but its final message gave 2 codes, not one: "
+            r"'It is \d{4} or \d{4}\.'",
+        ),
+        (
+            "shortcode",
+            1,
+            r"The agent called get_image, but its final message didn't give the code \d{4}: '\d{3}'",
+        ),
+    ],
+)
+def test_image_tool_result_fails_without_a_call_or_the_drawn_code(launch, mode, calls, error):
+    code, [row], _, _ = launch(mode)
+
+    assert row["checks"]["image_tool_result"] == "FAIL" and row["status"] == "PARTIAL"
+    tries = row["tries"]["image_tool_result"]
+    assert len(tries) == run.ATTEMPTS
+    assert {attempt["image_calls"] for attempt in tries} == {calls}
+    assert re.fullmatch(error, tries[0]["error"])
+
+
+@posix_only
+def test_image_tool_result_keeps_the_error_its_turn_ended_in(launch):
+    code, [row], _, _ = launch("imageerror")
+
+    assert row["checks"]["image_tool_result"] == "FAIL"
+    tries = row["tries"]["image_tool_result"]
+    assert all("The stream broke off." in attempt["error"] for attempt in tries)
+    assert not any("didn't give the code" in attempt["error"] for attempt in tries)
+
+
+@posix_only
+@pytest.mark.parametrize("listed", [True, False])
+def test_only_a_model_listed_as_text_only_skips_image_tool_result(launch, monkeypatch, listed):
+    # The stub model never calls get_image, as a text-only model would fail it.
+    listing = {(None, "claude-haiku-5-5")} if listed else set()
+    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset(listing))
+    code, [row], _, _ = launch("noimage")
+
+    if listed:
+        assert row["checks"]["image_tool_result"] == "NOT RUN" and row["status"] == "PASS"
+        assert row["tries"]["image_tool_result"] == []
+        assert "image_tool_result: not tested, the model takes no image input." in row["reason"]
+    else:
+        assert row["checks"]["image_tool_result"] == "FAIL" and row["status"] == "PARTIAL"
+
+
+def test_the_text_only_list_matches_only_exact_names_and_routes(monkeypatch):
+    listing = {(None, "gpt-oss-20b"), ("bedrock_runtime", "openai.gpt-oss-20b-1:0")}
+    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset(listing))
+    route = run.External(
+        "bedrock_runtime", "main.x.y", "openai.gpt-oss-20b-1:0", "chat_completions"
+    )
+
+    assert run.takes_no_image("gpt-oss-20b", None)
+    assert not run.takes_no_image("gpt-oss-20b-vision", None)
+    assert run.takes_no_image(route.model, route)
+    # A system.ai name doesn't cover an external route, nor one provider's ID another's.
+    assert not run.takes_no_image("gpt-oss-20b", run.External("openai", "s", "gpt-oss-20b", "x"))
+    other = run.External("bedrock_mantle", "main.x.y", "openai.gpt-oss-20b-1:0", "chat_completions")
+    assert not run.takes_no_image(other.model, other)
+
+
+@posix_only
+@pytest.mark.parametrize("on_the_list", [True, False], ids=["listed-route", "unlisted-route"])
+def test_a_listed_external_route_skips_image_tool_result_in_the_run_and_status(
+    listed, launch, monkeypatch, on_the_list
+):
+    # The stub model never calls get_image, as a text-only model would fail it.
+    monkeypatch.setattr(run, "unlisted_provider_names", lambda gateway: set())
+    route = {(HAIKU.provider, HAIKU.model)} if on_the_list else set()
+    monkeypatch.setattr(run, "NO_IMAGE_INPUT", frozenset({(None, HAIKU.model), *route}))
+    code, [row], _, _ = launch("noimage", provider="anthropic")
+
+    assert row["provider_service"] == HAIKU.service
+    if on_the_list:
+        assert row["checks"]["image_tool_result"] == "NOT RUN" and row["status"] == "PASS"
+        assert row["tries"]["image_tool_result"] == []
+        assert "image_tool_result: not tested, the model takes no image input." in row["reason"]
+    else:
+        # The same name listed for system.ai doesn't cover a route nobody listed: it still runs.
+        assert row["checks"]["image_tool_result"] == "FAIL" and row["status"] == "PARTIAL"
+
+
+def test_every_text_only_model_cites_its_documentation():
+    path = run.HERE / "image_input.json"
+    entries = json.loads(path.read_text(encoding="utf-8"))["no_image_input"]
+
+    keys = [(entry.get("provider"), entry["model"]) for entry in entries]
+    assert len(set(keys)) == len(keys) and frozenset(keys) == run.NO_IMAGE_INPUT
+    routes = {(one.provider, one.model) for one in run.EXTERNAL_MODELS}
+    for entry in entries:
+        if "provider" in entry:
+            # An external route names its provider's exact model ID, as providers.json lists it.
+            assert set(entry) == {"provider", "model", "source"}
+            assert (entry["provider"], entry["model"]) in routes, entry
+            assert re.fullmatch(r"https://docs\.aws\.amazon\.com/bedrock/\S+", entry["source"]), (
+                entry
+            )
+        else:
+            assert set(entry) == {"model", "source"}
+            assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", entry["model"]), entry
+            assert re.fullmatch(r"https://docs\.databricks\.com/\S+#\S+", entry["source"]), entry
+
+
+@pytest.mark.parametrize(
+    ("said", "read"),
+    [
+        ("The code is 9446.", "9446"),
+        ("The code is 7446.", "7446"),
+        ("The code is 7456.", None),
+        ("The code is 944.", None),
+        ("The code is 94460.", None),
+        # A list of guesses is no answer, even with the code in it.
+        ("It is 9446 or 7446.", None),
+        ("The code is 9446, not 1234.", None),
+        ("9446. The code is 9446.", "9446"),
+        ("  9446\n", "9446"),
+        ("", None),
+    ],
+)
+def test_code_read_takes_one_code_exact_or_one_digit_off(said, read):
+    output = json.dumps({"type": "result", "is_error": False, "result": said}) if said else ""
+
+    assert run.code_read(output, SPECS["claude"]["answers"], "9446") == read
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_the_code_is_nowhere_the_agent_can_read_but_the_picture(launch, monkeypatch, harness):
+    # A fixed code, so it can't collide with a date or port in the files by chance.
+    monkeypatch.setattr(run.random, "randint", lambda low, high: 7193)
+    code, [row], _, binaries = launch(
+        "works", "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert row["checks"]["image_tool_result"] == "PASS"
+    seen = json.loads((binaries / "image.json").read_text())
+    # The stub read the code from the picture; the launch, its config and its files must not hold
+    # it. Hex runs are skipped, since a random id can hold any four digits.
+    alone = re.compile(rf"(?<![0-9a-f]){seen['drawn']}(?![0-9a-f])")
+    visible = [*seen["args"], *seen["env"].values(), *seen["files"], *seen["files"].values()]
+    assert seen["drawn"] == "7193"
+    assert [text for text in visible if alone.search(text)] == []
+    [server] = [
+        json.loads(text) for path, text in seen["files"].items() if path.endswith(".stub-mcp.json")
+    ]
+    # The picture itself is gone once the server starts, so the agent can't open it instead.
+    assert not Path(server[server.index("--image") + 1]).exists()
+
+
+def test_pi_reports_image_tool_result_as_untested(monkeypatch, tmp_path):
+    answer = pi_event(stopReason="stop", content=[{"type": "text", "text": "Canberra"}])
+    row, launches = launch_result(monkeypatch, tmp_path, "pi", (0, answer, ""))
+
+    assert row["checks"]["image_tool_result"] == "NOT RUN"
+    assert row["tries"]["image_tool_result"] == []
+    assert "image_tool_result: not tested, it needs the test MCP server." in row["reason"]
+    assert not any("get_image" in " ".join(argv) for argv in launches)
+
+
 def test_each_clue_leads_to_the_next_and_the_last_to_the_token(tmp_path):
     log = tmp_path / "log.jsonl"
     clues = ["clue-a", "clue-b", "clue-c", "token-d"]
@@ -609,6 +1028,20 @@ def test_every_new_test_server_hands_out_fresh_clues(tmp_path):
     assert len(one.clues) == run.CLUE_HOPS + 1 and one.token == one.clues[-1]
     assert not set(one.clues) & set(two.clues)
     assert one.argv()[-2:] == ["--clues", ",".join(one.clues)]
+
+
+def test_every_new_test_server_draws_a_fresh_four_digit_code(tmp_path):
+    servers = [run.TestServer.new(tmp_path / "log") for _ in range(20)]
+
+    assert all(re.fullmatch(r"[1-9]\d{3}", server.code) for server in servers)
+    assert len({server.code for server in servers}) > 1
+    # The server gets the picture, never the code: its arguments are in the agent's config.
+    argv = servers[0].argv()
+    alone = re.compile(rf"(?<![0-9a-f]){servers[0].code}(?![0-9a-f])")
+    assert "--code" not in argv and not any(alone.search(part) for part in argv)
+    image = Path(argv[argv.index("--image") + 1])
+    assert image == servers[0].image and image.parent == tmp_path
+    assert read_code(image.read_bytes(), 4) == servers[0].code
 
 
 def test_every_harness_ug_can_add_an_mcp_server_to_gets_the_test_tools():
@@ -926,7 +1359,7 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "one\ntwo | three"}
 
     assert run.summary([row]).splitlines()[2:] == [
-        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
+        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
     ]
 
 
@@ -3382,7 +3815,8 @@ def test_a_blocked_prompt_summary_has_its_own_column():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "ok"}
 
     assert run.summary([row]).splitlines()[0] == (
-        "| Model | Status | Prompt | Tool call | Multi-turn | Streaming | Blocked prompt | Reason |"
+        "| Model | Status | Prompt | Tool call | Multi-turn | Streaming | Image tool result "
+        "| Blocked prompt | Reason |"
     )
 
 
