@@ -79,8 +79,30 @@ cap and validate under the new policy. This is not proof of actual pinned header
 validity or a hard heap bound: full JSON allocation precedes the unchanged node
 and depth checks. Separate bounded `asar_validation` metadata records fixed
 stages and progress before existing refusals, with frontier/depth observations
-clearly incomplete on failure. It never continues past a guard to count totals
-or exports names/values. Only header-policy boundary inputs/expectations and the
+clearly incomplete on failure. That increment stopped at each guard without
+counting totals or exporting names/values. Only header-policy boundary inputs/expectations and the
 private metadata return binding change in existing tests; other assertions,
 all native journeys, baseline settings comparisons and every other cap remain.
 No native settings repair or acceptance is claimed.
+
+
+Run 52891109703 reached the unchanged JSON-node guard on both platforms. Each
+reported 16,399 visited nodes, a 20,002 frontier lower bound and maximum observed
+depth 21; neither count establishes the actual total or full depth. Both stopped
+before entry validation or loader observation, with `schema_check=json_nodes`.
+A reviewed numeric-only diagnostic now permits extra work after that refusal.
+It restarts from zero over the already decoded tree, never adding the previous
+partial count. Across all sources, at most 8,388,608 additional logical nodes may
+be visited; each pass also respects validated JSON byte length and depth 64.
+Lazy built-in iterators and known remaining-child counts avoid copying subtrees
+or advancing after work exhaustion. A complete pass alone reports a total;
+otherwise the total remains null. All pass visits, including incomplete work,
+consume the shared budget. The original `node_limit`/partial validation metadata
+and null/zero loader results remain unchanged even when this census completes.
+This explicitly changes diagnostic work after refusal, not admission eligibility.
+It adds no parse, I/O, entry validation or payload scan. Keeping the allocated tree
+longer provides no hard heap/RSS or wall-time guarantee. Real JSON/archive tests
+cover fresh-root counts, exact/zero/exhausted shared budgets, depth 65, privacy
+and unchanged prior reports after removing only additive census metadata. Actual
+pinned totals, full depth, index validity, mapping and readiness remain unknown
+until a later approved collection. Native settings acceptance remains pending.

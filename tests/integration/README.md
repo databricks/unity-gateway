@@ -2646,11 +2646,25 @@ bounded numeric progress at existing checks. Visited nodes and a frontier lower
 bound are not totals unless the census completes; a depth failure leaves the
 uninspected current-child frontier null. Entries seen and unexpected-field counts
 never include names or values. Unperformed work stays null and a failed guard
-stops processing immediately. Newly admitted headers may honestly fail node,
-depth, schema or range validation; no limit grows automatically. No extra open,
-mapping, member/payload or outside-prefix read is added, and native/UI/baseline
-assertions are unchanged. Local synthetic header tests do not prove pinned
-compatibility, loader binding or readiness.
+stops normal admission immediately. Newly admitted headers may honestly fail node,
+depth, schema or range validation; no limit grows automatically.
+A reviewed separate `asar_diagnostic_census` permits additional numeric work only
+after the original `node_limit` refusal. It restarts at zero from the existing
+decoded root, with at most 8,388,608 extra logical-node visits shared across all
+sources. Each pass is also bounded by the validated JSON string byte length.
+Lazy built-in iterators use O(depth) extra state; depth 65 or work exhaustion
+leaves completion false and total null. Known remaining-child counts establish
+exact-budget completion without an extra iterator advance. The fixed/numeric
+metadata reports pass allowance, actual visits, stop reason, completion, total
+only if complete and maximum depth seen; other sources retain null. A root
+budget summary records the global allowance and actual visits, including partial
+passes. The original admission refusal, partial validation fields and null/zero
+loader results remain unchanged even when the diagnostic completes. It never
+retries indexing, validates entries or scans candidate payloads. No reparse, extra
+open/mapping, member/payload or outside-prefix read is added. The existing decoded
+tree is held longer; this is no hard heap/RSS or wall-time guarantee. Native/UI/
+baseline assertions remain unchanged. Local synthetic checks do not establish
+pinned total/depth/index validity, loader mapping or readiness.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

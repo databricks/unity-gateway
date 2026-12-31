@@ -39,13 +39,51 @@ _PLUGIN_ASAR_NODE_LIMIT = 20_000
 _PLUGIN_ASAR_DEPTH_LIMIT = 64
 _PLUGIN_ASAR_PATH_LIMIT = 4096
 _PLUGIN_ASAR_SAFE_INTEGER = (1 << 53) - 1
+_PLUGIN_ASAR_DIAGNOSTIC_VISIT_LIMIT = 8 * 1024 * 1024
 
 
 class _PluginAsarInvalid(Exception):
     pass
 
 
-def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict, dict, dict]:
+def _plugin_asar_diagnostic_census(header, visit_budget: int) -> dict:
+    result = {
+        "visit_budget": visit_budget,
+        "visits": 0,
+        "stop_reason": "visit_limit",
+        "complete": False,
+        "total_json_nodes": None,
+        "max_depth_seen": None,
+    }
+    frames = []
+    value, depth = header, 0
+    while result["visits"] < visit_budget:
+        result["visits"] += 1
+        result["max_depth_seen"] = max(result["max_depth_seen"] or 0, depth)
+        if depth > _PLUGIN_ASAR_DEPTH_LIMIT:
+            result["stop_reason"] = "depth_limit"
+            return result
+        children = (
+            value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+        )
+        if len(children):
+            frames.append((iter(children), len(children)))
+        while frames and frames[-1][1] == 0:
+            frames.pop()
+        if not frames:
+            result.update(stop_reason="complete", complete=True, total_json_nodes=result["visits"])
+            return result
+        if result["visits"] == visit_budget:
+            return result
+        iterator, remaining = frames[-1]
+        frames[-1] = (iterator, remaining - 1)
+        value, depth = next(iterator), len(frames)
+    return result
+
+
+def _plugin_asar_entries(
+    data: bytes | mmap.mmap, size: int, *, census_budget: dict | None = None
+) -> tuple[list, dict, dict, dict, dict | None]:
     declared = int.from_bytes(data[4:8], "little") if len(data) >= 8 else None
     preflight = {
         "declared_header_bytes": declared,
@@ -303,10 +341,21 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
         validation.update(
             stage="complete", entry_kind=None, schema_check=None, unexpected_field_count=None
         )
-        return javascript, metadata, preflight, validation
+        return javascript, metadata, preflight, validation, None
     except _PluginAsarInvalid as error:
         metadata["reason"] = error.args[0]
-        return [], metadata, preflight, validation
+        census = None
+        if error.args[0] == "node_limit":
+            budget = (
+                {"visit_limit": _PLUGIN_ASAR_DIAGNOSTIC_VISIT_LIMIT, "visits": 0}
+                if census_budget is None
+                else census_budget
+            )
+            census = _plugin_asar_diagnostic_census(
+                header, min(budget["visit_limit"] - budget["visits"], string_size)
+            )
+            budget["visits"] += census["visits"]
+        return [], metadata, preflight, validation, census
 
 
 def _plugin_loader_capture() -> dict:
@@ -329,7 +378,13 @@ def _plugin_loader_capture() -> dict:
 
 
 def _plugin_loader_references(
-    data: bytes | mmap.mmap, size: int, path: Path, prior: list, slots: int
+    data: bytes | mmap.mmap,
+    size: int,
+    path: Path,
+    prior: list,
+    slots: int,
+    *,
+    census_budget: dict | None = None,
 ) -> dict:
     capture = _plugin_loader_capture()
     result = {
@@ -337,12 +392,16 @@ def _plugin_loader_references(
         "loader_capture": capture,
         "asar_preflight": None,
         "asar_validation": None,
+        "asar_diagnostic_census": None,
     }
     if path.suffix == ".asar":
-        entries, metadata, preflight, validation = _plugin_asar_entries(data, size)
+        entries, metadata, preflight, validation, census = _plugin_asar_entries(
+            data, size, census_budget=census_budget
+        )
         result["asar_header"] = metadata
         result["asar_preflight"] = preflight
         result["asar_validation"] = validation
+        result["asar_diagnostic_census"] = census
         if metadata["status"] != "validated":
             capture["reason"] = "asar_header_unresolved"
             return result
@@ -584,7 +643,9 @@ def _plugin_source_paths(resources: Path) -> tuple[list[Path], dict]:
     return paths, metadata
 
 
-def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> dict:
+def _plugin_source_references(
+    resources: Path, path: Path, byte_budget: int, *, census_budget: dict | None = None
+) -> dict:
     report = {
         "path": path.relative_to(resources).as_posix(),
         "read_status": "unreadable",
@@ -600,6 +661,7 @@ def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> 
         "asar_header": {"status": "unresolved", "reason": "not_scanned"},
         "asar_preflight": None,
         "asar_validation": None,
+        "asar_diagnostic_census": None,
     }
     try:
         current = path
@@ -667,7 +729,12 @@ def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> 
                     ]
                     report.update(
                         _plugin_loader_references(
-                            data, info.st_size, path, prior, _PLUGIN_REFERENCE_LIMIT - len(prior)
+                            data,
+                            info.st_size,
+                            path,
+                            prior,
+                            _PLUGIN_REFERENCE_LIMIT - len(prior),
+                            census_budget=census_budget,
                         )
                     )
         else:
@@ -702,6 +769,10 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         "truncated": False,
         "module_capture": _plugin_module_capture(),
         "loader_capture": _plugin_loader_capture(),
+        "asar_diagnostic_census_budget": {
+            "visit_limit": _PLUGIN_ASAR_DIAGNOSTIC_VISIT_LIMIT,
+            "visits": 0,
+        },
     }
     resources = bundle / "Contents/Resources" if resources is None else resources
     try:
@@ -738,7 +809,9 @@ def bundled_plugin_lifecycle(bundle: Path, *, resources: Path | None = None) -> 
         report["source_limit_reached"] = len(paths) > _PLUGIN_SOURCE_LIMIT
         remaining = _PLUGIN_BYTE_LIMIT
         for path in paths[:_PLUGIN_SOURCE_LIMIT]:
-            source = _plugin_source_references(resources, path, remaining)
+            source = _plugin_source_references(
+                resources, path, remaining, census_budget=report["asar_diagnostic_census_budget"]
+            )
             report["sources"].append(source)
             remaining -= source["bytes_scanned"]
     except ValueError:

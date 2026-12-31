@@ -192,9 +192,24 @@ It is not a hard heap/RSS bound: `json.loads` allocates the tree before the unch
 20,000-node/depth-64 checks. Separate `asar_validation` reports fixed stages,
 visited nodes, the current frontier lower bound, depth seen, a census-complete flag,
 entries seen and fixed check/kind enums with unexpected-field counts only. Budget
-failures stop immediately; incomplete counts never claim totals. No header text,
-entry names or values are added. Real-file regressions cover both measured input
-sizes, the 8 MiB boundary, unchanged refusals and honest failure progress.
+failures still stop normal admission immediately; incomplete counts never claim totals.
+No header text, entry names or values are added. Real-file regressions cover both
+measured input sizes, the 8 MiB boundary, unchanged refusals and honest failure progress.
+After `node_limit` only, a separate numeric `asar_diagnostic_census` may restart at
+the decoded root. This explicitly permits additional diagnostic work after rejection,
+with at most 8,388,608 logical-node visits shared across the report and each pass
+limited to the smaller of remaining visits and validated JSON UTF-8 byte length.
+It uses lazy built-in iterators with O(depth) extra state and stops at depth 65
+or work exhaustion. Exact-budget completion uses known remaining-child counts,
+without advancing past the budget. Only a complete pass reports a total; partial
+passes retain null totals and the maximum depth actually seen. Source census stays
+null when not needed or unparsed. The root budget records authorized/actual visits;
+no names, keys, values or text are emitted. The original `node_limit`, partial
+`asar_validation`, null loader count and zero loader observations remain unchanged
+even after a complete diagnostic census. No reparse or extra I/O occurs. The already
+allocated tree is held longer; neither heap/RSS nor wall time is guaranteed. Real
+JSON/archive cases cover exact/wide/nested counts, fresh-root accounting, zero/exact/
+exhausted budgets, depth refusal, the actual shared 8 MiB visit limit and privacy.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.
