@@ -2501,6 +2501,14 @@ def revert() -> int:
         for tool, spec in TOOL_SPECS.items()
     }
     claude_agent.cleanup_auto_configuration(alias_targets=auto_targets)
+    from ucode.smart_routing import native_claude
+
+    try:
+        native_claude.cleanup()
+        native_claude_cleanup_failed = False
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_warning(f"Could not remove native Claude Smart Router: {exc}. Run ug revert again.")
+        native_claude_cleanup_failed = True
     pi_settings_restored = restore_file(
         PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, bool(managed_configs.get("pi"))
     )
@@ -2533,6 +2541,11 @@ def revert() -> int:
             f"{spec['display']} MCP config",
             "restored" if mcp_results.removed.get(client) else "unchanged",
         )
+    if native_claude_cleanup_failed:
+        print_warning(
+            "ug state retained. Fix the Claude Smart Router cleanup and run ug revert again."
+        )
+        return 1
     if desktop_result == "failed":
         print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
         return 1
@@ -4283,6 +4296,20 @@ def smart_router_logs_cmd(
     sys.stdout.write(
         json.dumps({"v": 1, "decision": session_log.with_display_names(record)}) + "\n"
     )
+
+
+@app.command("claude-native-router-hook", hidden=True)
+def claude_native_router_hook_cmd() -> None:
+    """Route eligible direct Claude Code subagent calls."""
+    from ucode.smart_routing.native_claude import route
+
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        result = route(payload)
+        if result is not None:
+            sys.stdout.write(json.dumps(result))
+    except Exception:  # noqa: BLE001 -- A failed native hook leaves delegation unchanged.
+        logging.getLogger(__name__).debug("Native Claude routing failed", exc_info=True)
 
 
 @app.command("claude-router-hook", hidden=True)

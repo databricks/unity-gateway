@@ -576,6 +576,15 @@ def get_managed_model_source_expansions(state: dict, tool: str) -> dict[str, lis
     }
 
 
+def configured_model_allowlist(state: dict, tool: str) -> set[str] | None:
+    """Expand only current sources from this workspace's last successful configure."""
+    sources = state.get(f"{tool}_static_models")
+    if not isinstance(sources, list):
+        return None
+    expansions = get_managed_model_source_expansions(state, tool)
+    return {model for source in sources for model in expansions.get(source, [source])}
+
+
 def set_managed_model_source_expansions(
     state: dict, tool: str, expansions: dict[str, list[str]]
 ) -> dict:
