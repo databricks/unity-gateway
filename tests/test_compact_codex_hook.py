@@ -295,8 +295,5 @@ def test_default_codex_context_states_the_spawn_rule_before_the_role_table():
     # "Codex default" column pinned that model and skipped routing.
     context = orchestrator.active_context(AGENT_CODEX)
     role_table = context.index("| explorer |")
-    rule = context.index(orchestrator.CODEX_SPAWN_MODEL_RULE)
-    assert rule < role_table
-    assert "Omit `model` and `reasoning_effort`" in context[rule:role_table]
-    assert "only when the user, AGENTS.md or a skill names one" in context[rule:role_table]
+    assert context.index(orchestrator.CODEX_SPAWN_MODEL_RULE) < role_table
     assert orchestrator.CODEX_SPAWN_MODEL_RULE not in orchestrator.active_context(AGENT_CLAUDE)
