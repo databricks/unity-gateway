@@ -18,7 +18,8 @@ import httpx
 import pytest
 
 from tests import test_e2e
-from ucode import background_service, custom_oauth
+from tests.conftest import metric_observations
+from ucode import background_service, custom_oauth, metrics
 from ucode import databricks as db_mod
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
@@ -1381,9 +1382,21 @@ def _model_service(*models):
     }
 
 
-def _stub_location(monkeypatch, model_ids, error=None, services=None):
+def _stub_location(
+    monkeypatch, model_ids, error=None, services=None, listed=(), listing_error=None, cached=None
+):
     monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **_: "dbx-token")
+    monkeypatch.setattr(copilot, "cached_model_service_entries", lambda workspace, token: cached)
     seen = {"looked_up": []}
+
+    def uc_listing(workspace, token, *, parent_schema, view, gateway_fallback):
+        seen["uc_listing"] = (parent_schema, view)
+        assert not gateway_fallback
+        if isinstance(listed, Exception):
+            raise listed
+        return list(listed), listing_error
+
+    monkeypatch.setattr(copilot, "list_model_service_entries", uc_listing)
 
     def model_service(name, workspace, token, *, timeout):
         seen["looked_up"].append(name)
@@ -1462,6 +1475,123 @@ class TestLocationCatalog:
         assert model.served_model is None
         [entry] = copilot.render_providers_config([model], PROXY, "secret")["models"]
         assert "modelId" not in entry
+
+    def test_a_service_takes_images_when_the_schemas_full_listing_says_so(self, monkeypatch):
+        seen = _stub_location(
+            monkeypatch,
+            ["main.ucode.vision", "main.ucode.text_only", "main.ucode.unreported"],
+            listed=[
+                ModelServiceEntry("main.ucode.vision", image_input=True),
+                ModelServiceEntry("main.ucode.text_only", image_input=False),
+                ModelServiceEntry("main.ucode.unreported"),
+            ],
+        )
+
+        models = copilot.location_catalog({"workspace": WS}, "main.ucode", with_images=True)
+        rendered = copilot.render_providers_config(models, PROXY, "secret")["models"]
+        vision = {
+            entry["wireModel"]: entry.get("capabilities", {}).get("supports", {}).get("vision")
+            for entry in rendered
+        }
+
+        assert vision == {
+            "main.ucode.vision": True,
+            "main.ucode.text_only": None,
+            "main.ucode.unreported": None,
+        }
+        assert seen["uc_listing"] == ("main.ucode", "FULL")
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            {"listed": OSError("connection reset")},
+            {"listed": ValueError("bad JSON")},
+            {"listing_error": "model-services listing failed: HTTP 503"},
+        ],
+    )
+    def test_a_failed_uc_listing_still_launches_without_images(
+        self, monkeypatch, metrics_recorder, failure
+    ):
+        _stub_location(monkeypatch, ["main.ucode.vision"], **failure)
+
+        [model] = copilot.location_catalog({"workspace": WS}, "main.ucode", with_images=True)
+
+        assert model.id == "main.ucode.vision"
+        assert not model.image_input
+        [labels] = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if labels["operation"] == metrics.MODEL_SERVICE_DISCOVERY_OPERATION
+        ]
+        assert labels["continued_with_fallback"] is True
+
+    def test_a_uc_listing_that_never_answers_doesnt_hold_the_launch(self, monkeypatch):
+        _stub_location(monkeypatch, ["main.ucode.vision"])
+        release = threading.Event()
+
+        def stuck(workspace, token, *, parent_schema, view, gateway_fallback):
+            release.wait(10)
+            return [], None
+
+        monkeypatch.setattr(copilot, "list_model_service_entries", stuck)
+        monkeypatch.setattr(copilot, "LOCATION_LISTING_SECONDS", 0.01)
+        try:
+            [model] = copilot.location_catalog({"workspace": WS}, "main.ucode", with_images=True)
+        finally:
+            release.set()
+
+        assert model.id == "main.ucode.vision"
+        assert not model.image_input
+
+    def test_only_a_launch_that_asks_for_images_lists_the_schema(self, monkeypatch):
+        seen = _stub_location(
+            monkeypatch,
+            ["main.ucode.vision"],
+            listed=[ModelServiceEntry("main.ucode.vision", image_input=True)],
+        )
+
+        [model] = copilot.location_catalog({"workspace": WS}, "main.ucode")
+
+        assert "uc_listing" not in seen
+        assert not model.image_input
+
+    def test_system_ai_takes_its_image_marks_from_the_cached_listing(self, monkeypatch):
+        seen = _stub_location(
+            monkeypatch,
+            ["system.ai.vision"],
+            cached=[ModelServiceEntry("system.ai.vision", image_input=True)],
+        )
+
+        [model] = copilot.location_catalog({"workspace": WS}, "system.ai", with_images=True)
+
+        assert "uc_listing" not in seen
+        assert model.image_input
+
+    def test_system_ai_lists_its_image_marks_when_nothing_is_cached(self, monkeypatch):
+        seen = _stub_location(
+            monkeypatch,
+            ["system.ai.vision"],
+            listed=[ModelServiceEntry("system.ai.vision", image_input=True)],
+        )
+
+        [model] = copilot.location_catalog({"workspace": WS}, "system.ai", with_images=True)
+
+        assert seen["uc_listing"] == ("system.ai", None)
+        assert model.image_input
+
+    def test_a_copilot_launch_on_a_location_registers_its_image_models_with_vision(
+        self, monkeypatch
+    ):
+        _stub_location(
+            monkeypatch,
+            ["main.ucode.vision"],
+            listed=[ModelServiceEntry("main.ucode.vision", image_input=True)],
+        )
+
+        models = copilot._session_catalog({"workspace": WS}, [], None, "main.ucode")
+        [entry] = copilot.render_providers_config(models, PROXY, "secret")["models"]
+
+        assert entry["capabilities"]["supports"]["vision"] is True
 
     def test_an_empty_schema_says_so(self, monkeypatch):
         _stub_location(monkeypatch, [], error="Unity Gateway returned no Anthropic model ids")

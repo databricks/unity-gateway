@@ -1,6 +1,7 @@
 {
   "provider_api": "copilot",
   "forwards_ug_headers": true,
+  "model_location": true,
   "tool_server": true,
   "command": ["ug", "copilot", "--workspace", "{workspace}", "--model", "{model}", "--session-id", "{uuid}", "--allow-all-tools", "--no-ask-user", "--output-format", "json", "-p", "{prompt}"],
   "env": {"COPILOT_AUTO_UPDATE": "false"},

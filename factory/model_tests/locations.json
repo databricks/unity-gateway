@@ -1,0 +1,6 @@
+[
+  {
+    "schema": "main.ucode",
+    "services": {"ci_e2e_claude": "claude-haiku-4-5", "gpt-6-luna": "gpt-6-luna"}
+  }
+]

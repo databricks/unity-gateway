@@ -1224,6 +1224,28 @@ class TestDiscoverModelServices:
         assert [labels["error_code"] for labels in uc_failures] == ["http_403"]
         assert uc_failures[0]["continued_with_fallback"] is gateway_lists_models
 
+    def test_a_listing_without_the_gateway_fallback_only_says_what_uc_said(
+        self, monkeypatch, capsys
+    ):
+        gateway_urls: list[str] = []
+        monkeypatch.setattr(
+            db_mod,
+            "_get_model_services_page",
+            lambda url, token: (None, "HTTP 403: Invalid scope, required scopes: unity-catalog"),
+        )
+
+        def gateway(url, token, **kwargs):
+            gateway_urls.append(url)
+            return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", gateway)
+
+        entries, reason = db_mod.list_model_service_entries(WS, "token", gateway_fallback=False)
+
+        assert entries == [] and reason
+        assert gateway_urls == []
+        assert capsys.readouterr() == ("", "")
+
     def test_forbidden_listing_keeps_uc_reason_when_gateway_listing_fails(self, monkeypatch):
         uc_reason = "HTTP 403: Missing Unity Catalog grants"
         monkeypatch.setattr(
@@ -1368,6 +1390,41 @@ class TestDiscoverModelServices:
             uc_reason,
         )
         assert gateway_urls == []
+
+    def test_a_requested_view_is_sent_and_reads_the_capabilities_it_brings(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            service = {**_model_service("main.team.vision"), "capabilities": {"image_input": True}}
+            return {"model_services": [service]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        listed = [
+            db_mod.list_model_service_entries(WS, "token", parent_schema="main.team", view="FULL")
+            for _ in range(2)
+        ]
+
+        assert (
+            listed[0]
+            == listed[1]
+            == ([db_mod.ModelServiceEntry("main.team.vision", (), None, True)], None)
+        )
+        assert [parse_qs(url.split("?", 1)[1])["view"] for url in urls] == [["FULL"], ["FULL"]]
+
+    def test_the_default_listing_sends_no_view(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        db_mod.list_model_service_entries(WS, "token", use_cache=False)
+
+        assert "view" not in parse_qs(urls[0].split("?", 1)[1])
 
     def test_lists_only_services_the_caller_can_invoke(self, monkeypatch):
         urls: list[str] = []

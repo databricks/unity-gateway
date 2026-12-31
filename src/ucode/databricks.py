@@ -3103,9 +3103,11 @@ def list_model_service_entries(
     token: str,
     *,
     parent_schema: str | None = None,
+    view: str | None = None,
     page_size: int = _MODEL_SERVICES_PAGE_SIZE,
     max_pages: int = 100,
     use_cache: bool = True,
+    gateway_fallback: bool = True,
 ) -> tuple[list[ModelServiceEntry], str | None]:
     """List model services in ``parent_schema`` (``system.ai`` by default) via the UC API.
 
@@ -3120,15 +3122,20 @@ def list_model_service_entries(
 
     When UC refuses the default-schema listing with HTTP 403 (for example, a token without the
     ``unity-catalog`` scope), the entries come from :func:`list_gateway_model_entries` instead;
-    if that also fails, the UC reason is returned.
+    if that also fails, the UC reason is returned. ``gateway_fallback=False`` skips that fallback
+    and its warning, for a caller that only wants what the UC listing says.
+
+    ``view`` is the listing's ``view`` parameter. Only ``FULL`` reports the capabilities of a
+    schema's own services, and it costs the server reads per row, so the default sends none.
 
     Successful default-schema results are memoized per workspace and credential for the life of the
-    process. Pass ``use_cache=False`` to force a fresh walk. Other schemas bypass the cache.
+    process. Pass ``use_cache=False`` to force a fresh walk. Other schemas and views bypass the
+    cache.
     """
     parent = (
         f"schemas/{parent_schema}" if parent_schema is not None else _MODEL_SERVICE_PARENT_SCHEMA
     )
-    use_cache = use_cache and parent == _MODEL_SERVICE_PARENT_SCHEMA
+    use_cache = use_cache and parent == _MODEL_SERVICE_PARENT_SCHEMA and view is None
     if use_cache:
         cached = _MODEL_SERVICES_CACHE.get((workspace, token))
         if cached is not None:
@@ -3146,7 +3153,7 @@ def list_model_service_entries(
 
     def get_page(url: str) -> tuple[dict | list | None, str | None]:
         nonlocal deferred_failure_url
-        if page_token is not None or parent != _MODEL_SERVICE_PARENT_SCHEMA:
+        if page_token is not None or parent != _MODEL_SERVICE_PARENT_SCHEMA or not gateway_fallback:
             return _get_model_services_page(url, token)
         with metrics.http_failure_reported_by_caller():
             payload, reason = _get_model_services_page(url, token)
@@ -3167,6 +3174,8 @@ def list_model_service_entries(
             "parent": parent,
             "page_size": str(page_size),
         }
+        if view:
+            params["view"] = view
         if service_filter:
             params["filter"] = service_filter
         if page_token:
@@ -3220,6 +3229,7 @@ def list_model_service_entries(
     listed_by_gateway = False
     if (
         not listed
+        and gateway_fallback
         and parent == _MODEL_SERVICE_PARENT_SCHEMA
         and _gateway_listing_may_work_around(last_reason)
     ):

@@ -28,6 +28,7 @@ inspection and `revert`; Copilot never reads it and it never holds a credential.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import hmac
 import json
@@ -85,11 +86,13 @@ from ucode.databricks import (
     bare_model_name,
     build_copilot_base_url,
     build_tool_base_url,
+    cached_model_service_entries,
     get_model_provider_service,
     get_model_service,
     is_agent_model,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
+    list_model_service_entries,
     list_provider_service_models,
     model_service_backing_model,
     model_version_sort_key,
@@ -782,17 +785,90 @@ def gateway_catalog(
     return [replace(model, listed_limits=limits.get(model.id)) for model in catalog]
 
 
-def location_catalog(state: dict, schema: str) -> list[CopilotModel]:
-    """The model services of Unity Catalog schema ``schema`` that this launch registers."""
+# How long a launch waits for the UC listing after the gateway's own listing is back.
+LOCATION_LISTING_SECONDS = 20
+
+
+def location_catalog(state: dict, schema: str, *, with_images: bool = False) -> list[CopilotModel]:
+    """The model services of Unity Catalog schema ``schema`` that this launch registers; with
+    ``with_images``, marked as taking images where the schema's UC listing says so.
+
+    Only a Copilot launch reads the marks, so other callers don't pay for the listing."""
     workspace = state["workspace"]
-    listing = list_anthropic_model_catalog(
-        workspace, launch_token(state, workspace), parent_schema=schema
+    token = launch_token(state, workspace)
+    cached = (
+        cached_model_service_entries(workspace, token)
+        if with_images and schema == "system.ai"
+        else None
     )
+    marks = (
+        _start_image_listing(workspace, token, schema) if with_images and cached is None else None
+    )
+    listing = list_anthropic_model_catalog(workspace, token, parent_schema=schema)
     catalog = gateway_catalog(listing, fallback_wire=WIRE_ANTHROPIC)
     if not catalog:
         reason = f": {listing.error_msg}" if listing.error_msg else ""
         raise RuntimeError(f"Found no model services to use in {schema}{reason}.")
-    return with_served_models(catalog, workspace, launch_token(state, workspace))
+    served = with_served_models(catalog, workspace, token)
+    if marks is not None:
+        return with_image_input(served, _awaited_image_input_models(marks))
+    return with_image_input(served, _image_input_models(cached or []))
+
+
+@dataclass
+class _ImageListing:
+    done: threading.Event = field(default_factory=threading.Event)
+    entries: list[ModelServiceEntry] = field(default_factory=list)
+    failure: BaseException | str | None = None
+
+
+def _start_image_listing(workspace: str, token: str, schema: str) -> _ImageListing:
+    """Start listing ``schema``'s UC model services beside the gateway's listing, which it would
+    otherwise double, since the UC listing fans out per row on the server.
+
+    A daemon thread, because a pool's worker would hold the process open until a slow one ends.
+    It only records the outcome: the waiter reports it, so a listing that ends after the waiter
+    gave up isn't reported a second time."""
+    listing = _ImageListing()
+    # system.ai's default view carries the marks and fills discovery's cache; elsewhere only the
+    # FULL view reports a custom service's capabilities.
+    view = None if schema == "system.ai" else "FULL"
+
+    def run() -> None:
+        try:
+            # Detached too, so the listing's statuses don't relabel the launch's measurement.
+            with metrics.without_measurement(), metrics.http_failure_reported_by_caller():
+                listing.entries, listing.failure = list_model_service_entries(
+                    workspace, token, parent_schema=schema, view=view, gateway_fallback=False
+                )
+        except Exception as exc:  # noqa: BLE001 - any failure here only loses the image marks.
+            listing.failure = exc
+        listing.done.set()
+
+    threading.Thread(
+        target=contextvars.copy_context().run, args=(run,), name="uc-image-listing", daemon=True
+    ).start()
+    return listing
+
+
+def _awaited_image_input_models(listing: _ImageListing) -> set[str]:
+    """The image marks ``listing`` found within ``LOCATION_LISTING_SECONDS``.
+
+    A failed or slow listing costs only the marks, so Copilot keeps its text-only default
+    rather than the launch failing."""
+    if listing.done.wait(LOCATION_LISTING_SECONDS):
+        failure = listing.failure
+    else:
+        failure = "location_image_listing_timeout"
+    if failure is not None:
+        metrics.failure(
+            metrics.MODEL_SERVICE_DISCOVERY_OPERATION, failure, continued_with_fallback=True
+        )
+        print_warning(
+            "Couldn't read which model services take images, so Copilot gets them as text-only."
+        )
+        return set()
+    return _image_input_models(listing.entries)
 
 
 def with_served_models(
@@ -1809,7 +1885,7 @@ def _session_catalog(
             state, provider_service, explicit_model_arg_value(tool_args)
         )
     if model_location:
-        return location_catalog(state, model_location)
+        return location_catalog(state, model_location, with_images=True)
     catalog = copilot_catalog(state)
     if not catalog:
         raise RuntimeError(

@@ -2867,7 +2867,8 @@ def test_shared_job_uploads_results_even_after_a_failure():
 
     assert "if: ${{ !cancelled() }}" in upload
     assert (
-        "name: ${{ inputs.harness }}-${{ inputs.provider != 'databricks' && 'external-' || '' }}"
+        "name: ${{ inputs.harness }}-${{ inputs.provider == 'location' && 'location-' || "
+        "inputs.provider != 'databricks' && 'external-' || '' }}"
         "${{ inputs.target == 'staging' && 'staging-' || '' }}model-compatibility\n"
     ) in upload
     assert set(re.findall(r"secrets\.(\w+)", workflow)) == {
@@ -3659,7 +3660,13 @@ def test_workflows_offer_every_listed_provider(harness):
     workflow = (ROOT / f".github/workflows/{harness}-model-compatibility.yml").read_text()
     options = re.search(r"options:\n((?: +- \w+\n)+)", workflow).group(1)
 
-    assert re.findall(r"- (\w+)", options) == [run.DATABRICKS, "external", *run.PROVIDERS]
+    location = [run.LOCATION] if harness in run.LOCATION_HARNESSES else []
+    assert re.findall(r"- (\w+)", options) == [
+        run.DATABRICKS,
+        *location,
+        "external",
+        *run.PROVIDERS,
+    ]
     assert "provider: ${{ inputs.provider }}" in workflow
 
 
@@ -3900,3 +3907,227 @@ def test_harness_workflows_offer_the_blocked_prompt_input(harness):
         r"        type: boolean\n        default: false\n",
         trigger,
     )
+
+
+LOCATED = run.Located("main.ucode", "main.ucode.ci_e2e_test", "gpt-6-1-sol")
+LOCATED_ROUTE = {"model": "models/system.ai.databricks-gpt-6-1-sol", "traffic": 100}
+
+
+def located_service(*destinations: dict, **routing) -> dict:
+    return {
+        "config": {
+            "routing": {
+                "destinations": [
+                    {
+                        "pay_per_token_config": {"model": one["model"]},
+                        **({"traffic_percentage": one["traffic"]} if "traffic" in one else {}),
+                        **({"is_deleted": True} if one.get("deleted") else {}),
+                    }
+                    for one in destinations
+                ],
+                **routing,
+            }
+        }
+    }
+
+
+def test_a_located_model_is_launched_with_its_schema_and_service(monkeypatch, tmp_path):
+    requests = []
+
+    def request(self, path, body=None, headers=None):
+        requests.append(body)
+        return 200, "{}"
+
+    launches = stub_launches(monkeypatch, (1, "", "it broke"))
+    monkeypatch.setattr(run.Gateway, "request", request)
+    runner = stub_runner(tmp_path, "copilot", located=[LOCATED])
+    row = runner.case(LOCATED.model, None, LOCATED)
+
+    argv = launches[0]
+    assert argv[:4] == ["ug", "copilot", "--model-location", LOCATED.schema]
+    assert argv[argv.index("--model") + 1] == LOCATED.service
+    assert row["model"] == LOCATED.service and row["served_model"] == "system.ai.gpt-6-1-sol"
+    assert row["model_location"] == LOCATED.schema
+    assert row["command"] == f"ug copilot --model-location main.ucode --model {LOCATED.service}"
+    # The direct request asks the service too, so a FAIL says where it broke.
+    assert [body["model"] for body in requests if body] == [LOCATED.service]
+    assert run.row_name(row) == f"{LOCATED.service} (system.ai.gpt-6-1-sol)"
+
+
+def test_ugs_refusal_of_a_located_service_is_not_offered(monkeypatch, tmp_path):
+    refusal = f"ERROR Model '{LOCATED.service}' isn't\navailable in ug copilot. Available models:"
+    stub_launches(monkeypatch, (1, "", refusal))
+    monkeypatch.setattr(run.Gateway, "request", lambda self, path, body=None: (200, "{}"))
+    row = stub_runner(tmp_path, "copilot", located=[LOCATED]).case(LOCATED.model, None, LOCATED)
+
+    assert row["status"] == "NOT SUPPORTED" and row["suspected_layer"] == "ug"
+
+
+def test_two_services_on_one_model_are_two_launches(monkeypatch, tmp_path):
+    twin = run.Located("main.ucode", "main.ucode.ci_e2e_twin", LOCATED.model)
+    launches = stub_launches(monkeypatch, (1, "", "it broke"))
+    monkeypatch.setattr(
+        run.Gateway, "request", lambda self, path, body=None, headers=None: (200, "{}")
+    )
+    runner = stub_runner(tmp_path, "copilot", located=[LOCATED, twin])
+    rows = [runner.case(one.model, None, one) for one in (LOCATED, twin)]
+
+    assert [row["model"] for row in rows] == [LOCATED.service, twin.service]
+    launched = {argv[argv.index("--model") + 1] for argv in launches}
+    assert launched == {LOCATED.service, twin.service}
+
+
+def test_a_located_services_name_is_kept_and_other_uc_names_removed(tmp_path):
+    runner = stub_runner(tmp_path, "copilot", located=[LOCATED])
+
+    text = runner.clean(f"{LOCATED.service} failed; main.private.thing too")
+    assert text == f"{LOCATED.service} failed; <name> too"
+
+
+@pytest.mark.parametrize("suffix", ["-internal-preview", "_v2", ".secret"])
+def test_a_longer_name_that_starts_with_a_located_service_is_still_removed(tmp_path, suffix):
+    runner = stub_runner(tmp_path, "copilot", located=[LOCATED])
+
+    name = f"{LOCATED.service}{suffix}"
+    assert name not in runner.clean(f"tried {name} first")
+
+
+def test_cleaning_text_with_nul_characters_still_removes_names(tmp_path):
+    runner = stub_runner(tmp_path, "copilot", located=[LOCATED])
+
+    text = runner.clean(f"\0{0}\0 {LOCATED.service} main.private.thing\0")
+    assert LOCATED.service in text and "main.private.thing" not in text
+
+
+def test_a_located_service_is_asked_on_the_api_ug_picks_for_it(monkeypatch, tmp_path):
+    paths = []
+
+    def request(self, path, body=None, headers=None):
+        paths.append(path)
+        return 200, "{}"
+
+    monkeypatch.setattr(run.Gateway, "request", request)
+    runner = stub_runner(tmp_path, "copilot", located=[LOCATED])
+    runner.direct_call("gpt-6-luna", "main.ucode.gpt-6-luna")
+    runner.direct_call("claude-haiku-4-5", "main.ucode.ci_e2e_claude")
+
+    responses, anthropic = (
+        runner.spec["direct"][key]["path"] for key in ("responses", "anthropic")
+    )
+    assert paths == [responses, anthropic]
+
+
+@pytest.mark.parametrize(
+    ("service", "ok"),
+    [
+        (located_service(LOCATED_ROUTE), True),
+        (located_service({**LOCATED_ROUTE, "model": "models/system.ai.gpt-6-1-sol"}), True),
+        (located_service(LOCATED_ROUTE, {**LOCATED_ROUTE, "deleted": True}), True),
+        (
+            located_service({**LOCATED_ROUTE, "deleted": True}, {"model": LOCATED_ROUTE["model"]}),
+            False,
+        ),
+        (located_service(LOCATED_ROUTE, {"model": "models/x", "traffic": 0}), True),
+        (located_service({"model": LOCATED_ROUTE["model"]}, {"model": "models/x"}), False),
+        (located_service({"model": LOCATED_ROUTE["model"]}), True),
+        (located_service({**LOCATED_ROUTE, "traffic": None}), True),
+        (
+            located_service(
+                LOCATED_ROUTE,
+                fallback={"destinations": [{"model": "models/x", "is_deleted": True}]},
+            ),
+            True,
+        ),
+        (located_service(LOCATED_ROUTE, fallback={"destinations": []}), True),
+        (
+            located_service(
+                LOCATED_ROUTE,
+                fallback={"destinations": [{"model": "models/x", "traffic_percentage": 0}]},
+            ),
+            True,
+        ),
+        (located_service({**LOCATED_ROUTE, "model": "system.ai.databricks-gpt-6-1-sol"}), True),
+        (None, False),
+        (located_service(), False),
+        (
+            located_service({**LOCATED_ROUTE, "traffic": 50}, {**LOCATED_ROUTE, "traffic": 50}),
+            False,
+        ),
+        (located_service({**LOCATED_ROUTE, "traffic": 90}), False),
+        (located_service({**LOCATED_ROUTE, "model": "models/system.ai.claude-haiku-5-5"}), False),
+        (
+            located_service(
+                LOCATED_ROUTE,
+                fallback={"destinations": [{"pay_per_token_config": {"model": "models/x"}}]},
+            ),
+            False,
+        ),
+        (
+            located_service(
+                LOCATED_ROUTE,
+                budget_fallbacks=[{"destination": {"pay_per_token_config": {"model": "models/x"}}}],
+            ),
+            False,
+        ),
+    ],
+)
+def test_a_located_service_must_send_all_its_traffic_to_its_listed_model(monkeypatch, service, ok):
+    import ucode.databricks
+
+    monkeypatch.setattr(
+        ucode.databricks,
+        "get_model_service",
+        lambda name, workspace, token: (service, None if service else "HTTP 404"),
+    )
+    problem = run.located_route_error(LOCATED, WORKSPACE, TOKEN)
+
+    assert (problem == "") is ok
+    assert TOKEN not in problem and WORKSPACE not in problem
+
+
+def test_located_services_are_selected_by_service_or_model(monkeypatch):
+    other = run.Located("main.ucode", "main.ucode.other", "claude-haiku-5-5")
+    monkeypatch.setattr(run, "LOCATED_MODELS", [LOCATED, other])
+
+    assert run.select_located("families") == [LOCATED, other]
+    assert run.select_located("system.ai.claude-haiku-5-5") == [other]
+    assert run.select_located(LOCATED.service) == [LOCATED]
+    with pytest.raises(run.SetupError):
+        run.select_located("gpt-6-1-sol,unlisted-1")
+    with pytest.raises(run.SetupError):
+        run.select_located(" , ")
+
+
+def test_the_listed_location_harnesses_and_services_are_real(tmp_path):
+    assert "copilot" in run.LOCATION_HARNESSES
+    for harness in run.LOCATION_HARNESSES:
+        # A harness without one would fail every row mid-run instead of at setup.
+        assert stub_runner(tmp_path, harness).location_route(run.LOCATED_MODELS[0].service)
+    for one in run.LOCATED_MODELS:
+        assert one.service.startswith(f"{one.schema}.") and one.service.count(".") == 2
+        assert not one.model.startswith("system.ai.")
+
+
+def test_a_harness_without_a_location_run_refuses_one(tmp_path):
+    with pytest.raises(SystemExit):
+        run.main(["--harness", "pi", "--provider", "location", "--output", str(tmp_path)])
+
+
+@pytest.mark.parametrize(
+    ("located", "routed"),
+    [(run.Located("main.ucode", "main.ucode.gone", "secretmodel-7"), True), (LOCATED, False)],
+)
+def test_a_location_run_stops_before_any_launch_on_a_bad_service(
+    launch, monkeypatch, located, routed
+):
+    import ucode.databricks
+
+    monkeypatch.setattr(run, "LOCATED_MODELS", [located])
+    service = located_service(LOCATED_ROUTE if routed else {**LOCATED_ROUTE, "traffic": 50})
+    monkeypatch.setattr(
+        ucode.databricks, "get_model_service", lambda name, workspace, token: (service, None)
+    )
+    code, rows, public, _ = launch("ok", models="all", harness="copilot", provider="location")
+
+    assert code == 3 and not rows
+    assert "secretmodel-7" not in public
