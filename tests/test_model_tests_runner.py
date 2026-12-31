@@ -722,8 +722,7 @@ def test_the_test_server_lists_and_answers_get_image(tmp_path):
     assert not image.exists()
     [*_, again] = replies(messages[:1] + messages[2:3])
     assert again["result"]["isError"] is True
-    assert "gone" in again["result"]["content"][0]["text"]
-    assert run.image_calls(log) == 2
+    assert run.image_calls(log) == 2 and run.rejected_image_calls(log) == 1
     assert f"`{tool_server.IMAGE_TOOL}`" in run.IMAGE_TASK
 
 
@@ -734,7 +733,8 @@ def test_rejected_image_calls_counts_get_image_calls_the_server_refused(tmp_path
         {"tool": "get_image", "arguments": {}, "valid": False},
         {"tool": "get_word", "arguments": {"x": 1}, "valid": False},
     ]
-    log.write_text("".join(json.dumps(one) + "\n" for one in calls))
+    # The last line was cut off mid-write, as when a server is killed.
+    log.write_text("".join(json.dumps(one) + "\n" for one in calls) + '{"tool": "get_im')
 
     assert run.rejected_image_calls(log) == 1
     assert run.rejected_image_calls(tmp_path / "missing.jsonl") == 0

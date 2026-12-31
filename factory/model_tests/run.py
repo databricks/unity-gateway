@@ -901,7 +901,7 @@ def code_read(output: str, rules: list[dict], code: str) -> str | None:
     """The code the final message gives, if it gives just one: exact, or with one digit misread.
 
     A model that did get the image can misread a digit; one made-up code is that close 0.4% of the
-    time. Several candidates would each get that chance, so a list of guesses reads as none.
+    time per try. Several candidates would each get that chance, so a list of guesses reads as none.
     """
     candidates = code_candidates(output, rules, len(code))
     if len(candidates) != 1:
@@ -1804,8 +1804,8 @@ def tool_server_module() -> types.ModuleType:
     return module
 
 
-def logged_calls(log: Path) -> list[dict]:
-    """The test server's logged calls whose arguments fit the tool's schema."""
+def logged_entries(log: Path) -> list[dict]:
+    """Every call the test server logged, skipping a line cut off mid-write."""
     calls = []
     if log.exists():
         for line in log.read_text(encoding="utf-8").splitlines():
@@ -1813,9 +1813,14 @@ def logged_calls(log: Path) -> list[dict]:
                 call = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(call, dict) and call.get("valid"):
+            if isinstance(call, dict):
                 calls.append(call)
     return calls
+
+
+def logged_calls(log: Path) -> list[dict]:
+    """The test server's logged calls whose arguments fit the tool's schema."""
+    return [call for call in logged_entries(log) if call.get("valid")]
 
 
 def clue_hops(log: Path) -> int:
@@ -1826,8 +1831,7 @@ def clue_hops(log: Path) -> int:
 
 def rejected_image_calls(log: Path) -> int:
     """How many get_image calls the test server logged as not valid."""
-    entries = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-    calls = [json.loads(line) for line in entries if line.startswith("{")]
+    calls = logged_entries(log)
     return sum(call.get("tool") == "get_image" and not call.get("valid") for call in calls)
 
 

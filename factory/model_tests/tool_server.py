@@ -197,7 +197,9 @@ def call(
     if tool == IMAGE_TOOL and not problem:
         png = served_image(image)
         problem = (
-            "" if png else "The image is gone: this server was given none, or served it already."
+            ""
+            if png
+            else "No image: this server was given none, or another server process already took it."
         )
     with log.open("a", encoding="utf-8") as file:
         entry = {"tool": tool, "arguments": arguments, "valid": not problem}

@@ -3,4 +3,4 @@
 - kind: change detector
 - PR: #2851
 
-The test server now advertises a `get_image` tool, so the expected tool list gained that entry, and two cases were added for its schema check: no arguments is valid, and any argument is logged as not fitting the schema.
+The test server now advertises a `get_image` tool, so the expected tool list gained that entry, and two cases were added for its schema check: no arguments is valid, and any argument is logged as not fitting the schema. The valid `get_image` case needs a picture to serve, so the test starts the server with `--image`. It still requires the same valid and invalid entries as before.
