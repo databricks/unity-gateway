@@ -6,6 +6,7 @@ import http.client
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import runpy
@@ -3749,7 +3750,9 @@ def test_unit_shard_loads_stay_balanced():
     for system, total in (("Linux", 24), ("Windows", 64)):
         times = shard.load_times(system)
         assert all(seconds >= shard.SLOW_SECONDS for seconds in times["slow"].values())
-        plan = shard.plan(shard.test_files(), total, times)
+        files = shard.test_files()
+        unrecorded = shard.unrecorded_seconds(files, times)
+        plan = shard.plan(files, total, times, unrecorded)
         units = sorted(unit for owned in plan for unit in owned)
         assert len(units) == len(set(units))
         weights = []
@@ -3760,9 +3763,74 @@ def test_unit_shard_loads_stay_balanced():
                     load += times["slow"][unit[1]]
                 else:
                     slow = sum(v for k, v in times["slow"].items() if shard.file_of(k) == unit[1])
-                    load += max(times["files"].get(unit[1], [1.0])[0] - slow, 0.0) / unit[3]
+                    seconds = shard.file_seconds(unit[1], times, unrecorded)
+                    load += max(seconds - slow, 0.0) / unit[3]
             weights.append(load)
         assert max(weights) - min(weights) <= max(times["slow"].values()), weights
+
+
+def test_an_unrecorded_test_file_is_weighed_by_its_tests():
+    """A large file missing from the weights splits across shards instead of filling one.
+
+    Drops the largest recorded file from the weights, as if it were new, and plans the real
+    suite: its estimate comes from the tests its source defines, so it spreads like a recorded
+    file of that size would.
+    """
+    from tests import shard
+
+    times = shard.load_times("Linux")
+    files = shard.test_files()
+    path = max(
+        (path for path in times["files"] if path in files), key=lambda p: times["files"][p][1]
+    )
+    seconds, tests = times["files"][path]
+    without = {**times, "files": {p: w for p, w in times["files"].items() if p != path}}
+    unrecorded = shard.unrecorded_seconds(files, without)
+    per_test = sum(s for s, _ in without["files"].values()) / sum(
+        n for _, n in without["files"].values()
+    )
+    # The source count tracks what pytest collected to within a quarter.
+    assert 0.75 * tests <= unrecorded[path] / per_test <= 1.25 * tests, (path, tests)
+    plan = shard.plan(files, 24, without, unrecorded)
+    owners = [index for index, units in enumerate(plan) for unit in units if unit[1] == path]
+    assert len(owners) == math.ceil(unrecorded[path] / shard.CHUNK_SECONDS) > 1
+    assert len(set(owners)) == len(owners)
+    # Without an estimate the same file is one 1-second unit on one shard.
+    assert sum(unit[1] == path for units in shard.plan(files, 24, without) for unit in units) == 1
+
+
+def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tmp_path):
+    from tests import shard
+
+    source = tmp_path / "test_counted.py"
+    source.write_text(
+        "import pytest\n"
+        "CASES = [1, 2]\n"
+        "def helper(): pass\n"
+        "def test_plain(): pass\n"
+        "async def test_async(): pass\n"
+        "@pytest.mark.parametrize('x', [1, 2, 3])\n"
+        "def test_three(x): pass\n"
+        "@pytest.mark.parametrize('x', [1, 2])\n"
+        "@pytest.mark.parametrize(argnames='y', argvalues=(1, 2))\n"
+        "def test_grid(x, y): pass\n"
+        "@pytest.mark.parametrize('x', CASES)\n"
+        "def test_computed(x): pass\n"
+        "@pytest.mark.parametrize('z', ['a', 'b'])\n"
+        "class TestGroup:\n"
+        "    def test_one(self, z): pass\n"
+        "    def test_two(self, z):\n"
+        "        def test_inner(): pass\n"
+        "    def helper(self): pass\n"
+        "class Helper:\n"
+        "    def test_not_collected(self): pass\n",
+        encoding="utf-8",
+    )
+    # plain 1 + async 1 + three 3 + grid 4 + computed 1 + class 2 methods x 2 cases.
+    assert shard.defined_tests(str(source)) == 14
+    assert shard.defined_tests(str(tmp_path / "test_missing.py")) == 0
+    (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
+    assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0
 
 
 @pytest.mark.parametrize("spec", ["0/4", "5/4", "x/4"])
@@ -3850,7 +3918,8 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
         (f"tests.{first.stem}.TestRebuild", "test_slow", slow),
     ]
     if retry:
-        cases.append(cases[-1])
+        # pytest-rerunfailures writes each attempt as its own case, the failed one first.
+        cases.insert(2, (f"tests.{first.stem}.TestRebuild", "test_slow", slow + 5))
     for system in ("Linux", "Windows"):
         _write_unit_shard_artifact(
             tmp_path / "shards", system, first_file_cases=cases, first_file_collected=3
@@ -3861,9 +3930,8 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
     assert sorted(times) == ["Linux", "Windows"]
     for system in ("Linux", "Windows"):
         assert sorted(times[system]["files"]) == files
-        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow * (
-            2 if retry else 1
-        )
+        # A retried test weighs its last attempt, not the sum of its attempts.
+        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow
 
 
 @pytest.mark.parametrize(
@@ -5466,8 +5534,13 @@ def test_unit_timing_audit_detects_materially_stale_weights():
         "tests/test_normal.py": [50.0, 50],
         "tests/test_small_change.py": [2.0, 22],
         "tests/test_new.py": [40.0, 40],
+        "tests/test_small_new.py": [1.0, 10],
     }
-    assert stale_file_weights(recorded, measured) == {"tests/test_stale.py": (90, 135)}
+    # A file missing from the weights counts as zero recorded cases.
+    assert stale_file_weights(recorded, measured) == {
+        "tests/test_stale.py": (90, 135),
+        "tests/test_new.py": (None, 40),
+    }
 
 
 def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):

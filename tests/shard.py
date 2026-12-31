@@ -8,13 +8,16 @@ it runs, and the shards together cover every unit test exactly once.
 
 Weights come from tests/unit_test_times.json, measured on hosted runners for each OS: per file
 ``[seconds, tests]`` and per slow test seconds. Main records fresh measurements on every full run
-(the `unit-test-times` artifact); commit them here when shards drift past their budget.
+(the `unit-test-times` artifact); commit them here when shards drift past their budget. A file
+with no recorded weight yet is estimated as the tests its source defines times the recorded
+seconds per test, so a large new file still splits into chunks instead of landing on one shard.
 
 ``python -m tests.shard files <index>/<total>`` prints the shard's test files.
 """
 
 from __future__ import annotations
 
+import ast
 import heapq
 import json
 import math
@@ -29,8 +32,10 @@ EXCLUDED = {"tests/test_e2e.py"}
 SLOW_SECONDS = 2.0
 # The rest of a file slower than this splits into chunks.
 CHUNK_SECONDS = 4.0
-# Weight for a file the timings do not know yet.
+# Weight for a file the timings do not know yet, when no estimate is given.
 UNKNOWN_FILE_SECONDS = 1.0
+# Seconds per test for estimating an unrecorded file when the timings record no tests at all.
+UNKNOWN_TEST_SECONDS = 0.1
 
 # ("test", nodeid) or ("chunk", file, chunk, chunks); chunks count from 1.
 Unit = tuple
@@ -53,14 +58,76 @@ def file_of(nodeid: str) -> str:
     return nodeid.split("::", 1)[0]
 
 
-def plan(files: list[str], total: int, times: dict) -> list[list[Unit]]:
-    """Units per shard: slowest first onto the least-loaded shard."""
+def _parametrize_cases(decorators: list[ast.expr]) -> int:
+    """How many cases literal ``parametrize`` decorators make; a computed list counts as one."""
+    cases = 1
+    for decorator in decorators:
+        if not (
+            isinstance(decorator, ast.Call)
+            and isinstance(decorator.func, ast.Attribute)
+            and decorator.func.attr == "parametrize"
+        ):
+            continue
+        values = decorator.args[1] if len(decorator.args) > 1 else None
+        for keyword in decorator.keywords:
+            if keyword.arg == "argvalues":
+                values = keyword.value
+        if isinstance(values, (ast.List, ast.Tuple, ast.Set)):
+            cases *= max(len(values.elts), 1)
+    return cases
+
+
+def _defined_tests(body: list[ast.stmt]) -> int:
+    count = 0
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+            "test"
+        ):
+            count += _parametrize_cases(node.decorator_list)
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            count += _defined_tests(node.body) * _parametrize_cases(node.decorator_list)
+    return count
+
+
+def defined_tests(path: str) -> int:
+    """About how many tests the file at repository-relative ``path`` collects, read from its source.
+
+    Counts test functions and ``Test`` class methods, times their literal ``parametrize`` cases;
+    an unreadable file counts as none. Every shard parses the same source, so all agree.
+    """
+    try:
+        source = (TESTS.parent / path).read_text(encoding="utf-8")
+        return _defined_tests(ast.parse(source).body)
+    except (OSError, SyntaxError, ValueError):
+        return 0
+
+
+def unrecorded_seconds(files: list[str], times: dict) -> dict[str, float]:
+    """Estimated seconds for each of ``files`` the timings lack: its tests times seconds per test."""
+    recorded = times["files"]
+    unknown = [path for path in files if path not in recorded]
+    if not unknown:
+        return {}
+    seconds = sum(seconds for seconds, _ in recorded.values())
+    tests = sum(count for _, count in recorded.values())
+    per_test = seconds / tests if seconds and tests else UNKNOWN_TEST_SECONDS
+    return {path: max(defined_tests(path), 1) * per_test for path in unknown}
+
+
+def plan(
+    files: list[str], total: int, times: dict, unrecorded: dict[str, float] | None = None
+) -> list[list[Unit]]:
+    """Units per shard: slowest first onto the least-loaded shard.
+
+    ``unrecorded`` gives seconds for files the timings lack (see ``unrecorded_seconds``); any
+    other unrecorded file weighs ``UNKNOWN_FILE_SECONDS``.
+    """
     slow = {
         nodeid: seconds for nodeid, seconds in times["slow"].items() if file_of(nodeid) in files
     }
     units = [(("test", nodeid), seconds) for nodeid, seconds in slow.items()]
     for path in files:
-        seconds = times["files"].get(path, [UNKNOWN_FILE_SECONDS])[0]
+        seconds = file_seconds(path, times, unrecorded)
         rest = max(seconds - sum(s for nodeid, s in slow.items() if file_of(nodeid) == path), 0.0)
         chunks = max(1, math.ceil(rest / CHUNK_SECONDS))
         units += [(("chunk", path, chunk, chunks), rest / chunks) for chunk in range(1, chunks + 1)]
@@ -71,6 +138,13 @@ def plan(files: list[str], total: int, times: dict) -> list[list[Unit]]:
         shards[shard].append(unit)
         heapq.heappush(loads, (load + seconds, shard))
     return shards
+
+
+def file_seconds(path: str, times: dict, unrecorded: dict[str, float] | None = None) -> float:
+    """The file's recorded seconds, else its estimate in ``unrecorded``, else the default."""
+    if path in times["files"]:
+        return times["files"][path][0]
+    return (unrecorded or {}).get(path, UNKNOWN_FILE_SECONDS)
 
 
 def runner_os() -> str:
@@ -84,7 +158,8 @@ def load_times(system: str | None = None) -> dict:
 
 def units_for(spec: str) -> list[Unit]:
     index, total = parse(spec)
-    return plan(test_files(), total, load_times())[index - 1]
+    files, times = test_files(), load_times()
+    return plan(files, total, times, unrecorded_seconds(files, times))[index - 1]
 
 
 def owned_tests(units: list[Unit], nodeids: list[str], slow: set[str]) -> list[bool]:
