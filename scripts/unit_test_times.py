@@ -9,7 +9,8 @@ run per file must equal that file's collected count, and both OSes' shards must 
 anything else fails this job. A file whose collected cases exceed its recorded count by more
 than ten, counting an unrecorded file as zero, only draws a warning, because stale weights
 skew shard balancing without hiding a lost or repeated test. A retried test weighs what its
-last attempt took. The output has tests/unit_test_times.json's shape.
+last attempt took, not every attempt: a retry is occasional, and summing would let one flaky
+run double a test's weight. The output has tests/unit_test_times.json's shape.
 """
 
 import collections

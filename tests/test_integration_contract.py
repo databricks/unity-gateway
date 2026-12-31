@@ -3769,34 +3769,31 @@ def test_unit_shard_loads_stay_balanced():
         assert max(weights) - min(weights) <= max(times["slow"].values()), weights
 
 
-def test_an_unrecorded_test_file_is_weighed_by_its_tests():
-    """A large file missing from the weights splits across shards instead of filling one.
-
-    Drops the largest recorded file from the weights, as if it were new, and plans the real
-    suite: its estimate comes from the tests its source defines, so it spreads like a recorded
-    file of that size would.
-    """
+def test_an_unrecorded_test_file_is_weighed_by_its_tests(tmp_path):
+    """A large file missing from the weights splits across shards instead of filling one."""
     from tests import shard
 
-    times = shard.load_times("Linux")
-    files = shard.test_files()
-    path = max(
-        (path for path in times["files"] if path in files), key=lambda p: times["files"][p][1]
+    big = tmp_path / "test_big.py"
+    big.write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('case', range(400))\n"
+        "def test_computed(case): pass\n"
+        f"@pytest.mark.parametrize('case', {list(range(400))})\n"
+        "def test_listed(case): pass\n",
+        encoding="utf-8",
     )
-    seconds, tests = times["files"][path]
-    without = {**times, "files": {p: w for p, w in times["files"].items() if p != path}}
-    unrecorded = shard.unrecorded_seconds(files, without)
-    per_test = sum(s for s, _ in without["files"].values()) / sum(
-        n for _, n in without["files"].values()
-    )
-    # The source count tracks what pytest collected to within a quarter.
-    assert 0.75 * tests <= unrecorded[path] / per_test <= 1.25 * tests, (path, tests)
-    plan = shard.plan(files, 24, without, unrecorded)
-    owners = [index for index, units in enumerate(plan) for unit in units if unit[1] == path]
-    assert len(owners) == math.ceil(unrecorded[path] / shard.CHUNK_SECONDS) > 1
+    files = ["tests/test_recorded.py", str(big)]
+    # 0.1 seconds per recorded test.
+    times = {"files": {"tests/test_recorded.py": [10.0, 100]}, "slow": {}}
+    unrecorded = shard.unrecorded_seconds(files, times)
+    # 401 tests: the computed list counts as one case.
+    assert unrecorded == {str(big): pytest.approx(40.1)}
+    plan = shard.plan(files, 24, times, unrecorded)
+    owners = [index for index, units in enumerate(plan) for unit in units if unit[1] == str(big)]
+    assert len(owners) == math.ceil(40.1 / shard.CHUNK_SECONDS) == 11
     assert len(set(owners)) == len(owners)
     # Without an estimate the same file is one 1-second unit on one shard.
-    assert sum(unit[1] == path for units in shard.plan(files, 24, without) for unit in units) == 1
+    assert sum(unit[1] == str(big) for units in shard.plan(files, 24, times) for unit in units) == 1
 
 
 def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tmp_path):
@@ -3815,6 +3812,8 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "@pytest.mark.parametrize(argnames='y', argvalues=(1, 2))\n"
         "def test_grid(x, y): pass\n"
         "@pytest.mark.parametrize('x', CASES)\n"
+        "def test_named(x): pass\n"
+        "@pytest.mark.parametrize('x', range(5))\n"
         "def test_computed(x): pass\n"
         "@pytest.mark.parametrize('z', ['a', 'b'])\n"
         "class TestGroup:\n"
@@ -3826,8 +3825,11 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "    def test_not_collected(self): pass\n",
         encoding="utf-8",
     )
-    # plain 1 + async 1 + three 3 + grid 4 + computed 1 + class 2 methods x 2 cases.
-    assert shard.defined_tests(str(source)) == 14
+    # plain 1 + async 1 + three 3 + grid 4 + named 2 + computed 1 + class 2 methods x 2 cases.
+    assert shard.defined_tests(str(source)) == 16
+    # A byte-order mark, as some Windows editors save, still parses.
+    (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 16
     assert shard.defined_tests(str(tmp_path / "test_missing.py")) == 0
     (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
     assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0

@@ -58,8 +58,12 @@ def file_of(nodeid: str) -> str:
     return nodeid.split("::", 1)[0]
 
 
-def _parametrize_cases(decorators: list[ast.expr]) -> int:
-    """How many cases literal ``parametrize`` decorators make; a computed list counts as one."""
+def _parametrize_cases(decorators: list[ast.expr], constants: dict[str, int]) -> int:
+    """How many cases ``parametrize`` decorators make.
+
+    The case list counts when it is a literal or a module-level name bound to one; a computed
+    list counts as one case.
+    """
     cases = 1
     for decorator in decorators:
         if not (
@@ -74,31 +78,49 @@ def _parametrize_cases(decorators: list[ast.expr]) -> int:
                 values = keyword.value
         if isinstance(values, (ast.List, ast.Tuple, ast.Set)):
             cases *= max(len(values.elts), 1)
+        elif isinstance(values, ast.Name) and values.id in constants:
+            cases *= max(constants[values.id], 1)
     return cases
 
 
-def _defined_tests(body: list[ast.stmt]) -> int:
+def _literal_lengths(module: ast.Module) -> dict[str, int]:
+    """``{name: length}`` for module-level names assigned a literal list, tuple or set."""
+    lengths = {}
+    for node in module.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(
+            node.value, (ast.List, ast.Tuple, ast.Set)
+        ):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    lengths[target.id] = len(node.value.elts)
+    return lengths
+
+
+def _defined_tests(body: list[ast.stmt], constants: dict[str, int]) -> int:
     count = 0
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
             "test"
         ):
-            count += _parametrize_cases(node.decorator_list)
+            count += _parametrize_cases(node.decorator_list, constants)
         elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            count += _defined_tests(node.body) * _parametrize_cases(node.decorator_list)
+            count += _defined_tests(node.body, constants) * _parametrize_cases(
+                node.decorator_list, constants
+            )
     return count
 
 
 def defined_tests(path: str) -> int:
     """About how many tests the file at repository-relative ``path`` collects, read from its source.
 
-    Counts test functions and ``Test`` class methods, times their literal ``parametrize`` cases;
-    an unreadable file counts as none. Every shard parses the same source, so all agree.
+    Counts test functions and ``Test`` class methods, times their ``parametrize`` cases; an
+    unreadable file counts as none. Every shard parses the same source, so all agree.
     """
     try:
-        source = (TESTS.parent / path).read_text(encoding="utf-8")
-        return _defined_tests(ast.parse(source).body)
-    except (OSError, SyntaxError, ValueError):
+        module = ast.parse((TESTS.parent / path).read_text(encoding="utf-8-sig"))
+        return _defined_tests(module.body, _literal_lengths(module))
+    except (OSError, SyntaxError, ValueError, RecursionError):
         return 0
 
 
