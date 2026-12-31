@@ -251,7 +251,8 @@ def _fixture_params(
 
 
 def _opts_out(statement: ast.stmt) -> bool:
-    """``__test__ = False``, plain or annotated, which stops pytest collecting the class."""
+    """``__test__ = False``, plain or annotated, which stops pytest collecting the class or
+    module."""
     if isinstance(statement, ast.Assign):
         targets = statement.targets
     elif isinstance(statement, ast.AnnAssign):
@@ -403,11 +404,14 @@ def _source_tests(source: bytes) -> int:
     try:
         # From bytes, the parser honors a byte-order mark and a coding line, as import does.
         module = ast.parse(source)
+        if any(_opts_out(statement) for statement in module.body):
+            return 0
         constants = _literal_lengths(module.body, {})
         fixtures, autouse = _fixture_params(module, constants)
         scope = _Scope(constants, constants, fixtures, autouse)
         return sum(_defined_tests(module.body, scope).values())
-    except (SyntaxError, ValueError, RecursionError):
+    # The parser raises MemoryError, not SyntaxError, for nesting past its own fixed stack.
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return 0
 
 

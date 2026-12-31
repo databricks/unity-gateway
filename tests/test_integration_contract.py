@@ -3976,7 +3976,7 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     def parses_on_a_fresh_thread():
         try:
             ast.parse(long.read_bytes())
-        except RecursionError:
+        except (RecursionError, MemoryError):
             return False
         return True
 
@@ -3986,6 +3986,15 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # count can't depend on how deep the caller is. How deeply the parser can nest depends on the
     # Python build, so the count is one test where it parses at all and none where it doesn't.
     assert shard.defined_tests(str(long)) == count_from_a_deep_stack() == int(parsable)
+    # Nesting past the parser's own stack is the same everywhere, and counts as none.
+    complex_source = tmp_path / "test_too_complex.py"
+    complex_source.write_text("x = " + "not " * 8000 + "y\ndef test_one(): pass\n")
+    assert shard.defined_tests(str(complex_source)) == 0
+    opted_out = tmp_path / "test_opted_out.py"
+    opted_out.write_text(
+        "__test__ = False\ndef test_a(): pass\nclass TestB:\n    def test_c(self): pass\n"
+    )
+    assert shard.defined_tests(str(opted_out)) == 0
     autouse = tmp_path / "test_autouse.py"
     autouse.write_text(
         "import unittest\n"
