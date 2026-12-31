@@ -2802,6 +2802,49 @@ shared byte caps, source count, strict index refusals, all16-slot priorities and
 single real open/map/parse behavior. No native journey, baseline, first command,
 settings assertion, deadline, production code or pin changes.
 
+
+A further additive `runtime_symbol_member_capture` (root/source) and source
+`runtime_symbol_member_observations` refinement reuses ONLY the already accepted
+ASCII-bounded symbol matches in that same physical-range loop. It requires an
+immediate dot INSIDE the validated entry, without fixing the receiver identifier.
+No whitespace/bracket grammar, filename parser, source parse or additional scan
+is introduced. The immutable official Rspack
+[consumer template](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/runtime/module_chunk_loading.ejs#L1-L25)
+reads this member once normally and twice with optional HMR. Its bare local uses
+are different lexical shapes. The
+[ESM generator](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/module_chunk_format.rs#L162-L180)
+is consistent with the previously observed ESM output. Exact pinned compiler
+version/options and runtime binding remain UNKNOWN; comments/strings can match,
+and the existing OTHER occurrences are not classified by these references.
+
+O(1) counters/span per existing physical range retain all dot-member positions.
+Globally exactly one physical candidate ENTRY and one logical JS owner are required;
+multiple member reads within that entry, including optional HMR, form one candidate.
+Aliases never supply a representative identity. The full span includes every dot
+through the final symbol end; a span above32KiB yields no excerpt. With remaining
+budget R=32768-span, before=min(16384,R//2) and after=min(16384,R-before), the single
+window is clipped to entry/map while keeping the whole span. Strict UTF-8 is tried
+once without shifting, replacement or retry. Unavailable earlier maps are not reopened.
+
+This refinement runs LAST, using a free combined16/source slot. It can read only
+when the unchanged broad global candidate count is already>1 AND broad bytes
+read are0 AND refined bytes read are0. The broad total is monotonic: once>1, its
+existing ambiguity return prevents every later broad read. Any previous broad
+read, even discarded or UTF-8-failed, blocks refinement. Broad+refined therefore
+share ONE32KiB reportwide runtime window allowance; new shared-total metadata
+records actual broad+refined bytes without reusing old counters. The old entry-prefix
+32KiB allowance remains separate. Later entry/global ambiguity clears ONLY the new
+provisional context and never reads another window. Counts, span/nulls, fixed
+refusal reasons, coverage, slot omission and unresolved/false binding flags stay
+explicit. All old26 broad fields and every prior array/context/count/coverage/
+truncation value remain identical after removing only the new member fields.
+Real canonical fixtures cover normal/HMR spans, lexical forms, physical/logical
+ambiguity, whole-span limits, UTF-8/map/source/discovery boundaries, shared budget,
+all16-slot priorities, excluded payloads and one real open/map/parse. All prior277
+cases/assertions remain a byte-identical prefix. No mapping, readiness or native
+settings fix is established; baseline, first commands and strict native assertions
+stay unchanged.
+
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

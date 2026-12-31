@@ -276,3 +276,51 @@ fields. No archive/header/private runtime reads, reparse, extra open/map, UI gat
 baseline, first send, native assertion, timeout, production or pin change occurs.
 This remains pending investigation: runtime-consumer source, actual loader mapping,
 a visible completion criterion and strict native settings preservation are unproven.
+
+
+Run52927878184 atd4d235f7 validated both ASAR indexes but the new broad runtime
+symbol capture refused ambiguity without reading a context: Windows3004 symbols
+=1872 exact producer-prefix shapes+1132 OTHER; macOS2997=1866+1131. These are
+physical lexical counts in incomplete mapped coverage, not counts of actual
+consumers or an explanation of the OTHER occurrences. Native acceptance remains
+unestablished. No broader map, first-hit selection or relaxed ambiguity gate follows.
+
+Verified immutable Rspack9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8
+[consumer template](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/runtime/module_chunk_loading.ejs#L1-L25)
+uses a dot-member read once normally and twice with optional HMR; local-symbol
+uses have no preceding dot. Its
+[ESM generator](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/module_chunk_format.rs#L162-L180)
+is consistent with the bounded previously observed output. Pinned compiler
+version/options remain unknown. This grounds only an immediate-dot lexical query,
+not a proven consumer or a classification of the actual1132/1131 OTHER matches.
+
+Separate additive runtime_symbol_member_capture/observations collect only those
+already accepted ASCII-bounded symbol matches with a preceding dot inside the
+validated entry, in the SAME existing deduplicated physical-range loop. No new
+scan/parse/I/O occurs. O(1) counts/min-dot/max-end per range count logical aliases
+separately. Exactly one physical candidate entry and one logical owner globally
+are required. Two HMR uses in one entry are valid, and every observed member must
+fit the full deterministic span: over32768B refuses instead of selecting a subset.
+Balanced padding is min(16384,R//2) before and min(16384,R-before) after, R=32768-span,
+clipped to entry/map. UTF-8 is decoded once without retry or window shift.
+
+The LAST-priority refinement can read only after broad globalcount>1/read0 and
+refinedread0, with a free combined16/source slot. Broad count monotonicity then
+keeps all future original broad reads blocked. Any previous broad read, including
+a discarded or UTF-8-failed one, prevents refinement. Broad+refined share the SAME
+32KiB runtime read budget; old counters remain exact and new shared-total metadata
+records actual bytes. Old entry-prefix32KiB remains separate. Later global entry
+ambiguity discards only this new provisional context without another read; maps
+already released are not reopened. Comments and strings still match lexically;
+all binding/mapping/definition flags remain false and status unresolved.
+
+Normal/HMR real canonical before-regressions failed for absent new metadata and
+passed after. New cases exercise whole spans, aliases/multiple entries/sources,
+lexical forms, shared-budget exclusions, strict UTF-8, map/source/discovery caps,
+slot priority, excluded payloads and one open/map/parse. All prior277 cases and
+assertions remain a byte-identical prefix. Whole prior reports compare exactly
+after stripping ONLY new member fields, including all26 broad fields and old
+arrays/contexts. No raw archive/cache/context/private data or native UI/baseline/
+first-command/settings assertion/deadline/production/pin changes. Actual runtime
+consumer binding, loader mapping, ordinary setup completion and native settings
+preservation remain pending investigation.
