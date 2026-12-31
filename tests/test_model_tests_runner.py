@@ -137,11 +137,46 @@ elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "t
     rpc(3, "tools/call", {{"name": "record_result", "arguments": arguments}})
     server.stdin.close()
     server.wait()
-# The image prompt names the code. A real model reads it from the picture, so the stub takes it
-# from the server's argv instead, and calls get_image first unless the mode skips the call.
+# The image prompt asks for a code that's only in the picture, so the stub reads the picture: from
+# the get_image result, or from the image file when the mode skips the call. It records what the
+# agent could see, so a test can check the code is nowhere else.
 if "4-digit code" in " ".join(args) and mcp.exists():
+    import base64, importlib.util, struct, zlib
     drawn = json.loads(mcp.read_text())
-    answer = drawn[drawn.index("--code") + 1]
+    if mode not in ("noimage", "nearnoimage", "notools", "textonly"):
+        server, rpc = serve()
+        result = rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
+        server.stdin.close()
+        server.wait()
+        png = base64.b64decode(result["content"][0]["data"])
+    else:
+        png = pathlib.Path(drawn[drawn.index("--image") + 1]).read_bytes()
+    found = importlib.util.spec_from_file_location(
+        "font", next(part for part in drawn if part.endswith("tool_server.py"))
+    )
+    font = importlib.util.module_from_spec(found)
+    found.loader.exec_module(font)
+    width = struct.unpack(">I", png[16:20])[0]
+    start = png.index(b"IDAT")
+    rows = zlib.decompress(png[start + 4 : start + 4 + struct.unpack(">I", png[start - 4 : start])[0]])
+    cell = font.SCALE
+    def ink(x, y):
+        return rows[(font.MARGIN + y * cell + cell // 2) * (width + 1) + 1 + x + cell // 2] == 0
+    answer = ""
+    for left in range(font.MARGIN, width - font.MARGIN, (5 + font.GAP) * cell):
+        glyph = tuple(
+            "".join("#" if ink(left + column * cell, row) else "." for column in range(5))
+            for row in range(7)
+        )
+        answer += next(digit for digit, shape in font.FONT.items() if shape == glyph)
+    files = [*pathlib.Path.home().rglob("*"), *pathlib.Path.cwd().rglob("*")]
+    seen = {{
+        "args": args,
+        "env": dict(os.environ),
+        "files": {{str(path): path.read_text(errors="replace") for path in files if path.is_file()}},
+        "drawn": answer,
+    }}
+    pathlib.Path(sys.argv[0]).with_name("image.json").write_text(json.dumps(seen))
     # Shift digits by 5 so a wrong one can't land back on the drawn digit.
     shift = lambda digit: str((int(digit) + 5) % 10)
     if mode == "wrongcode":
@@ -150,11 +185,8 @@ if "4-digit code" in " ".join(args) and mcp.exists():
         answer = answer[:3] + shift(answer[3])
     if mode == "shortcode":
         answer = answer[:3]
-    if mode not in ("noimage", "nearnoimage", "notools", "textonly"):
-        server, rpc = serve()
-        rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
-        server.stdin.close()
-        server.wait()
+    if mode == "twocodes":
+        answer = f"It is {{answer}} or {{answer[:3] + shift(answer[3])}}."
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
@@ -631,6 +663,8 @@ def test_get_image_draws_the_code_as_a_black_on_white_png(code):
 
 def test_the_test_server_lists_and_answers_get_image(tmp_path):
     log = tmp_path / "log.jsonl"
+    image = tmp_path / "image.png"
+    image.write_bytes(tool_server.image_png("4821"))
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
@@ -651,8 +685,8 @@ def test_the_test_server_lists_and_answers_get_image(tmp_path):
             "kiwi",
             "--log",
             str(log),
-            "--code",
-            "4821",
+            "--image",
+            str(image),
         ],
         input="".join(json.dumps(one) + "\n" for one in messages),
         capture_output=True,
@@ -725,6 +759,12 @@ def test_image_tool_result_passes_one_digit_off_and_says_what_it_read(launch):
             r"The agent called get_image, but its final message didn't give the code \d{4}: '\d{4}'",
         ),
         (
+            "twocodes",
+            1,
+            r"The agent called get_image, but its final message gave 2 codes, not one: "
+            r"'It is \d{4} or \d{4}\.'",
+        ),
+        (
             "shortcode",
             1,
             r"The agent called get_image, but its final message didn't give the code \d{4}: '\d{3}'",
@@ -749,13 +789,35 @@ def test_image_tool_result_fails_without_a_call_or_the_drawn_code(launch, mode, 
         ("The code is 7456.", None),
         ("The code is 944.", None),
         ("The code is 94460.", None),
+        # A list of guesses is no answer, even with the code in it.
+        ("It is 9446 or 7446.", None),
+        ("The code is 9446, not 1234.", None),
+        ("  9446\n", "9446"),
         ("", None),
     ],
 )
-def test_code_read_takes_the_code_or_one_digit_off(said, read):
+def test_code_read_takes_one_code_exact_or_one_digit_off(said, read):
     output = json.dumps({"type": "result", "is_error": False, "result": said}) if said else ""
 
     assert run.code_read(output, SPECS["claude"]["answers"], "9446") == read
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_the_code_is_nowhere_the_agent_can_read_but_the_picture(launch, harness):
+    code, [row], _, binaries = launch(
+        "works", "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert row["checks"]["image_tool_result"] == "PASS"
+    seen = json.loads((binaries / "image.json").read_text())
+    # The stub read the code from the picture; the launch, its config and its files must not hold
+    # it. Hex runs are skipped, since a random id can hold any four digits.
+    alone = re.compile(rf"(?<![0-9a-f]){seen['drawn']}(?![0-9a-f])")
+    visible = [*seen["args"], *seen["env"].values(), *seen["files"], *seen["files"].values()]
+    assert re.fullmatch(r"[1-9]\d{3}", seen["drawn"])
+    assert [text for text in visible if alone.search(text)] == []
+    assert any(path.endswith(".stub-mcp.json") for path in seen["files"])
 
 
 def test_pi_reports_image_tool_result_as_untested(monkeypatch, tmp_path):
@@ -840,8 +902,12 @@ def test_every_new_test_server_draws_a_fresh_four_digit_code(tmp_path):
 
     assert all(re.fullmatch(r"[1-9]\d{3}", server.code) for server in servers)
     assert len({server.code for server in servers}) > 1
+    # The server gets the picture, never the code: its arguments are in the agent's config.
     argv = servers[0].argv()
-    assert argv[argv.index("--code") + 1] == servers[0].code
+    assert "--code" not in argv and servers[0].code not in argv
+    image = Path(argv[argv.index("--image") + 1])
+    assert image == servers[0].image and image.parent == tmp_path
+    assert read_code(image.read_bytes(), 4) == servers[0].code
 
 
 def test_every_harness_ug_can_add_an_mcp_server_to_gets_the_test_tools():

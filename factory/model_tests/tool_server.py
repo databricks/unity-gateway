@@ -9,8 +9,9 @@ returns a PNG of a code, so the agent has to read an image result. The server lo
 whether it fits the schema, so the runner judges the calls themselves and not the agent's final
 text.
 
-`serve` uses only the standard library, and so does the PNG it draws. `register` adds the server to
-an agent's own MCP config through ug's writer for that agent, so it needs ucode.
+`serve` uses only the standard library, and so does `image_png`, which the runner calls to draw
+the picture it hands the server by path. `register` adds the server to an agent's own MCP config
+through ug's writer for that agent, so it needs ucode.
 """
 
 from __future__ import annotations
@@ -152,9 +153,12 @@ def arguments_problem(tool: str, arguments: object) -> str:
     return ""
 
 
-def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = (), code: str = "") -> dict:
+def call(
+    params: dict, word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None
+) -> dict:
     """Answer one tool call and log it. ``clues`` ends with the token the last clue leads to, and
-    ``code`` is the digits get_image draws."""
+    ``image`` is the PNG get_image returns. The runner draws it, so the code never reaches the
+    server's arguments, which sit in the agent's own config."""
     tool = params.get("name")
     arguments = params.get("arguments")
     if tool not in (WORD_TOOL, RECORD_TOOL, CLUE_TOOL, IMAGE_TOOL):
@@ -174,7 +178,7 @@ def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = (), code: 
     if problem:
         return {"content": [{"type": "text", "text": problem}], "isError": True}
     if tool == IMAGE_TOOL:
-        data = base64.b64encode(image_png(code)).decode("ascii")
+        data = base64.b64encode(image.read_bytes() if image else b"").decode("ascii")
         return {
             "content": [{"type": "image", "data": data, "mimeType": "image/png"}],
             "isError": False,
@@ -189,7 +193,7 @@ def call(params: dict, word: str, log: Path, clues: tuple[str, ...] = (), code: 
 
 
 def reply(
-    message: dict, word: str, log: Path, clues: tuple[str, ...] = (), code: str = ""
+    message: dict, word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None
 ) -> dict | None:
     """The JSON-RPC response to one message, or None for a notification."""
     if "id" not in message:
@@ -204,7 +208,7 @@ def reply(
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
-        result = call(params, word, log, clues, code)
+        result = call(params, word, log, clues, image)
     elif method == "ping":
         result = {}
     else:
@@ -213,13 +217,13 @@ def reply(
     return {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
 
-def serve(word: str, log: Path, clues: tuple[str, ...] = (), code: str = "") -> None:
+def serve(word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None) -> None:
     for line in sys.stdin:
         try:
             message = json.loads(line)
         except ValueError:
             continue
-        if isinstance(message, dict) and (response := reply(message, word, log, clues, code)):
+        if isinstance(message, dict) and (response := reply(message, word, log, clues, image)):
             sys.stdout.write(json.dumps(response) + "\n")
             sys.stdout.flush()
 
@@ -245,14 +249,14 @@ def main() -> None:
     serving.add_argument("--word", required=True)
     serving.add_argument("--log", type=Path, required=True)
     serving.add_argument("--clues", default="", help="comma-separated; the last is the token")
-    serving.add_argument("--code", default="", help="the digits get_image draws")
+    serving.add_argument("--image", type=Path, help="the PNG get_image returns")
     adding = commands.add_parser("register")
     adding.add_argument("harness")
     adding.add_argument("server", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     if options.command == "serve":
         clues = tuple(filter(None, options.clues.split(",")))
-        serve(options.word, options.log, clues, options.code)
+        serve(options.word, options.log, clues, options.image)
     else:
         server = options.server[1:] if options.server[:1] == ["--"] else options.server
         register(options.harness, server)

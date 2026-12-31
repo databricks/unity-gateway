@@ -11,8 +11,10 @@ import argparse
 import base64
 import concurrent.futures
 import datetime
+import functools
 import http.client
 import importlib
+import importlib.util
 import json
 import os
 import random
@@ -24,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -877,21 +880,24 @@ def answered(output: str, rules: list[dict], answer: str = "canberra") -> bool:
     return bool(messages) and answer.lower() in messages[-1].lower()
 
 
-def code_read(output: str, rules: list[dict], code: str) -> str | None:
-    """The code as the final message gives it: exact, or as many digits with one of them misread.
-
-    A model that did get the image can misread a digit; a made-up code is that close 0.4% of the time.
-    """
+def code_candidates(output: str, rules: list[dict], digits: int) -> list[str]:
+    """The numbers in the final message as long as the code: what the agent offers as the code."""
     messages = read_events(output, rules)
-    said = re.findall(r"\d+", messages[-1] if messages else "")
-    if code in said:
-        return code
-    near = [
-        number
-        for number in said
-        if len(number) == len(code) and sum(a != b for a, b in zip(number, code, strict=True)) == 1
-    ]
-    return near[-1] if near else None
+    said = re.findall(r"\d+", messages[-1].strip() if messages else "")
+    return [number for number in said if len(number) == digits]
+
+
+def code_read(output: str, rules: list[dict], code: str) -> str | None:
+    """The code the final message gives, if it gives just one: exact, or with one digit misread.
+
+    A model that did get the image can misread a digit; one made-up code is that close 0.4% of the
+    time. Several candidates would each get that chance, so a list of guesses reads as none.
+    """
+    candidates = code_candidates(output, rules, len(code))
+    if len(candidates) != 1:
+        return None
+    [read] = candidates
+    return read if sum(a != b for a, b in zip(read, code, strict=True)) <= 1 else None
 
 
 def counted_to(output: str, rules: list[dict]) -> int:
@@ -1585,12 +1591,19 @@ class Runner:
             if server and images is not None and kind == "wrong result" and finished:
                 # What the agent said tells a lost image apart from a misread one.
                 said = self.clean(read_events(output, self.spec["answers"])[-1])[-200:]
-                attempt["error"] = (
-                    f"The agent called get_image, but its final message didn't give the code "
-                    f"{server.code}: {said!r}"
-                    if images
-                    else "The agent didn't call get_image."
-                )
+                offered = len(code_candidates(output, self.spec["answers"], len(server.code)))
+                if not images:
+                    attempt["error"] = "The agent didn't call get_image."
+                elif offered > 1:
+                    attempt["error"] = (
+                        f"The agent called get_image, but its final message gave {offered} "
+                        f"codes, not one: {said!r}"
+                    )
+                else:
+                    attempt["error"] = (
+                        f"The agent called get_image, but its final message didn't give the code "
+                        f"{server.code}: {said!r}"
+                    )
             ended_badly = ended_in_error(output, self.spec)
             if check == STREAMING and kind == "wrong result" and finished and not ended_badly:
                 # A turn that ended in an error keeps it: it says more than the count or the stop.
@@ -1714,6 +1727,7 @@ class TestServer:
     clues: tuple[str, ...]
     log: Path
     code: str
+    image: Path
 
     @classmethod
     def new(cls, log: Path) -> TestServer:
@@ -1722,7 +1736,12 @@ class TestServer:
 
         clues = tuple(fresh("clue") for _ in range(CLUE_HOPS)) + (fresh("token"),)
         # Four digits with no leading zero, so the picture reads as a plain number.
-        return cls(fresh("word"), clues, log, str(random.randint(1000, 9999)))
+        code = str(random.randint(1000, 9999))
+        # The server gets only the picture's path: its arguments sit in the agent's config, which
+        # the agent can read, so the code itself stays here with the judge.
+        image = log.with_name(f"image-{uuid.uuid4().hex[:8]}.png")
+        image.write_bytes(tool_server_module().image_png(code))
+        return cls(fresh("word"), clues, log, code, image)
 
     @property
     def token(self) -> str:
@@ -1734,11 +1753,21 @@ class TestServer:
             *serve,
             "--log",
             str(self.log),
-            "--code",
-            self.code,
+            "--image",
+            str(self.image),
             "--clues",
             ",".join(self.clues),
         ]
+
+
+@functools.cache
+def tool_server_module() -> types.ModuleType:
+    """The test MCP server's module, for the PNG it serves; it isn't a package import."""
+    spec = importlib.util.spec_from_file_location("model_test_tool_server", TOOL_SERVER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def logged_calls(log: Path) -> list[dict]:
