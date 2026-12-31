@@ -107,9 +107,41 @@ def _literal_lengths(module: ast.Module) -> dict[str, int]:
     return lengths
 
 
-def _fixture_params(module: ast.Module, constants: dict[str, int]) -> dict[str, int]:
-    """``{fixture: cases}`` for the module's fixtures with sized ``params``."""
+def _is_fixture(decorator: ast.expr) -> bool:
+    """``@pytest.fixture`` or ``@pytest.fixture(...)``, by attribute or bare name."""
+    func = decorator.func if isinstance(decorator, ast.Call) else decorator
+    return (isinstance(func, ast.Attribute) and func.attr == "fixture") or (
+        isinstance(func, ast.Name) and func.id == "fixture"
+    )
+
+
+def _parametrized_names(decorators: list[ast.expr]) -> set[str]:
+    """Argument names the ``parametrize`` decorators supply, which override same-named fixtures."""
+    names: set[str] = set()
+    for decorator in decorators:
+        call = _decorator_call(decorator, "parametrize")
+        if call is None:
+            continue
+        argnames = call.args[0] if call.args else None
+        for keyword in call.keywords:
+            if keyword.arg == "argnames":
+                argnames = keyword.value
+        if isinstance(argnames, ast.Constant) and isinstance(argnames.value, str):
+            names.update(name.strip() for name in argnames.value.split(","))
+        elif isinstance(argnames, (ast.List, ast.Tuple)):
+            names.update(
+                element.value
+                for element in argnames.elts
+                if isinstance(element, ast.Constant) and isinstance(element.value, str)
+            )
+    return names
+
+
+def _fixture_params(module: ast.Module, constants: dict[str, int]) -> tuple[dict[str, int], int]:
+    """``{fixture: cases}`` for the module's fixtures with sized ``params``, and the cases its
+    ``autouse`` fixtures with sized ``params`` multiply every test by."""
     params = {}
+    autouse = 1
     for node in module.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -118,44 +150,51 @@ def _fixture_params(module: ast.Module, constants: dict[str, int]) -> dict[str, 
             keywords = {keyword.arg: keyword.value for keyword in call.keywords} if call else {}
             count = _case_count(keywords.get("params"), constants)
             name = keywords.get("name")
-            if count:
+            used = keywords.get("autouse")
+            if not count:
+                continue
+            if isinstance(used, ast.Constant) and used.value is True:
+                autouse *= count
+            else:
                 params[name.value if isinstance(name, ast.Constant) else node.name] = count
-    return params
+    return params, autouse
+
+
+def _opts_out(statement: ast.stmt) -> bool:
+    """``__test__ = False``, plain or annotated, which stops pytest collecting the class."""
+    if isinstance(statement, ast.Assign):
+        targets = statement.targets
+    elif isinstance(statement, ast.AnnAssign):
+        targets = [statement.target]
+    else:
+        return False
+    return (
+        any(isinstance(target, ast.Name) and target.id == "__test__" for target in targets)
+        and isinstance(statement.value, ast.Constant)
+        and not statement.value.value
+    )
 
 
 def _is_test_class(node: ast.ClassDef) -> bool:
-    """A ``Test`` class, or a ``unittest.TestCase`` subclass, which pytest collects by any name.
+    """A ``Test`` class without ``__init__``, or a ``unittest.TestCase`` subclass by any name,
+    unless it sets ``__test__ = False``.
 
-    pytest skips a ``Test`` class that defines ``__init__``, and any class setting
-    ``__test__ = False``.
+    A ``TestCase`` subclass is recognized by a base whose name ends in ``TestCase``, so a
+    same-file base with another name isn't followed.
     """
-    for statement in node.body:
-        if isinstance(statement, ast.FunctionDef) and statement.name == "__init__":
-            return False
-        if (
-            isinstance(statement, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "__test__" for t in statement.targets)
-            and isinstance(statement.value, ast.Constant)
-            and not statement.value.value
-        ):
-            return False
+    if any(_opts_out(statement) for statement in node.body):
+        return False
     bases = [
         base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
         for base in node.bases
     ]
-    return node.name.startswith("Test") or any(base.endswith("TestCase") for base in bases)
-
-
-def _nested_bodies(node: ast.stmt) -> list[list[ast.stmt]]:
-    """The blocks of an ``if``, ``try`` or ``with`` statement, whose definitions pytest sees."""
-    if isinstance(node, ast.If):
-        return [node.body, node.orelse]
-    if isinstance(node, (ast.Try, ast.TryStar)):
-        handlers = [handler.body for handler in node.handlers]
-        return [node.body, *handlers, node.orelse, node.finalbody]
-    if isinstance(node, (ast.With, ast.AsyncWith)):
-        return [node.body]
-    return []
+    if any(base.endswith("TestCase") for base in bases):
+        return True
+    has_init = any(
+        isinstance(statement, ast.FunctionDef) and statement.name == "__init__"
+        for statement in node.body
+    )
+    return node.name.startswith("Test") and not has_init
 
 
 def _defined_tests(
@@ -163,21 +202,36 @@ def _defined_tests(
 ) -> int:
     count = 0
     for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
-            "test"
-        ):
-            cases = _parametrize_cases(node.decorator_list, constants)
-            arguments = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
-            for argument in arguments:
-                cases *= fixtures.get(argument.arg, 1)
-            count += cases
-        elif isinstance(node, ast.ClassDef) and _is_test_class(node):
-            count += _defined_tests(node.body, constants, fixtures) * _parametrize_cases(
-                node.decorator_list, constants
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test") and not any(
+                _is_fixture(decorator) for decorator in node.decorator_list
+            ):
+                cases = _parametrize_cases(node.decorator_list, constants)
+                parametrized = _parametrized_names(node.decorator_list)
+                arguments = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+                for argument in arguments:
+                    if argument.arg not in parametrized:
+                        cases *= fixtures.get(argument.arg, 1)
+                count += cases
+        elif isinstance(node, ast.ClassDef):
+            if _is_test_class(node):
+                count += _defined_tests(node.body, constants, fixtures) * _parametrize_cases(
+                    node.decorator_list, constants
+                )
+        elif isinstance(node, ast.If):
+            # Only one branch runs, so its tests are the larger branch's, not both.
+            count += max(
+                _defined_tests(node.body, constants, fixtures),
+                _defined_tests(node.orelse, constants, fixtures),
             )
-        else:
-            for block in _nested_bodies(node):
-                count += _defined_tests(block, constants, fixtures)
+        elif isinstance(node, (ast.Try, ast.TryStar)):
+            normal = _defined_tests(node.body + node.orelse, constants, fixtures)
+            handled = [
+                _defined_tests(handler.body, constants, fixtures) for handler in node.handlers
+            ]
+            count += max([normal, *handled]) + _defined_tests(node.finalbody, constants, fixtures)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            count += _defined_tests(node.body, constants, fixtures)
     return count
 
 
@@ -185,19 +239,21 @@ def defined_tests(path: str) -> int:
     """About how many tests the file at repository-relative ``path`` collects, read from its source.
 
     Counts test functions and test class methods, times their ``parametrize`` cases and the
-    ``params`` of fixtures in the same file that they take, when those lists are literals or
-    module-level names bound to literals. It misses cases it can't size from the source
-    (computed lists, inherited methods, fixtures from conftest, ``pytestmark``) and counts
-    tests that ``skipif`` skips on this OS; the audit's stale-weight warning asks for a measured
-    weight either way. An unreadable file counts as none. Every shard parses the same source, so
-    all agree.
+    ``params`` of fixtures in the same file that they take or that are ``autouse``, when those
+    lists are literals or module-level names bound to literals. Of an ``if`` or ``try``, it counts
+    the branch defining the most tests. It misses cases it can't size from the source (computed
+    lists, inherited methods, fixtures from conftest or test classes, fixtures reached through
+    other fixtures or ``usefixtures``, ``pytestmark``) and counts tests that ``skipif`` skips on
+    this OS; the audit's stale-weight warning asks for a measured weight either way. An unreadable
+    file counts as none. Every shard parses the same source, so all agree.
     """
     try:
         module = ast.parse((TESTS.parent / path).read_text(encoding="utf-8-sig"))
+        constants = _literal_lengths(module)
+        fixtures, autouse = _fixture_params(module, constants)
+        return _defined_tests(module.body, constants, fixtures) * autouse
     except (OSError, SyntaxError, ValueError, RecursionError):
         return 0
-    constants = _literal_lengths(module)
-    return _defined_tests(module.body, constants, _fixture_params(module, constants))
 
 
 def unrecorded_seconds(files: list[str], times: dict) -> dict[str, float]:

@@ -3851,7 +3851,17 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "if True:\n"
         "    def test_guarded(): pass\n"
         "else:\n"
-        "    def test_otherwise(): pass\n"
+        "    def test_guarded(): pass\n"
+        "@pytest.fixture\n"
+        "def test_data(): return 1\n"
+        "class Customized(unittest.TestCase):\n"
+        "    def __init__(self, *args): super().__init__(*args)\n"
+        "    def test_customized(self): pass\n"
+        "class TestAnnotatedOptOut:\n"
+        "    __test__: bool = False\n"
+        "    def test_skipped(self): pass\n"
+        "@pytest.mark.parametrize('platform', ['x', 'y'])\n"
+        "def test_overrides_the_fixture(platform): pass\n"
         "try:\n"
         "    import tomllib\n"
         "except ImportError:\n"
@@ -3861,11 +3871,25 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         encoding="utf-8",
     )
     # plain 1 + async 1 + three 3 + grid 4 + named 2 + fixture params 3 + TestCase 1
-    # + class 2 methods x 2 cases + renamed keyword-only fixture 2 + if/else 2 + try/else 1.
-    assert shard.defined_tests(str(source)) == 24
+    # + class 2 methods x 2 cases + renamed keyword-only fixture 2 + one if/else branch 1
+    # + try/else 1 + TestCase with __init__ 1 + parametrize overriding a params fixture 2.
+    assert shard.defined_tests(str(source)) == 26
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
-    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 24
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 26
+    autouse = tmp_path / "test_autouse.py"
+    autouse.write_text(
+        "import pytest\n"
+        "@pytest.fixture(autouse=True, params=['a', 'b'])\n"
+        "def mode(request): return request.param\n"
+        "def test_one(): pass\n"
+        "def test_names_it(mode): pass\n"
+        "class TestGroup:\n"
+        "    def test_method(self): pass\n",
+        encoding="utf-8",
+    )
+    # An autouse fixture's params multiply every test once, named or not.
+    assert shard.defined_tests(str(autouse)) == 6
     assert shard.defined_tests(str(tmp_path / "test_missing.py")) == 0
     (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
     assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0
