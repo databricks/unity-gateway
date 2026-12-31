@@ -877,6 +877,23 @@ def answered(output: str, rules: list[dict], answer: str = "canberra") -> bool:
     return bool(messages) and answer.lower() in messages[-1].lower()
 
 
+def code_read(output: str, rules: list[dict], code: str) -> str | None:
+    """The code as the final message gives it: exact, or as many digits with one of them misread.
+
+    A model that did get the image can misread a digit; a made-up code is that close 0.4% of the time.
+    """
+    messages = read_events(output, rules)
+    said = re.findall(r"\d+", messages[-1] if messages else "")
+    if code in said:
+        return code
+    near = [
+        number
+        for number in said
+        if len(number) == len(code) and sum(a != b for a, b in zip(number, code, strict=True)) == 1
+    ]
+    return near[-1] if near else None
+
+
 def counted_to(output: str, rules: list[dict]) -> int:
     """The longest run 1, 2, 3, ... in the final message, so a preamble doesn't count against it."""
     messages = read_events(output, rules)
@@ -1450,7 +1467,7 @@ class Runner:
             row["seconds"][check] = round(row["seconds"].get(check, 0) + attempt["seconds"], 1)
             if attempt["outcome"] == "pass":
                 row["checks"][check] = "PASS"
-                return ""
+                return attempt.get("note", "")
             if attempt["outcome"] == NOT_BLOCKED:
                 # An answer is the end of the check, not a reason to try again.
                 row["checks"][check] = "NOT BLOCKED"
@@ -1516,6 +1533,9 @@ class Runner:
             calc_fixed = checks_test_tools and kind == "wrong result" and fixed(work)
             hops = clue_hops(server.log) if server and check == MULTI_TURN else None
             images = image_calls(server.log) if server and check == IMAGE_CHECK else None
+            read = (
+                code_read(output, self.spec["answers"], server.code) if server and images else None
+            )
             # Only an agent that ran to a final message gets the clue or image count in place of its
             # error; a crash keeps the agent's own output.
             finished = code == 0 and bool(read_events(output, self.spec["answers"]))
@@ -1534,9 +1554,13 @@ class Runner:
             **({"test_tools": used} if used else {}),
             **({"clue_hops": hops} if hops is not None else {}),
             **({"image_calls": images} if images is not None else {}),
+            **({"image_read": read} if images is not None else {}),
             # None when the harness doesn't report one.
             **({"stop_reason": stop_reason(output, self.spec)} if check == STREAMING else {}),
         }
+        if not kind and server and read and read != server.code:
+            # A pass on a misread digit stays visible in the reason.
+            attempt["note"] = f"{IMAGE_CHECK}: read {read} for {server.code} (1 digit off)."
         if kind:
             if kind in {*UNTESTED, NOT_OFFERED}:
                 attempt["outcome"] = "untested"
@@ -1641,10 +1665,11 @@ class Runner:
                 return answered(out, self.spec["answers"], server.token)
 
             def read_image(server: TestServer | None, out: str) -> bool:
-                """A valid get_image call, and the code it drew in the final message."""
+                """A valid get_image call, and the code it drew, or one digit off, in the final
+                message."""
                 if server is None or not image_calls(server.log):
                     return False
-                return answered(out, self.spec["answers"], server.code)
+                return code_read(out, self.spec["answers"], server.code) is not None
 
             if check == BLOCKED_CHECK:
                 kind = blocked_kind(code, out, err, self.spec)

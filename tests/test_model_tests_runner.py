@@ -142,9 +142,15 @@ elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "t
 if "4-digit code" in " ".join(args) and mcp.exists():
     drawn = json.loads(mcp.read_text())
     answer = drawn[drawn.index("--code") + 1]
+    # Shift digits by 5 so a wrong one can't land back on the drawn digit.
+    shift = lambda digit: str((int(digit) + 5) % 10)
     if mode == "wrongcode":
-        answer = "0000"
-    if mode not in ("noimage", "notools", "textonly"):
+        answer = shift(answer[0]) + shift(answer[1]) + answer[2:]
+    if mode in ("nearcode", "nearnoimage"):
+        answer = answer[:3] + shift(answer[3])
+    if mode == "shortcode":
+        answer = answer[:3]
+    if mode not in ("noimage", "nearnoimage", "notools", "textonly"):
         server, rpc = serve()
         rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
         server.stdin.close()
@@ -668,6 +674,21 @@ def test_image_tool_result_passes_when_the_agent_reads_the_code(launch, harness)
     assert row["checks"]["image_tool_result"] == "PASS"
     [attempt] = row["tries"]["image_tool_result"]
     assert attempt["image_calls"] == 1
+    assert re.fullmatch(r"\d{4}", attempt["image_read"]) and "digit off" not in row["reason"]
+
+
+@posix_only
+def test_image_tool_result_passes_one_digit_off_and_says_what_it_read(launch):
+    code, [row], _, _ = launch("nearcode")
+
+    assert code == 0 and row["status"] == "PASS"
+    assert row["checks"]["image_tool_result"] == "PASS"
+    [attempt] = row["tries"]["image_tool_result"]
+    note = re.fullmatch(
+        r"image_tool_result: read (\d{4}) for (\d{4}) \(1 digit off\)\.", attempt["note"]
+    )
+    assert note and note[1] == attempt["image_read"] and note[1] != note[2]
+    assert attempt["note"] in row["reason"]
 
 
 @posix_only
@@ -675,10 +696,16 @@ def test_image_tool_result_passes_when_the_agent_reads_the_code(launch, harness)
     ("mode", "calls", "error"),
     [
         ("noimage", 0, re.escape("The agent didn't call get_image.")),
+        ("nearnoimage", 0, re.escape("The agent didn't call get_image.")),
         (
             "wrongcode",
             1,
-            r"The agent called get_image, but its final message didn't give the code \d{4}: '0000'",
+            r"The agent called get_image, but its final message didn't give the code \d{4}: '\d{4}'",
+        ),
+        (
+            "shortcode",
+            1,
+            r"The agent called get_image, but its final message didn't give the code \d{4}: '\d{3}'",
         ),
     ],
 )
@@ -690,6 +717,23 @@ def test_image_tool_result_fails_without_a_call_or_the_drawn_code(launch, mode, 
     assert len(tries) == run.ATTEMPTS
     assert {attempt["image_calls"] for attempt in tries} == {calls}
     assert re.fullmatch(error, tries[0]["error"])
+
+
+@pytest.mark.parametrize(
+    ("said", "read"),
+    [
+        ("The code is 9446.", "9446"),
+        ("The code is 7446.", "7446"),
+        ("The code is 7456.", None),
+        ("The code is 944.", None),
+        ("The code is 94460.", None),
+        ("", None),
+    ],
+)
+def test_code_read_takes_the_code_or_one_digit_off(said, read):
+    output = json.dumps({"type": "result", "is_error": False, "result": said}) if said else ""
+
+    assert run.code_read(output, SPECS["claude"]["answers"], "9446") == read
 
 
 def test_pi_reports_image_tool_result_as_untested(monkeypatch, tmp_path):
