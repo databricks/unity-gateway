@@ -17,6 +17,7 @@ import collections
 import json
 import sys
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -27,6 +28,27 @@ def nodeid(case: ElementTree.Element) -> str:
     """JUnit classname ``tests.test_x.TestY`` and name -> ``tests/test_x.py::TestY::name``."""
     module, *classes = case.get("classname", "").split(".")[1:] or [""]
     return "::".join([f"tests/{module}.py", *classes, case.get("name", "")])
+
+
+def last_attempt_seconds(cases: Iterable[ElementTree.Element]) -> dict[str, float]:
+    """``{nodeid: seconds}`` of each test's last attempt in one shard's JUnit cases.
+
+    pytest-rerunfailures writes every attempt as its own case, and only the last carries an
+    outcome. After a failed or skipped call, junitxml writes a teardown error as one more case
+    holding only the teardown's time, so that case adds to its attempt instead of replacing it.
+    """
+    seconds: dict[str, float] = {}
+    outcome: dict[str, bool] = {}
+    for case in cases:
+        test = nodeid(case)
+        took = float(case.get("time", 0))
+        teardown = any(
+            child.tag == "error" and child.get("message", "").startswith("failed on teardown")
+            for child in case
+        )
+        seconds[test] = seconds[test] + took if teardown and outcome.get(test) else took
+        outcome[test] = any(child.tag in ("failure", "error", "skipped") for child in case)
+    return seconds
 
 
 def stale_file_weights(recorded: dict, measured: dict) -> dict:
@@ -59,9 +81,7 @@ def main() -> None:
         collected[system].update(report["collected"])
         # Retries within a shard count once, at the last attempt's time, which is the one
         # whose outcome stands; cases repeated across shards still fail.
-        cases: dict[str, float] = {}
-        for case in ElementTree.parse(artifact / "junit.xml").iter("testcase"):
-            cases[nodeid(case)] = float(case.get("time", 0))
+        cases = last_attempt_seconds(ElementTree.parse(artifact / "junit.xml").iter("testcase"))
         for test, seconds in cases.items():
             path = shard.file_of(test)
             ran[system][path] += 1

@@ -18,6 +18,7 @@ seconds per test, so a large new file still splits into chunks instead of landin
 from __future__ import annotations
 
 import ast
+import dataclasses
 import heapq
 import json
 import math
@@ -137,11 +138,13 @@ def _parametrized_names(decorators: list[ast.expr]) -> set[str]:
     return names
 
 
-def _fixture_params(module: ast.Module, constants: dict[str, int]) -> tuple[dict[str, int], int]:
-    """``{fixture: cases}`` for the module's fixtures with sized ``params``, and the cases its
-    ``autouse`` fixtures with sized ``params`` multiply every test by."""
+def _fixture_params(
+    module: ast.Module, constants: dict[str, int]
+) -> tuple[dict[str, int], set[str]]:
+    """``{fixture: cases}`` for the module's fixtures with sized ``params``, and which of them
+    are ``autouse``."""
     params = {}
-    autouse = 1
+    autouse = set()
     for node in module.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -149,14 +152,14 @@ def _fixture_params(module: ast.Module, constants: dict[str, int]) -> tuple[dict
             call = _decorator_call(decorator, "fixture")
             keywords = {keyword.arg: keyword.value for keyword in call.keywords} if call else {}
             count = _case_count(keywords.get("params"), constants)
-            name = keywords.get("name")
-            used = keywords.get("autouse")
             if not count:
                 continue
+            name = keywords.get("name")
+            fixture = name.value if isinstance(name, ast.Constant) else node.name
+            params[fixture] = count
+            used = keywords.get("autouse")
             if isinstance(used, ast.Constant) and used.value is True:
-                autouse *= count
-            else:
-                params[name.value if isinstance(name, ast.Constant) else node.name] = count
+                autouse.add(fixture)
     return params, autouse
 
 
@@ -175,64 +178,101 @@ def _opts_out(statement: ast.stmt) -> bool:
     )
 
 
-def _is_test_class(node: ast.ClassDef) -> bool:
-    """A ``Test`` class without ``__init__``, or a ``unittest.TestCase`` subclass by any name,
-    unless it sets ``__test__ = False``.
+def _test_class_kind(node: ast.ClassDef) -> str | None:
+    """``"unittest"`` for a ``unittest.TestCase`` subclass, which pytest collects by any name;
+    ``"pytest"`` for a ``Test`` class without ``__init__``; else None. ``__test__ = False`` opts
+    either out.
 
     A ``TestCase`` subclass is recognized by a base whose name ends in ``TestCase``, so a
     same-file base with another name isn't followed.
     """
     if any(_opts_out(statement) for statement in node.body):
-        return False
+        return None
     bases = [
         base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
         for base in node.bases
     ]
     if any(base.endswith("TestCase") for base in bases):
-        return True
+        return "unittest"
     has_init = any(
         isinstance(statement, ast.FunctionDef) and statement.name == "__init__"
         for statement in node.body
     )
-    return node.name.startswith("Test") and not has_init
+    return "pytest" if node.name.startswith("Test") and not has_init else None
 
 
-def _defined_tests(
-    body: list[ast.stmt], constants: dict[str, int], fixtures: dict[str, int]
-) -> int:
-    count = 0
+@dataclasses.dataclass(frozen=True)
+class _Scope:
+    """What a block's tests are counted against: the module's case lists and fixtures, the
+    names an enclosing class parametrizes, and whether the block is a ``TestCase`` body."""
+
+    constants: dict[str, int]
+    fixtures: dict[str, int]
+    autouse: set[str]
+    parametrized: frozenset[str] = frozenset()
+    unittest: bool = False
+
+
+def _function_cases(node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _Scope) -> int:
+    if scope.unittest:
+        # pytest runs TestCase methods as unittest does: no parametrize, no fixture params.
+        return 1
+    cases = _parametrize_cases(node.decorator_list, scope.constants)
+    overridden = scope.parametrized | _parametrized_names(node.decorator_list)
+    # pytest passes fixtures only to arguments without a default.
+    positional = node.args.posonlyargs + node.args.args
+    requested = positional[: len(positional) - len(node.args.defaults)]
+    requested += [
+        argument
+        for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=True)
+        if default is None
+    ]
+    for fixture in {argument.arg for argument in requested} | scope.autouse:
+        if fixture not in overridden:
+            cases *= scope.fixtures.get(fixture, 1)
+    return cases
+
+
+def _defined_tests(body: list[ast.stmt], scope: _Scope) -> dict[str, int]:
+    """``{name: cases}`` for the tests and test classes a block binds; a later binding of a name
+    replaces an earlier one, as it does at import."""
+    tests: dict[str, int] = {}
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            tests.pop(node.name, None)
             if node.name.startswith("test") and not any(
                 _is_fixture(decorator) for decorator in node.decorator_list
             ):
-                cases = _parametrize_cases(node.decorator_list, constants)
-                parametrized = _parametrized_names(node.decorator_list)
-                arguments = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
-                for argument in arguments:
-                    if argument.arg not in parametrized:
-                        cases *= fixtures.get(argument.arg, 1)
-                count += cases
+                tests[node.name] = _function_cases(node, scope)
         elif isinstance(node, ast.ClassDef):
-            if _is_test_class(node):
-                count += _defined_tests(node.body, constants, fixtures) * _parametrize_cases(
-                    node.decorator_list, constants
+            tests.pop(node.name, None)
+            kind = None if scope.unittest else _test_class_kind(node)
+            if kind == "unittest":
+                tests[node.name] = sum(
+                    _defined_tests(node.body, dataclasses.replace(scope, unittest=True)).values()
                 )
+            elif kind == "pytest":
+                inner = dataclasses.replace(
+                    scope,
+                    parametrized=scope.parametrized | _parametrized_names(node.decorator_list),
+                )
+                tests[node.name] = sum(
+                    _defined_tests(node.body, inner).values()
+                ) * _parametrize_cases(node.decorator_list, scope.constants)
         elif isinstance(node, ast.If):
-            # Only one branch runs, so its tests are the larger branch's, not both.
-            count += max(
-                _defined_tests(node.body, constants, fixtures),
-                _defined_tests(node.orelse, constants, fixtures),
-            )
+            # Only one branch runs; count the one defining the most tests.
+            branches = [_defined_tests(node.body, scope), _defined_tests(node.orelse, scope)]
+            tests.update(max(branches, key=lambda branch: sum(branch.values())))
         elif isinstance(node, (ast.Try, ast.TryStar)):
-            normal = _defined_tests(node.body + node.orelse, constants, fixtures)
-            handled = [
-                _defined_tests(handler.body, constants, fixtures) for handler in node.handlers
-            ]
-            count += max([normal, *handled]) + _defined_tests(node.finalbody, constants, fixtures)
+            # Usually nothing raises, so the body and ``else`` are what pytest sees; a handler
+            # counts instead only if it defines more.
+            branches = [_defined_tests(node.body + node.orelse, scope)]
+            branches += [_defined_tests(handler.body, scope) for handler in node.handlers]
+            tests.update(max(branches, key=lambda branch: sum(branch.values())))
+            tests.update(_defined_tests(node.finalbody, scope))
         elif isinstance(node, (ast.With, ast.AsyncWith)):
-            count += _defined_tests(node.body, constants, fixtures)
-    return count
+            tests.update(_defined_tests(node.body, scope))
+    return tests
 
 
 def defined_tests(path: str) -> int:
@@ -240,24 +280,25 @@ def defined_tests(path: str) -> int:
 
     Counts test functions and test class methods, times their ``parametrize`` cases and the
     ``params`` of fixtures in the same file that they take or that are ``autouse``, when those
-    lists are literals or module-level names bound to literals. Of an ``if`` or ``try``, it counts
-    the branch defining the most tests. It misses cases it can't size from the source (computed
-    lists, inherited methods, fixtures from conftest or test classes, fixtures reached through
-    other fixtures or ``usefixtures``, ``pytestmark``) and counts tests that ``skipif`` skips on
-    this OS; the audit's stale-weight warning asks for a measured weight either way. An unreadable
-    file counts as none. Every shard parses the same source, so all agree.
+    lists are literals or module-level names bound to literals; a ``unittest.TestCase`` method
+    counts once. Of an ``if`` or ``try``, it counts the path defining the most tests. It misses
+    cases it can't size from the source (computed lists, inherited methods, fixtures from conftest
+    or test classes, fixtures reached through other fixtures or ``usefixtures``, ``pytestmark``)
+    and counts tests that ``skipif`` skips on this OS; the audit's stale-weight warning asks for a
+    measured weight either way. An unreadable file counts as none. Every shard parses the same
+    source, so all agree.
     """
     try:
         module = ast.parse((TESTS.parent / path).read_text(encoding="utf-8-sig"))
         constants = _literal_lengths(module)
         fixtures, autouse = _fixture_params(module, constants)
-        return _defined_tests(module.body, constants, fixtures) * autouse
+        return sum(_defined_tests(module.body, _Scope(constants, fixtures, autouse)).values())
     except (OSError, SyntaxError, ValueError, RecursionError):
         return 0
 
 
 def unrecorded_seconds(files: list[str], times: dict) -> dict[str, float]:
-    """Estimated seconds for each of ``files`` the timings lack: its tests times seconds per test."""
+    """Estimated seconds for the ``files`` the timings lack: their tests times seconds per test."""
     recorded = times["files"]
     unknown = [path for path in files if path not in recorded]
     if not unknown:

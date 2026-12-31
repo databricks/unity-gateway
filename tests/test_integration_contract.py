@@ -3862,6 +3862,17 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "    def test_skipped(self): pass\n"
         "@pytest.mark.parametrize('platform', ['x', 'y'])\n"
         "def test_overrides_the_fixture(platform): pass\n"
+        "@pytest.mark.parametrize('platform', ['x', 'y'])\n"
+        "class TestOverriddenByClass:\n"
+        "    def test_method(self, platform): pass\n"
+        "def test_redefined(): pass\n"
+        "def test_redefined(): pass\n"
+        "def test_defaulted(platform=None): pass\n"
+        "class ParamsIgnored(unittest.TestCase):\n"
+        "    @pytest.mark.parametrize('x', [1, 2])\n"
+        "    def test_once(self, x=0): pass\n"
+        "    class TestNotCollected:\n"
+        "        def test_inner(self): pass\n"
         "try:\n"
         "    import tomllib\n"
         "except ImportError:\n"
@@ -3872,24 +3883,32 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     )
     # plain 1 + async 1 + three 3 + grid 4 + named 2 + fixture params 3 + TestCase 1
     # + class 2 methods x 2 cases + renamed keyword-only fixture 2 + one if/else branch 1
-    # + try/else 1 + TestCase with __init__ 1 + parametrize overriding a params fixture 2.
-    assert shard.defined_tests(str(source)) == 26
+    # + try/else 1 + TestCase with __init__ 1 + parametrize overriding a params fixture 2
+    # + class parametrize overriding it 2 + a redefined test 1 + a TestCase method once 1
+    # + a defaulted argument, which no fixture fills, 1.
+    assert shard.defined_tests(str(source)) == 31
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
-    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 26
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 31
     autouse = tmp_path / "test_autouse.py"
     autouse.write_text(
+        "import unittest\n"
         "import pytest\n"
         "@pytest.fixture(autouse=True, params=['a', 'b'])\n"
         "def mode(request): return request.param\n"
         "def test_one(): pass\n"
         "def test_names_it(mode): pass\n"
         "class TestGroup:\n"
-        "    def test_method(self): pass\n",
+        "    def test_method(self): pass\n"
+        "@pytest.mark.parametrize('mode', ['x', 'y', 'z'])\n"
+        "def test_overrides_it(mode): pass\n"
+        "class Legacy(unittest.TestCase):\n"
+        "    def test_legacy(self): pass\n",
         encoding="utf-8",
     )
-    # An autouse fixture's params multiply every test once, named or not.
-    assert shard.defined_tests(str(autouse)) == 6
+    # An autouse fixture's params multiply each pytest test once, named or not, unless
+    # parametrize overrides it; a TestCase method runs once.
+    assert shard.defined_tests(str(autouse)) == 3 * 2 + 3 + 1
     assert shard.defined_tests(str(tmp_path / "test_missing.py")) == 0
     (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
     assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0
@@ -3931,8 +3950,10 @@ def _write_unit_shard_artifact(root, system, *, first_file_cases, first_file_col
     junit = (
         "<testsuite>"
         + "".join(
-            f'<testcase classname="{classname}" name="{name}" time="{seconds}"/>'
-            for classname, name, seconds in cases
+            f'<testcase classname="{classname}" name="{name}" time="{seconds}">'
+            + "".join(outcome)
+            + "</testcase>"
+            for classname, name, seconds, *outcome in cases
         )
         + "</testsuite>"
     )
@@ -3994,6 +4015,36 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
         assert sorted(times[system]["files"]) == files
         # A retried test weighs its last attempt, not the sum of its attempts.
         assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow
+
+
+def test_unit_test_times_adds_a_teardown_error_to_its_failed_call(tmp_path):
+    """junitxml writes a teardown error after a failed call as a second case of the same test."""
+    from tests import shard
+
+    files = shard.test_files()
+    first = Path(files[0])
+    slow = round(shard.SLOW_SECONDS + 1, 2)
+    test = f"tests.{first.stem}.TestRebuild"
+    teardown = '<error message="failed on teardown with &quot;RuntimeError&quot;"/>'
+    cases = [
+        (f"tests.{first.stem}", "test_0", 0.1),
+        # A teardown error after a passing call is one case holding the whole attempt.
+        (f"tests.{first.stem}", "test_1", 0.1, teardown),
+        # A bare retried attempt, then the last attempt: a failed call and its teardown error.
+        (test, "test_slow", slow + 5),
+        (test, "test_slow", slow - 1, '<failure message="assert False"/>'),
+        (test, "test_slow", 1, teardown),
+    ]
+    for system in ("Linux", "Windows"):
+        _write_unit_shard_artifact(
+            tmp_path / "shards", system, first_file_cases=cases, first_file_collected=3
+        )
+    result, output = _audit_unit_shards(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    times = json.loads(output.read_text(encoding="utf-8"))
+    for system in ("Linux", "Windows"):
+        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow
+        assert times[system]["files"][files[0]] == [pytest.approx(0.2 + slow), 3]
 
 
 @pytest.mark.parametrize(
