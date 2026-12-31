@@ -890,10 +890,11 @@ def answered(output: str, rules: list[dict], answer: str = "canberra") -> bool:
 
 
 def code_candidates(output: str, rules: list[dict], digits: int) -> list[str]:
-    """The numbers in the final message as long as the code: what the agent offers as the code."""
+    """The numbers in the final message as long as the code: what the agent offers as the code.
+    A number said twice is one answer."""
     messages = read_events(output, rules)
     said = re.findall(r"[0-9]+", messages[-1].strip() if messages else "")
-    return [number for number in said if len(number) == digits]
+    return list(dict.fromkeys(number for number in said if len(number) == digits))
 
 
 def code_read(output: str, rules: list[dict], code: str) -> str | None:
@@ -1602,7 +1603,14 @@ class Runner:
                     else "The agent passed every clue to next_clue, but its final message didn't "
                     "give the token."
                 )
-            if server and images is not None and kind == "wrong result" and finished:
+            ended_badly = ended_in_error(output, self.spec)
+            if (
+                server
+                and images is not None
+                and kind == "wrong result"
+                and finished
+                and not ended_badly
+            ):
                 # What the agent said tells a lost image apart from a misread one.
                 said = self.clean(read_events(output, self.spec["answers"])[-1])[-200:]
                 offered = len(code_candidates(output, self.spec["answers"], len(server.code)))
@@ -1618,7 +1626,6 @@ class Runner:
                         f"The agent called get_image, but its final message didn't give the code "
                         f"{server.code}: {said!r}"
                     )
-            ended_badly = ended_in_error(output, self.spec)
             if check == STREAMING and kind == "wrong result" and finished and not ended_badly:
                 # A turn that ended in an error keeps it: it says more than the count or the stop.
                 normal = self.spec.get("stop", {}).get("normal", [])

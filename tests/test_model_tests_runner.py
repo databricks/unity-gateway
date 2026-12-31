@@ -179,7 +179,7 @@ if "4-digit code" in " ".join(args) and mcp.exists():
     pathlib.Path(sys.argv[0]).with_name("image.json").write_text(json.dumps(seen))
     # Shift digits by 5 so a wrong one can't land back on the drawn digit.
     shift = lambda digit: str((int(digit) + 5) % 10)
-    if mode == "wrongcode":
+    if mode in ("wrongcode", "imageerror"):
         answer = shift(answer[0]) + shift(answer[1]) + answer[2:]
     if mode in ("nearcode", "nearnoimage"):
         answer = answer[:3] + shift(answer[3])
@@ -211,7 +211,9 @@ else:
     if counting and mode in ("nostop", "counterror"):
         del result["stop_reason"]
     print(json.dumps(result))
-    if counting and mode == "counterror":
+    if (counting and mode == "counterror") or (
+        mode == "imageerror" and "4-digit code" in " ".join(args)
+    ):
         print(json.dumps({{"type": "result", "is_error": True, "result": "The stream broke off."}}))
 """
 
@@ -793,6 +795,17 @@ def test_image_tool_result_fails_without_a_call_or_the_drawn_code(launch, mode, 
     assert re.fullmatch(error, tries[0]["error"])
 
 
+@posix_only
+def test_image_tool_result_keeps_the_error_its_turn_ended_in(launch):
+    code, [row], _, _ = launch("imageerror")
+
+    assert row["checks"]["image_tool_result"] == "FAIL"
+    tries = row["tries"]["image_tool_result"]
+    assert all("The stream broke off." in attempt["error"] for attempt in tries)
+    assert not any("didn't give the code" in attempt["error"] for attempt in tries)
+
+
+@posix_only
 @pytest.mark.parametrize("listed", [True, False])
 def test_only_a_model_listed_as_text_only_skips_image_tool_result(launch, monkeypatch, listed):
     # The stub model never calls get_image, as a text-only model would fail it.
@@ -839,6 +852,7 @@ def test_every_text_only_model_cites_its_documentation():
         # A list of guesses is no answer, even with the code in it.
         ("It is 9446 or 7446.", None),
         ("The code is 9446, not 1234.", None),
+        ("9446. The code is 9446.", "9446"),
         ("  9446\n", "9446"),
         ("", None),
     ],

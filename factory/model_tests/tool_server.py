@@ -167,7 +167,10 @@ def served_image(image: Path | None) -> bytes | None:
             _IMAGES[image] = image.read_bytes()
         except OSError:
             return None
-        image.unlink(missing_ok=True)
+        try:
+            image.unlink(missing_ok=True)
+        except OSError:
+            pass  # The read bytes still serve; a file left behind only weakens the check.
     return _IMAGES[image]
 
 
