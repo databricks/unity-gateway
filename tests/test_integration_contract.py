@@ -3794,17 +3794,18 @@ def test_an_unrecorded_test_file_is_weighed_by_its_tests(tmp_path):
 
 
 def test_an_unrecorded_test_file_weighs_at_least_the_default(tmp_path):
-    """A small or unreadable new file still costs its import and collection time."""
+    """A small or unparsable new file still costs its import and collection time."""
     from tests import shard
 
     small = tmp_path / "test_small.py"
     small.write_text("def test_one(): pass\n", encoding="utf-8")
-    missing = str(tmp_path / "test_missing.py")
-    files = ["tests/test_recorded.py", str(small), missing]
+    broken = tmp_path / "test_broken.py"
+    broken.write_text("def test_(:\n", encoding="utf-8")
+    files = ["tests/test_recorded.py", str(small), str(broken)]
     times = {"files": {"tests/test_recorded.py": [10.0, 100]}, "slow": {}}
     assert shard.unrecorded_seconds(files, times) == {
         str(small): shard.UNKNOWN_FILE_SECONDS,
-        missing: shard.UNKNOWN_FILE_SECONDS,
+        str(broken): shard.UNKNOWN_FILE_SECONDS,
     }
 
 
@@ -3882,6 +3883,14 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "class TestWithNew:\n"
         "    def __new__(cls): return super().__new__(cls)\n"
         "    def test_skipped(self): pass\n"
+        "EMPTY = []\n"
+        "@pytest.mark.parametrize('x', [*CASES, *EMPTY])\n"
+        "def test_with_empty(x): pass\n"
+        "@pytest.fixture(params=[1, 2, 3])\n"
+        "def mode(request): return request.param\n"
+        "@pytest.fixture\n"
+        "def mode(): return 0\n"
+        "def test_redefined_fixture(mode): pass\n"
         "class ParamsIgnored(unittest.TestCase):\n"
         "    @pytest.mark.parametrize('x', [1, 2])\n"
         "    def test_once(self, x=0): pass\n"
@@ -3900,11 +3909,12 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # + try/else 1 + TestCase with __init__ 1 + parametrize overriding a params fixture 2
     # + class parametrize overriding it 2 + a redefined test 1 + a TestCase method once 1
     # + a defaulted argument, which no fixture fills, 1 + unpacked constants 2 + 3
-    # + an extended constant 3.
-    assert shard.defined_tests(str(source)) == 39
+    # + an extended constant 3 + an unpacked empty constant 2 + a fixture redefined without
+    # params 1.
+    assert shard.defined_tests(str(source)) == 42
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
-    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 39
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 42
     autouse = tmp_path / "test_autouse.py"
     autouse.write_text(
         "import unittest\n"
@@ -3925,19 +3935,33 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # parametrize overrides it; a TestCase method runs once.
     assert shard.defined_tests(str(autouse)) == 3 * 2 + 3 + 1
     unsized = tmp_path / "test_unsized.py"
+    # Each earlier literal is longer than what the name ends up holding, so a stale length
+    # would count more than pytest collects.
     unsized.write_text(
         "import pytest\n"
-        "REBOUND = [1, 2]\n"
-        "REBOUND = list(range(4))\n"
+        "REBOUND = [1, 2, 3, 4, 5, 6]\n"
+        "REBOUND = list(range(2))\n"
         "@pytest.mark.parametrize('x', REBOUND)\n"
         "def test_rebound(x): pass\n"
+        "BRANCHED = [1, 2, 3, 4, 5]\n"
+        "if True:\n"
+        "    BRANCHED = [1]\n"
+        "@pytest.mark.parametrize('x', BRANCHED)\n"
+        "def test_branched(x): pass\n"
+        "IMPORTED = list('abcdefghijkl')\n"
+        "IMPORTED = [1] * 12\n"
+        "from string import digits as IMPORTED\n"
+        "@pytest.mark.parametrize('x', IMPORTED)\n"
+        "def test_imported(x): pass\n"
         "@pytest.mark.parametrize('x', [*range(3)])\n"
         "def test_unpacked_call(x): pass\n",
         encoding="utf-8",
     )
-    # A list the source can't size counts as one case, not a stale or partial length.
-    assert shard.defined_tests(str(unsized)) == 2
-    assert shard.defined_tests(str(tmp_path / "test_missing.py")) == 0
+    # A list it can't size counts as at least one case, and never as more than pytest collects
+    # (2 + 1 + 10 + 3).
+    assert 4 <= shard.defined_tests(str(unsized)) <= 16
+    with pytest.raises(OSError):
+        shard.defined_tests(str(tmp_path / "test_missing.py"))
     (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
     assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0
 

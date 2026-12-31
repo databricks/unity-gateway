@@ -67,10 +67,13 @@ def _case_count(values: ast.expr | None, constants: dict[str, int]) -> int | Non
     least it is likely to hold.
     """
     if isinstance(values, (ast.List, ast.Tuple, ast.Set)):
-        return sum(
-            (_case_count(element.value, constants) or 1) if isinstance(element, ast.Starred) else 1
-            for element in values.elts
-        )
+        count = 0
+        for element in values.elts:
+            length = (
+                _case_count(element.value, constants) if isinstance(element, ast.Starred) else 1
+            )
+            count += 1 if length is None else length
+        return count
     if isinstance(values, ast.Name):
         return constants.get(values.id)
     return None
@@ -106,7 +109,7 @@ def _literal_lengths(module: ast.Module) -> dict[str, int]:
     """``{name: length}`` for module-level names last bound to a literal list, tuple or set.
 
     Unpacking may refer to names bound earlier, and ``NAME += [...]`` adds to a sized name; a
-    name rebound to anything else can't be sized.
+    name rebound to anything else, by an import or inside a block, can't be sized.
     """
     lengths: dict[str, int] = {}
     for node in module.body:
@@ -118,6 +121,16 @@ def _literal_lengths(module: ast.Module) -> dict[str, int]:
             known = lengths.get(node.target.id) if isinstance(node.target, ast.Name) else None
             grows = isinstance(node.op, ast.Add) and known is not None and extra is not None
             length, targets = (known + extra if grows else None), [node.target]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                lengths.pop((alias.asname or alias.name).split(".")[0], None)
+            continue
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            # A name bound inside a module-level block may or may not be rebound at import.
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                    lengths.pop(inner.id, None)
+            continue
         else:
             continue
         for target in targets:
@@ -170,13 +183,18 @@ def _fixture_params(
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for decorator in node.decorator_list:
+            if not _is_fixture(decorator):
+                continue
             call = _decorator_call(decorator, "fixture")
             keywords = {keyword.arg: keyword.value for keyword in call.keywords} if call else {}
             count = _case_count(keywords.get("params"), constants)
-            if not count:
-                continue
             name = keywords.get("name")
             fixture = name.value if isinstance(name, ast.Constant) else node.name
+            # A later definition replaces an earlier one, params and all.
+            params.pop(fixture, None)
+            autouse.discard(fixture)
+            if not count:
+                continue
             params[fixture] = count
             used = keywords.get("autouse")
             if isinstance(used, ast.Constant) and used.value is True:
@@ -306,16 +324,20 @@ def defined_tests(path: str) -> int:
     ``if`` or ``try``, it counts the path defining the most tests, even where a platform check
     picks the other. It misses cases it can't size from the source (computed lists, inherited
     methods, fixtures from conftest or test classes, fixtures reached through other fixtures or
-    ``usefixtures``, ``pytestmark``) and counts tests that ``skipif`` skips on this OS; the
-    audit's stale-weight warning asks for a measured weight either way. An unreadable file counts
-    as none. Every shard parses the same source, so all agree.
+    ``usefixtures``, ``pytestmark``, tests bound by import or assignment) and counts tests that
+    ``skipif`` skips on this OS; the audit's stale-weight warning asks for a measured weight either
+    way. A file that doesn't parse counts as none. Every shard parses the same source, so all
+    agree.
     """
+    # A read error raises rather than counting as none: it could strike one shard and not the
+    # others, which would then plan differently.
+    source = (TESTS.parent / path).read_text(encoding="utf-8-sig")
     try:
-        module = ast.parse((TESTS.parent / path).read_text(encoding="utf-8-sig"))
+        module = ast.parse(source)
         constants = _literal_lengths(module)
         fixtures, autouse = _fixture_params(module, constants)
         return sum(_defined_tests(module.body, _Scope(constants, fixtures, autouse)).values())
-    except (OSError, SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError):
         return 0
 
 
