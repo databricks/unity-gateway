@@ -674,11 +674,11 @@ def test_image_tool_result_passes_when_the_agent_reads_the_code(launch, harness)
 @pytest.mark.parametrize(
     ("mode", "calls", "error"),
     [
-        ("noimage", 0, "The agent didn't call get_image."),
+        ("noimage", 0, re.escape("The agent didn't call get_image.")),
         (
             "wrongcode",
             1,
-            "The agent called get_image, but its final message didn't give the code.",
+            r"The agent called get_image, but its final message didn't give the code \d{4}: '0000'",
         ),
     ],
 )
@@ -689,7 +689,7 @@ def test_image_tool_result_fails_without_a_call_or_the_drawn_code(launch, mode, 
     tries = row["tries"]["image_tool_result"]
     assert len(tries) == run.ATTEMPTS
     assert {attempt["image_calls"] for attempt in tries} == {calls}
-    assert tries[0]["error"] == error
+    assert re.fullmatch(error, tries[0]["error"])
 
 
 def test_pi_reports_image_tool_result_as_untested(monkeypatch, tmp_path):

@@ -1557,9 +1557,12 @@ class Runner:
                     else "The agent passed every clue to next_clue, but its final message didn't "
                     "give the token."
                 )
-            if images is not None and kind == "wrong result" and finished:
+            if server and images is not None and kind == "wrong result" and finished:
+                # What the agent said tells a lost image apart from a misread one.
+                said = self.clean(read_events(output, self.spec["answers"])[-1])[-200:]
                 attempt["error"] = (
-                    "The agent called get_image, but its final message didn't give the code."
+                    f"The agent called get_image, but its final message didn't give the code "
+                    f"{server.code}: {said!r}"
                     if images
                     else "The agent didn't call get_image."
                 )
