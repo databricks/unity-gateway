@@ -2510,3 +2510,322 @@ def test_entry_prefix_reuses_one_open_mapping_and_excludes_other_member_payloads
     assert source["entry_prefix_observations"][0]["context_bytes"] == 32768
     assert "PRIVATE_EXCLUDED_PAYLOAD" not in json.dumps(report)
     assert "PRIVATE_UNPACKED_FILE" not in json.dumps(report)
+
+
+def write_anchor_relation_archive(
+    resources, boundary="both", *, aliases=1, empty_inside=False, non_js=False, rpc_count=14
+):
+    body = entry_prefix_body(rpc_count=rpc_count)
+    anchor = body.index(KNOWN_IMPORT)
+    start = 0 if boundary == "after" else anchor - 5
+    end = len(body) if boundary == "before" else anchor + len(KNOWN_IMPORT) + 5
+    name = "private-target.bin" if non_js else "private-target.js"
+    files = {name: {"offset": str(start), "size": end - start}}
+    for index in range(1, aliases):
+        files[f"private-alias-{index}.js"] = {"offset": str(start), "size": end - start}
+    if start:
+        files["before.bin"] = {"offset": "0", "size": start}
+    if end < len(body):
+        files["after.bin"] = {"offset": str(end), "size": len(body) - end}
+    if empty_inside:
+        files["empty.js"] = {"offset": str(anchor + 10), "size": 0}
+    raw = canonical_asar({"files": files}, body)
+    (resources / "app.asar").write_bytes(raw)
+    origin = len(raw) - len(body)
+    return origin, body, origin + start, origin + end
+
+
+def test_failed_full_context_association_adds_only_numeric_anchor_relation(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    origin, body, start, end = write_anchor_relation_archive(resources)
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["entry_prefix_capture"]["containing_entry_count"] == 0
+    assert source["entry_prefix_capture"]["reason"] == "no_containing_validated_js_entry"
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+    assert source["entry_prefix_observations"] == []
+    relation = source["entry_prefix_anchor_relation"]
+    assert relation["status"] == "unresolved"
+    assert relation["coordinate_system"] == "archive_bytes_half_open"
+    assert relation["anchor_start"] == origin + body.index(KNOWN_IMPORT)
+    assert relation["anchor_end"] == relation["anchor_start"] + 34
+    assert relation["anchor_containing_js_entries"] == 1
+    assert relation["anchor_intersecting_js_entries"] == 1
+    assert relation["unique_entry_start"] == start
+    assert relation["unique_entry_end"] == end
+    rows = relation["support_relations"]
+    assert len(rows) == 14
+    assert [row["reference_index"] for row in rows] == list(range(14))
+    for row in rows:
+        ref = source["references"][row["reference_index"]]
+        assert row["context_start"] == ref["context_start"]
+        assert row["context_end"] == ref["context_start"] + ref["context_bytes"]
+        assert row["before_bytes"] == start - row["context_start"] > 0
+        assert row["after_bytes"] == row["context_end"] - end > 0
+    assert "private" not in json.dumps(relation)
+    assert KNOWN_IMPORT.decode() not in json.dumps(relation)
+
+
+@pytest.mark.parametrize("boundary", ["before", "after"])
+def test_anchor_relation_distinguishes_support_before_or_after_unique_js_member(tmp_path, boundary):
+    bundle, resources = resources_for(tmp_path)
+    _origin, _body, start, end = write_anchor_relation_archive(resources, boundary)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    relation = source["entry_prefix_anchor_relation"]
+    assert relation["anchor_containing_js_entries"] == 1
+    assert relation["anchor_intersecting_js_entries"] == 1
+    assert (relation["unique_entry_start"], relation["unique_entry_end"]) == (start, end)
+    for row in relation["support_relations"]:
+        assert row["before_bytes"] == (start - row["context_start"] if boundary == "before" else 0)
+        assert row["after_bytes"] == (row["context_end"] - end if boundary == "after" else 0)
+        assert (row["before_bytes"] > 0) is (boundary == "before")
+        assert (row["after_bytes"] > 0) is (boundary == "after")
+    assert source["entry_prefix_capture"]["containing_entry_count"] == 0
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+    assert source["entry_prefix_observations"] == []
+
+
+def test_anchor_relation_split_selector_counts_only_positive_js_intersections(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body()
+    split = body.index(KNOWN_IMPORT) + 17
+    header = {
+        "files": {
+            "before.js": {"offset": "0", "size": split},
+            "after.js": {"offset": str(split), "size": len(body) - split},
+        }
+    }
+    (resources / "app.asar").write_bytes(canonical_asar(header, body))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    relation = source["entry_prefix_anchor_relation"]
+    assert relation["anchor_containing_js_entries"] == 0
+    assert relation["anchor_intersecting_js_entries"] == 2
+    assert relation["unique_entry_start"] is None
+    assert relation["unique_entry_end"] is None
+    assert relation["support_relations"] is None
+    assert source["entry_prefix_capture"]["reason"] == "no_containing_validated_js_entry"
+    assert source["entry_prefix_observations"] == []
+
+
+def test_anchor_relation_zero_js_scope_does_not_infer_an_excluded_entry_kind(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_anchor_relation_archive(resources, non_js=True)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["packed_js_entries"] == 0
+    relation = source["entry_prefix_anchor_relation"]
+    assert relation["anchor_containing_js_entries"] == 0
+    assert relation["anchor_intersecting_js_entries"] == 0
+    assert relation["unique_entry_start"] is relation["unique_entry_end"] is None
+    assert relation["support_relations"] is None
+    assert set(relation) == {
+        "status",
+        "coordinate_system",
+        "anchor_start",
+        "anchor_end",
+        "anchor_containing_js_entries",
+        "anchor_intersecting_js_entries",
+        "unique_entry_start",
+        "unique_entry_end",
+        "support_relations",
+    }
+
+
+def test_anchor_relation_counts_logical_aliases_and_keeps_bounds_and_rows_null(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_anchor_relation_archive(resources, aliases=2)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    relation = source["entry_prefix_anchor_relation"]
+    assert relation["anchor_containing_js_entries"] == 2
+    assert relation["anchor_intersecting_js_entries"] == 2
+    assert relation["unique_entry_start"] is relation["unique_entry_end"] is None
+    assert relation["support_relations"] is None
+    assert source["entry_prefix_capture"]["containing_entry_count"] == 0
+    assert source["entry_prefix_capture"]["ambiguous"] is False
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+
+
+def test_empty_js_entry_strictly_inside_anchor_is_not_positive_intersection(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_anchor_relation_archive(resources, empty_inside=True)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["packed_js_entries"] == 2
+    relation = source["entry_prefix_anchor_relation"]
+    assert relation["anchor_containing_js_entries"] == 1
+    assert relation["anchor_intersecting_js_entries"] == 1
+    assert relation["support_relations"] is not None
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+
+
+def test_unique_js_anchor_container_ignores_other_non_js_shared_range(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body()
+    start = body.index(KNOWN_IMPORT) - 5
+    end = start + 44
+    header = {
+        "files": {
+            "target.js": {"offset": str(start), "size": end - start},
+            "other.bin": {"offset": str(start), "size": end - start},
+            "before.bin": {"offset": "0", "size": start},
+            "after.bin": {"offset": str(end), "size": len(body) - end},
+        }
+    }
+    (resources / "app.asar").write_bytes(canonical_asar(header, body))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["asar_header"]["packed_js_entries"] == 1
+    relation = source["entry_prefix_anchor_relation"]
+    assert relation["anchor_containing_js_entries"] == 1
+    assert relation["anchor_intersecting_js_entries"] == 1
+    assert relation["support_relations"] is not None
+    assert source["entry_prefix_observations"] == []
+
+
+def test_genuine_js_overlap_is_still_refused_before_numeric_relation(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body()
+    anchor = body.index(KNOWN_IMPORT)
+    header = {
+        "files": {
+            "one.js": {"offset": str(anchor - 5), "size": 44},
+            "other.js": {"offset": str(anchor + 20), "size": 40},
+        }
+    }
+    (resources / "app.asar").write_bytes(canonical_asar(header, body))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_header"] == {"status": "unresolved", "reason": "entry_overlap"}
+    assert source["entry_prefix_capture"]["reason"] == "unvalidated_index"
+    assert source["entry_prefix_anchor_relation"] is None
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "successful-prefix",
+        "no-selector",
+        "multiple-selectors",
+        "full-context-aliases",
+        "unvalidated",
+        "empty",
+        "byte-budget",
+    ],
+)
+def test_anchor_relation_is_null_unless_original_full_context_match_count_is_zero(tmp_path, state):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    bundle, resources = resources_for(tmp_path)
+    body = entry_prefix_body(
+        b"not-the-selector"
+        if state == "no-selector"
+        else KNOWN_IMPORT + b";" + KNOWN_IMPORT
+        if state == "multiple-selectors"
+        else KNOWN_IMPORT
+    )
+    if state == "empty":
+        (resources / "app.asar").touch()
+    elif state == "unvalidated":
+        (resources / "app.asar").write_bytes(canonical_asar({"files": {}, "unsupported": 0}, body))
+    else:
+        write_prefix_archive(resources, body, aliases=2 if state == "full-context-aliases" else 1)
+    source = (
+        _plugin_source_references(resources, resources / "app.asar", 0)
+        if state == "byte-budget"
+        else bundled_plugin_lifecycle(bundle)["sources"][0]
+    )
+    assert source["entry_prefix_anchor_relation"] is None
+    if state == "successful-prefix":
+        assert len(source["entry_prefix_observations"]) == 1
+    else:
+        assert source["entry_prefix_observations"] == []
+
+
+def test_anchor_relation_uses_existing_mapped_support_bounds_without_reading_entry_tail(tmp_path):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    _bundle, resources = resources_for(tmp_path)
+    base = entry_prefix_body()
+    body = base + b" " * (60000 - len(base))
+    start = body.index(KNOWN_IMPORT) - 5
+    header = {
+        "files": {
+            "before.bin": {"offset": "0", "size": start},
+            "target.js": {"offset": str(start), "size": len(body) - start},
+        }
+    }
+    raw = canonical_asar(header, body)
+    origin = len(raw) - len(body)
+    path = resources / "app.asar"
+    path.write_bytes(raw)
+    mapped_end = origin + 25000
+    source = _plugin_source_references(resources, path, mapped_end)
+    relation = source["entry_prefix_anchor_relation"]
+    assert source["byte_limit_reached"] is True
+    assert source["bytes_scanned"] == mapped_end
+    assert relation["unique_entry_end"] == len(raw) > mapped_end
+    assert relation["anchor_containing_js_entries"] == 1
+    assert max(row["context_end"] for row in relation["support_relations"]) == mapped_end
+    assert all(
+        row["context_end"] <= mapped_end and row["after_bytes"] == 0
+        for row in relation["support_relations"]
+    )
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+    assert source["entry_prefix_observations"] == []
+
+
+def test_numeric_anchor_relation_adds_no_io_and_exports_no_member_names_or_context(
+    tmp_path, monkeypatch
+):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    write_anchor_relation_archive(resources)
+    path = resources / "app.asar"
+    excluded = resources / "app.asar.unpacked"
+    excluded.mkdir()
+    (excluded / "private.js").write_bytes(b"PRIVATE_UNPACKED_DATA")
+    original_open = Path.open
+    original_map = codex_handoff.mmap.mmap
+    opened, mapped = [], []
+
+    def observe_open(target, *args, **kwargs):
+        assert target == path
+        opened.append(target)
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        mapped.append(args[1])
+        return original_map(*args, **kwargs)
+
+    # The real reader runs; only OS resource creation is observed.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        report = bundled_plugin_lifecycle(bundle)
+    assert opened == [path]
+    assert mapped == [path.stat().st_size]
+    relation = report["sources"][0]["entry_prefix_anchor_relation"]
+    assert "private" not in json.dumps(relation)
+    assert KNOWN_IMPORT.decode() not in json.dumps(relation)
+    assert "PRIVATE_UNPACKED_DATA" not in json.dumps(report)
+    assert report["sources"][0]["entry_prefix_capture"]["prefix_bytes_read"] == 0
+
+
+def test_numeric_anchor_relation_reuses_all_sixteen_supports_without_affecting_context_budget(
+    tmp_path,
+):
+    bundle, resources = resources_for(tmp_path)
+    write_anchor_relation_archive(resources, rpc_count=16)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert len(source["references"]) == 16
+    assert source["module_observations"] == []
+    relation = source["entry_prefix_anchor_relation"]
+    assert relation["anchor_containing_js_entries"] == 1
+    assert len(relation["support_relations"]) == 16
+    assert [row["reference_index"] for row in relation["support_relations"]] == list(range(16))
+    assert source["entry_prefix_capture"]["containing_entry_count"] == 0
+    assert source["entry_prefix_capture"]["reason"] == "no_containing_validated_js_entry"
+    assert source["entry_prefix_capture"]["budget_omitted"] is False
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 0
+    assert source["entry_prefix_observations"] == []

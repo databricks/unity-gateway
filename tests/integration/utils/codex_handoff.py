@@ -81,6 +81,48 @@ def _plugin_entry_prefix_discard(state: dict, reason: str) -> None:
         state["provisional"] = None
 
 
+def _plugin_entry_prefix_anchor_relation(
+    entries: list, offset: int, references: list, support_indices: list
+) -> dict:
+    anchor_end = offset + 34
+    containers = intersections = 0
+    unique_entry = None
+    for entry in entries:
+        start, end = entry[1], entry[2]
+        if start <= offset and anchor_end <= end:
+            containers += 1
+            unique_entry = entry if containers == 1 else None
+        if start < end and start < anchor_end and offset < end:
+            intersections += 1
+    unique_start = unique_end = rows = None
+    if containers == 1:
+        unique_start, unique_end = unique_entry[1], unique_entry[2]
+        rows = []
+        for index in support_indices:
+            start = references[index]["context_start"]
+            end = start + references[index]["context_bytes"]
+            rows.append(
+                {
+                    "reference_index": index,
+                    "context_start": start,
+                    "context_end": end,
+                    "before_bytes": max(0, unique_start - start),
+                    "after_bytes": max(0, end - unique_end),
+                }
+            )
+    return {
+        "status": "unresolved",
+        "coordinate_system": "archive_bytes_half_open",
+        "anchor_start": offset,
+        "anchor_end": anchor_end,
+        "anchor_containing_js_entries": containers,
+        "anchor_intersecting_js_entries": intersections,
+        "unique_entry_start": unique_start,
+        "unique_entry_end": unique_end,
+        "support_relations": rows,
+    }
+
+
 def _plugin_entry_prefix_observe(
     data: bytes | mmap.mmap,
     entries: list | None,
@@ -142,6 +184,10 @@ def _plugin_entry_prefix_observe(
             else "no_containing_validated_js_entry",
             ambiguous=len(candidates) > 1,
         )
+        if not candidates:
+            source["entry_prefix_anchor_relation"] = _plugin_entry_prefix_anchor_relation(
+                entries, offset, references, capture["supporting_reference_indices"]
+            )
         return
     if slots <= 0:
         capture.update(reason="observation_budget", budget_omitted=True)
@@ -889,6 +935,7 @@ def _plugin_source_references(
         "asar_overlap_diagnostic": None,
         "entry_prefix_observations": [],
         "entry_prefix_capture": _plugin_entry_prefix_capture(),
+        "entry_prefix_anchor_relation": None,
     }
     try:
         current = path

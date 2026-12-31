@@ -212,3 +212,29 @@ global ambiguity, budget/bounds/unavailable states and excluded data with one
 open/mapping. Original188 cases/assertions stay byte-identical with no private
 return-binding migration. This is observation-only; actual entry/bootstrap/loader
 mapping, visible setup, settings repair and native acceptance remain unknown.
+
+
+Run 52914377351 found the known34-byte selector but captured/read no prefix on
+either platform: the FULL supporting-context containment count was zero. Source
+selector_offset/selector_bytes/supporting_reference_indices were populated; root
+null values were present summary defaults, not missing raw fields. That zero did
+not distinguish selector containment from a context crossing a member boundary,
+and no cause or guard relaxation was inferred.
+A separate numeric `entry_prefix_anchor_relation` now runs only at that original
+failure. One O(entries+<=16supports) metadata pass over the already validated JS
+tuples counts full-anchor containers and positive intersections, excluding empty
+intervals and keeping logical aliases distinct. Only one full-anchor container
+permits numeric bounds and support-window before/after overhang rows; otherwise
+bounds/rows remain null. It retains O(1)counts/one reference plus bounded rows,
+without a copied entry list, candidate array, parse, source/context/prefix read
+or I/O. The original full-context count0/reason/return/prefixread0 and all old
+fields stay unchanged. Other states retain null; positive diagnostics grant no
+association or capture permission.
+A real canonical regression fails before for missing metadata and passes afterward
+while the original refusal holds. Canonical tests cover before/after/both sides,
+split selectors, no JS container, aliases/empty JS/non-JS shared ranges, unchanged
+genuine-overlap rejection, null/nonfailure states,16 supports, existing mapped
+bounds, privacy and one open/mapping. No unreachable overlapping-index geometry
+is presented as valid. Original216 cases/assertions remain byte-identical. This
+is an observation only; actual geometry, loader binding, visible setup completion,
+settings repair and native acceptance require later approved evidence.

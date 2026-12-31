@@ -2751,6 +2751,22 @@ Already validated private entries are handed to the observation in the same pass
 no ASAR reparse, extra open/map/member/outside-prefix access or cap increase occurs.
 Synthetic fixtures verify these boundaries; actual pinned prefix/entry identity
 and any visible setup criterion still require later approved evidence.
+If the unchanged full-support-context predicate finds zero entries, an additive
+`source.entry_prefix_anchor_relation` records a numeric diagnosis only. It reuses
+the existing unique34-byte anchor, original support bounds and validated JS
+entry list. Full-anchor containment and positive intersection are separate logical
+counts; empty entries are excluded from intersections. If exactly one full-anchor
+JS container exists, its absolute start/end and up to16 support-window before/after
+overhang rows are projected. With zero or multiple containers, bounds and rows
+stay null. No filename/kind/path/content is exposed, aliases are not coalesced
+and no entry is selected for capture. One extra O(entries+supports) numeric pass
+after this failure is authorized; it retains O(1)counts/one entry reference plus
+<=16 rows. There is no parse, literal/context/prefix search, new mapping/I/O or
+resource-cap change. The old failure count/reason/return, zero prefix reads and
+all previous report fields stay exact; every other state has a null relation.
+Even a unique anchor container with measured overhang does not relax the original
+whole-context guard or establish runtime binding/readiness. This increment adds
+no new prefix capture, baseline action, first send or settings assertion change.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

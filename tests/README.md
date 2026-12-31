@@ -289,6 +289,22 @@ removing only additive fields. Real canonical fixtures cover before/after captur
 quoted/near selectors, overlap-window byte dedup/mid-UTF8 starts, logical aliases,
 whole-context containment, global ambiguity,16-slot priority, entry/map/32KiB
 bounds, unavailable states and excluded payloads with one real open/mapping.
+Only at the existing zero-full-context containment failure, separate
+`source.entry_prefix_anchor_relation` metadata diagnoses the known34-byte anchor
+against the already validated logical JS entries. One bounded numeric pass counts
+full-anchor containers and POSITIVE intersections; empty entries do not intersect,
+and aliases remain distinct. Only exactly one full-anchor container permits its
+numeric bounds and at most16 original support-window rows with before/after
+overhangs. Otherwise unique bounds and rows are null. No path/type/name/text is
+recorded, and no first/nearest entry is chosen. Coordinates remain absolute
+half-open archive bytes. This explicit extra work after failure is O(entries+
+supports), O(1)counts/one entry reference plus the bounded rows, with no new
+candidate array, copied JS list, parse, search, context/prefix read or I/O.
+The original full-context count0/reason/return/read0 and all prior fields remain
+exact. A positive anchor container grants no eligibility or new prefix capture.
+Other states keep this field null. Real canonical tests cover each boundary,
+split/no-JS anchors, logical/zero/non-JS aliases, genuine-overlap rejection, null
+rows/states,16supports, existing-map bounds and privacy/no-extra-I/O.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.
