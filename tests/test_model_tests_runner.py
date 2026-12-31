@@ -87,10 +87,16 @@ if "calc.py" in " ".join(args):
     else:
         pathlib.Path("calc.py").write_text("def add(a, b):\\n    return a + b\\n")
 answer = "Canberra"
+import re
+# Claude Code's --allowedTools names next_clue on every launch, so look for the clue itself.
+first_clue = re.search(r"clue-[0-9a-f]{{8}}", " ".join(args))
 if "calc.py" in " ".join(args) and mcp.exists() and mode == "textonly":
     server = json.loads(mcp.read_text())
     answer = server[server.index("--word") + 1]
-elif "calc.py" in " ".join(args) and mcp.exists() and mode != "notools":
+elif first_clue and mcp.exists() and mode == "textonly":
+    server = json.loads(mcp.read_text())
+    answer = server[server.index("--clues") + 1].rsplit(",", 1)[1]
+def serve():
     import subprocess
     server = subprocess.Popen(
         json.loads(mcp.read_text()), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
@@ -102,6 +108,24 @@ elif "calc.py" in " ".join(args) and mcp.exists() and mode != "notools":
         return json.loads(server.stdout.readline())["result"]
     rpc(1, "initialize", {{"protocolVersion": "2025-06-18"}})
     server.stdin.write(json.dumps({{"jsonrpc": "2.0", "method": "notifications/initialized"}}) + "\\n")
+    return server, rpc
+if first_clue and mcp.exists() and mode not in ("notools", "textonly"):
+    server, rpc = serve()
+    # Walk the chain the way a model would, one call per clue, unless the mode cuts it short.
+    reply = first_clue.group()
+    for number in range(1 if mode in ("skipclue", "crashclue") else 9):
+        text = rpc(2 + number, "tools/call", {{"name": "next_clue", "arguments": {{"clue": reply}}}})
+        text = text["content"][0]["text"]
+        reply = text.rsplit(" ", 1)[1].rstrip(".")
+        if text.startswith("The token"):
+            break
+    answer = "Canberra" if mode == "notoken" else reply
+    server.stdin.close()
+    server.wait()
+    if mode == "crashclue":
+        sys.exit("Error: the agent fell over mid-chain")
+elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "textonly"):
+    server, rpc = serve()
     word = rpc(2, "tools/call", {{"name": "get_word", "arguments": {{}}}})["content"][0]["text"]
     notes = {{"nonote": {{}}, "stringnote": {{"note": "done"}}, "badnote": {{"note": 5}}}}
     arguments = {{"word": "other" if mode == "otherword" else word, **notes.get(mode, {{"note": None}})}}
@@ -284,7 +308,8 @@ def test_tool_call_fails_without_a_valid_call_to_each_test_tool(launch, mode):
 
     assert row["status"] == "PARTIAL" and row["checks"]["tool_call"] == "FAIL"
     assert len(row["tries"]["tool_call"]) == run.ATTEMPTS
-    assert row["error_excerpt"] == run.TOOLS_UNUSED
+    # Without the tools the later multi_turn check fails too, and the row keeps its error.
+    assert row["tries"]["tool_call"][-1]["error"] == run.TOOLS_UNUSED
     called = mode in ("badnote", "otherword")
     assert row["tries"]["tool_call"][0]["test_tools"] == {
         "get_word": called,
@@ -299,8 +324,9 @@ def test_the_test_tools_have_the_shapes_gateways_have_refused():
     record = tools["record_result"]
     assert record["required"] == ["word"]
     assert record["properties"]["note"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
-    for name in tools:
+    for name in ("get_word", "record_result"):
         assert f"`{name}`" in run.TOOL_TASK
+    assert f"`{tool_server.CLUE_TOOL}`" in run.MULTI_TURN_TASK
 
 
 @pytest.mark.parametrize(
@@ -343,7 +369,11 @@ def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, 
     replies = [json.loads(line) for line in result.stdout.splitlines()]
     assert [one["id"] for one in replies] == [1, 2, 3]
     assert replies[0]["result"]["protocolVersion"] == "x"
-    assert [tool["name"] for tool in replies[1]["result"]["tools"]] == ["get_word", "record_result"]
+    assert [tool["name"] for tool in replies[1]["result"]["tools"]] == [
+        "get_word",
+        "record_result",
+        "next_clue",
+    ]
     assert replies[2]["result"]["isError"] is not valid
     if valid and tool == "get_word":
         assert replies[2]["result"]["content"][0]["text"] == "kiwi"
@@ -365,6 +395,130 @@ def test_only_a_record_of_the_served_word_counts(tmp_path):
         "get_word": False,
         "record_result": False,
     }
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_multi_turn_passes_when_the_agent_walks_every_clue_to_the_token(launch, harness):
+    code, [row], _, _ = launch(
+        "works", "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert code == 0 and row["status"] == "PASS" and row["checks"]["multi_turn"] == "PASS"
+    [attempt] = row["tries"]["multi_turn"]
+    assert attempt["clue_hops"] == run.CLUE_HOPS
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("mode", "hops", "error"),
+    [
+        ("skipclue", 1, "The agent passed 1 of the 3 clues to next_clue."),
+        ("textonly", 0, "The agent passed 0 of the 3 clues to next_clue."),
+        (
+            "notoken",
+            3,
+            "The agent passed every clue to next_clue, but its final message didn't give the token.",
+        ),
+    ],
+)
+def test_multi_turn_fails_unless_every_clue_is_passed_on_and_the_token_given(
+    launch, mode, hops, error
+):
+    code, [row], _, _ = launch(mode)
+
+    assert row["checks"]["multi_turn"] == "FAIL" and row["status"] == "PARTIAL"
+    tries = row["tries"]["multi_turn"]
+    assert len(tries) == run.ATTEMPTS
+    assert {attempt["clue_hops"] for attempt in tries} == {hops}
+    assert tries[0]["error"] == error
+
+
+@posix_only
+def test_a_multi_turn_crash_keeps_the_agents_own_error(launch):
+    code, [row], _, _ = launch("crashclue")
+
+    assert row["checks"]["multi_turn"] == "FAIL"
+    tries = row["tries"]["multi_turn"]
+    assert {(attempt["kind"], attempt["clue_hops"]) for attempt in tries} == {("wrong result", 1)}
+    assert "the agent fell over mid-chain" in tries[0]["error"]
+    assert "clues to next_clue" not in tries[0]["error"]
+
+
+def test_pi_reports_multi_turn_as_untested(monkeypatch, tmp_path):
+    answer = pi_event(stopReason="stop", content=[{"type": "text", "text": "Canberra"}])
+    row, launches = launch_result(monkeypatch, tmp_path, "pi", (0, answer, ""))
+
+    assert row["checks"]["multi_turn"] == "NOT RUN" and row["tries"]["multi_turn"] == []
+    assert "multi_turn: not tested, it needs the test MCP server." in row["reason"]
+    assert not any("next_clue" in " ".join(argv) for argv in launches)
+
+
+def test_each_clue_leads_to_the_next_and_the_last_to_the_token(tmp_path):
+    log = tmp_path / "log.jsonl"
+    clues = ["clue-a", "clue-b", "clue-c", "token-d"]
+    asked = ["clue-a", "clue-c", "clue-b", "clue-c", "token-d", "clue-x"]
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
+        *(
+            {
+                "jsonrpc": "2.0",
+                "id": number,
+                "method": "tools/call",
+                "params": {"name": "next_clue", "arguments": {"clue": clue}},
+            }
+            for number, clue in enumerate(asked, start=2)
+        ),
+    ]
+    command = [sys.executable, "-I", str(run.TOOL_SERVER), "serve", "--word", "kiwi"]
+    result = subprocess.run(
+        [*command, "--log", str(log), "--clues", ",".join(clues)],
+        input="".join(json.dumps(one) + "\n" for one in messages),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    replies = [json.loads(line)["result"] for line in result.stdout.splitlines()][1:]
+    texts = [reply["content"][0]["text"] for reply in replies]
+    assert [reply["isError"] for reply in replies] == [False] * 4 + [True] * 2
+    assert texts[:3] == [
+        "The next clue is clue-b.",
+        "The token is token-d.",
+        "The next clue is clue-c.",
+    ]
+    assert [entry["hop"] for entry in map(json.loads, log.read_text().splitlines())] == [
+        0,
+        2,
+        1,
+        2,
+        None,
+        None,
+    ]
+    # The token and a made-up clue aren't clues the server handed out.
+    assert run.clue_hops(log) == run.CLUE_HOPS
+
+
+def test_clue_hops_counts_distinct_valid_hops(tmp_path):
+    log = tmp_path / "log.jsonl"
+    calls = [
+        {"tool": "next_clue", "arguments": {"clue": "a"}, "valid": True, "hop": 0},
+        {"tool": "next_clue", "arguments": {"clue": "a"}, "valid": True, "hop": 0},
+        {"tool": "next_clue", "arguments": {"clue": "z"}, "valid": False, "hop": None},
+        {"tool": "get_word", "arguments": {}, "valid": True},
+    ]
+    log.write_text("".join(json.dumps(one) + "\n" for one in calls))
+
+    assert run.clue_hops(log) == 1
+    assert run.clue_hops(tmp_path / "missing") == 0
+
+
+def test_every_new_test_server_hands_out_fresh_clues(tmp_path):
+    one, two = run.TestServer.new(tmp_path / "a"), run.TestServer.new(tmp_path / "b")
+
+    assert len(one.clues) == run.CLUE_HOPS + 1 and one.token == one.clues[-1]
+    assert not set(one.clues) & set(two.clues)
+    assert one.argv()[-2:] == ["--clues", ",".join(one.clues)]
 
 
 def test_every_harness_ug_can_add_an_mcp_server_to_gets_the_test_tools():
@@ -682,7 +836,7 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "one\ntwo | three"}
 
     assert run.summary([row]).splitlines()[2:] == [
-        r"| m | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
+        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
     ]
 
 
@@ -3138,7 +3292,7 @@ def test_a_blocked_prompt_summary_has_its_own_column():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "ok"}
 
     assert run.summary([row]).splitlines()[0] == (
-        "| Model | Status | Prompt | Tool call | Blocked prompt | Reason |"
+        "| Model | Status | Prompt | Tool call | Multi-turn | Blocked prompt | Reason |"
     )
 
 
