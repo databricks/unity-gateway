@@ -109,18 +109,35 @@ def _parametrize_cases(decorators: list[ast.expr], constants: dict[str, int]) ->
     return cases
 
 
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
 def _bound_names(node: ast.AST) -> Iterator[str]:
-    """Names a module-level statement binds, not counting those inside its functions or classes."""
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        yield node.name
-    elif isinstance(node, (ast.Import, ast.ImportFrom)):
-        for alias in node.names:
-            yield (alias.asname or alias.name).split(".")[0]
-    else:
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            yield node.id
-        for child in ast.iter_child_nodes(node):
-            yield from _bound_names(child)
+    """Names a statement binds in its own scope: not those inside its functions, classes, lambdas
+    or comprehensions, save what a comprehension's ``:=`` binds."""
+    # A stack, not recursion: how deep a long expression could recurse before the limit depends
+    # on the caller's stack, which differs between the planning step and pytest's hook.
+    pending: list[tuple[ast.AST, bool]] = [(node, False)]
+    while pending:
+        current, in_comprehension = pending.pop()
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield current.name
+        elif isinstance(current, (ast.Import, ast.ImportFrom)):
+            for alias in current.names:
+                yield (alias.asname or alias.name).split(".")[0]
+        elif isinstance(current, ast.NamedExpr):
+            if isinstance(current.target, ast.Name):
+                yield current.target.id
+            pending.append((current.value, in_comprehension))
+        elif not isinstance(current, ast.Lambda):
+            if (
+                isinstance(current, ast.Name)
+                and isinstance(current.ctx, ast.Store)
+                and not in_comprehension
+            ):
+                yield current.id
+            nested = in_comprehension or isinstance(current, COMPREHENSIONS)
+            pending.extend((child, nested) for child in ast.iter_child_nodes(current))
 
 
 def _literal_lengths(module: ast.Module) -> dict[str, int]:
@@ -198,7 +215,12 @@ def _fixture_params(
     # The module attribute holding each fixture: rebinding it, to anything, drops the fixture.
     holder: dict[str, str] = {}
     for node in module.body:
-        for name in set(_bound_names(node)):
+        names = set(_bound_names(node))
+        if "*" in names:
+            params.clear()
+            autouse.clear()
+            holder.clear()
+        for name in names:
             for fixture in [fixture for fixture, held in holder.items() if held == name]:
                 params.pop(fixture, None)
                 autouse.discard(fixture)
@@ -338,6 +360,9 @@ def _defined_tests(body: list[ast.stmt], scope: _Scope) -> dict[str, int]:
             tests.update(_defined_tests(node.finalbody, scope))
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             tests.update(_defined_tests(node.body, scope))
+        else:
+            for name in _bound_names(node):
+                tests[name] = 0
     return tests
 
 
@@ -350,11 +375,12 @@ def defined_tests(path: str) -> int:
     counts once, though a ``TestCase`` nested in a parametrized class is multiplied by it. Of an
     ``if`` or ``try``, it counts the path defining the most tests, even where a platform check
     picks the other. It misses cases it can't size from the source (computed lists, inherited
-    methods, fixtures from conftest or test classes, fixtures reached through other fixtures or
-    ``usefixtures``, ``pytestmark``, tests bound by import or assignment) and counts tests that
-    ``skipif`` skips on this OS; the audit's stale-weight warning asks for a measured weight either
-    way. A file that doesn't parse counts as none. Every shard parses the same source, so all
-    agree.
+    methods, fixtures from conftest, test classes or blocks, fixtures reached through other
+    fixtures or ``usefixtures``, ``pytestmark``, tests bound by import, assignment or a loop).
+    It counts tests that ``skipif`` skips on this OS, and sizes a list that a test takes before
+    it is rebound by its last binding. The audit's stale-weight warning asks for a measured weight
+    either way. A file that doesn't parse counts as none. Every shard parses the same source, so
+    all agree.
     """
     # A read error raises rather than counting as none: it could strike one shard and not the
     # others, which would then plan differently.
@@ -365,7 +391,7 @@ def defined_tests(path: str) -> int:
         constants = _literal_lengths(module)
         fixtures, autouse = _fixture_params(module, constants)
         return sum(_defined_tests(module.body, _Scope(constants, fixtures, autouse)).values())
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError):
         return 0
 
 

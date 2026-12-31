@@ -3909,7 +3909,10 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "except ImportError:\n"
         "    pass\n"
         "else:\n"
-        "    def test_with_tomllib(): pass\n",
+        "    def test_with_tomllib(): pass\n"
+        "def test_assigned_away(): pass\n"
+        "test_assigned_away = None\n"
+        "SQUARES = [CASES * CASES for CASES in range(2)]\n",
         encoding="utf-8",
     )
     # plain 1 + async 1 + three 3 + grid 4 + named 2 + fixture params 3 + TestCase 1
@@ -3918,7 +3921,8 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
     # + class parametrize overriding it 2 + a redefined test 1 + a TestCase method once 1
     # + a defaulted argument, which no fixture fills, 1 + unpacked constants 2 + 3
     # + an extended constant 3 + an unpacked empty constant 2 + a fixture redefined without
-    # params 1 + a fixture rebound to a plain function 1.
+    # params 1 + a fixture rebound to a plain function 1. A test assigned away counts none, and
+    # a comprehension's own CASES leaves the module's sized.
     assert shard.defined_tests(str(source)) == 43
     # A byte-order mark, as some Windows editors save, still parses.
     (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
@@ -3928,6 +3932,33 @@ def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tm
         "# -*- coding: latin-1 -*-\n# caf\u00e9\ndef test_one(): pass\n".encode("latin-1")
     )
     assert shard.defined_tests(str(tmp_path / "test_latin1.py")) == 1
+    starred = tmp_path / "test_star_import.py"
+    starred.write_text(
+        "import pytest\n"
+        "@pytest.fixture(params=[1, 2, 3])\n"
+        "def digits(request): return request.param\n"
+        "from string import *\n"
+        "def test_after_it(digits): pass\n",
+        encoding="utf-8",
+    )
+    # The star import rebinds the fixture to a plain string.
+    assert shard.defined_tests(str(starred)) == 1
+    long = tmp_path / "test_long_expression.py"
+    long.write_text("TOTAL = " + " + ".join(["1"] * 3000) + "\ndef test_one(): pass\n")
+
+    def count_near_the_recursion_limit():
+        frame, depth = sys._getframe(), 0
+        while frame:
+            frame, depth = frame.f_back, depth + 1
+
+        def descend(levels):
+            return descend(levels - 1) if levels else shard.defined_tests(str(long))
+
+        return descend(sys.getrecursionlimit() - depth - 50)
+
+    # The planning step and pytest's hook call this from stacks of different depths, so the
+    # count can't depend on how much of the recursion limit is left.
+    assert shard.defined_tests(str(long)) == count_near_the_recursion_limit() == 1
     autouse = tmp_path / "test_autouse.py"
     autouse.write_text(
         "import unittest\n"
