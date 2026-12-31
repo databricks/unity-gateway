@@ -6,6 +6,7 @@ import base64
 import http.client
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -175,17 +176,13 @@ if "4-digit code" in " ".join(args) and mcp.exists():
         found.loader.exec_module(font)
         width = struct.unpack(">I", png[16:20])[0]
         start = png.index(b"IDAT")
-        rows = zlib.decompress(png[start + 4 : start + 4 + struct.unpack(">I", png[start - 4 : start])[0]])
-        cell = font.SCALE
-        def ink(x, y):
-            return rows[(font.MARGIN + y * cell + cell // 2) * (width + 1) + 1 + x + cell // 2] == 0
+        lines = zlib.decompress(png[start + 4 : start + 4 + struct.unpack(">I", png[start - 4 : start])[0]])
+        tall, wide = len(font.glyph("0")), len(font.glyph("0")[0])
+        rows = [lines[y * (width + 1) + 1 : (y + 1) * (width + 1)] for y in range(font.MARGIN, font.MARGIN + tall)]
         answer = ""
-        for left in range(font.MARGIN, width - font.MARGIN, (5 + font.GAP) * cell):
-            glyph = tuple(
-                "".join("#" if ink(left + column * cell, row) else "." for column in range(5))
-                for row in range(7)
-            )
-            answer += next(digit for digit, shape in font.FONT.items() if shape == glyph)
+        for left in range(font.MARGIN, width - font.MARGIN, wide + font.GAP):
+            place = tuple(row[left : left + wide] for row in rows)
+            answer += next(digit for digit in "0123456789" if font.glyph(digit) == place)
     files = [*pathlib.Path.home().rglob("*"), *pathlib.Path.cwd().rglob("*")]
     seen = {{
         "args": args,
@@ -661,27 +658,28 @@ def read_png(png: bytes) -> tuple[int, int, bytes]:
 
 
 def read_code(png: bytes, digits: int) -> str:
-    """The digits a test server's PNG shows. Each font cell must be one solid block, so the digits
-    read back exactly as the font draws them."""
-    scale, margin, gap = tool_server.SCALE, tool_server.MARGIN, tool_server.GAP
-    width, _, pixels = read_png(png)
+    """The digits a test server's PNG shows: each digit's place must hold exactly one digit's
+    glyph, on white."""
+    margin, gap = tool_server.MARGIN, tool_server.GAP
+    width, height, pixels = read_png(png)
+    rows = [pixels[y * width : (y + 1) * width] for y in range(height)]
+    tall, wide = len(tool_server.glyph("0")), len(tool_server.glyph("0")[0])
+    assert width == digits * wide + (digits - 1) * gap + 2 * margin
+    assert height == tall + 2 * margin
     found = ""
     for index in range(digits):
-        left = margin + index * (5 + gap) * scale
-        rows = []
-        for row in range(7):
-            line = ""
-            for column in range(5):
-                block = {
-                    pixels[y * width + x]
-                    for y in range(margin + row * scale, margin + (row + 1) * scale)
-                    for x in range(left + column * scale, left + (column + 1) * scale)
-                }
-                assert len(block) == 1, "a font cell isn't one solid block"
-                line += "#" if block == {0} else "."
-            rows.append(line)
-        [digit] = [digit for digit, glyph in tool_server.FONT.items() if tuple(rows) == glyph]
+        left = margin + index * (wide + gap)
+        place = tuple(row[left : left + wide] for row in rows[margin : margin + tall])
+        [digit] = [digit for digit in "0123456789" if tool_server.glyph(digit) == place]
         found += digit
+    # Everything outside the digits is paper.
+    inked = {margin + index * (wide + gap) + x for index in range(digits) for x in range(wide)}
+    assert all(
+        rows[y][x] == 255
+        for y in range(height)
+        for x in range(width)
+        if x not in inked or not margin <= y < margin + tall
+    )
     return found
 
 
@@ -703,6 +701,18 @@ def test_the_masked_picture_hides_its_key():
     # and that key would unmask the whole file.
     guess = bytes(byte ^ other for byte, other in zip(masked[:16], png[:16], strict=True))
     assert bytes(byte ^ guess[index % 16] for index, byte in enumerate(masked)) != png
+
+
+def test_no_two_digits_look_alike():
+    def ink(digit):
+        return {
+            spot for spot, shade in enumerate(b"".join(tool_server.glyph(digit))) if shade < 128
+        }
+
+    # A digit drawn too close to another, say a 6 whose loop closes like a 0, would be misread by
+    # any model, so each pair differs in a good share of its ink.
+    for one, other in itertools.combinations("0123456789", 2):
+        assert len(ink(one) ^ ink(other)) > 0.3 * min(len(ink(one)), len(ink(other))), (one, other)
 
 
 def test_the_test_server_lists_and_answers_get_image(tmp_path):

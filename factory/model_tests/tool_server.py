@@ -19,9 +19,12 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import functools
 import hashlib
 import importlib
+import itertools
 import json
+import math
 import struct
 import sys
 import zlib
@@ -78,44 +81,92 @@ TOOLS = [
         "annotations": READ_ONLY,
     },
 ]
-# A 5x7 bitmap font for the digits, drawn large and black on white so a vision model can read it.
-FONT = {
-    "0": (".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
-    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
-    "2": (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
-    "3": ("#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."),
-    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
-    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
-    "6": ("..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."),
-    "7": ("#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."),
-    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
-    "9": (".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."),
+
+
+def _ellipse(x: float, y: float, across: float, down: float) -> list[tuple[float, float]]:
+    """A closed stroke around the centre ``x``, ``y`` with the given half-width and half-height."""
+    turns = [2 * math.pi * step / 28 for step in range(29)]
+    return [(x + across * math.cos(turn), y + down * math.sin(turn)) for turn in turns]
+
+
+# Each digit as strokes in a box 1 wide and 1.6 tall, y pointing down. GPT models misread a blocky
+# pixel font drawn large, nearly every time, but read smooth anti-aliased strokes like these.
+_SIX = [
+    (0.82, 0.12), (0.55, 0.04), (0.28, 0.2), (0.12, 0.6), (0.1, 1.1), (0.22, 1.45), (0.5, 1.56),
+    (0.78, 1.45), (0.9, 1.15), (0.82, 0.88), (0.55, 0.76), (0.3, 0.8), (0.12, 1.0),
+]  # fmt: skip
+STROKES: dict[str, list[list[tuple[float, float]]]] = {
+    "0": [_ellipse(0.5, 0.8, 0.4, 0.74)],
+    "1": [[(0.22, 0.32), (0.55, 0.05), (0.55, 1.55)], [(0.22, 1.55), (0.88, 1.55)]],
+    "2": [
+        [(0.12, 0.4), (0.25, 0.12), (0.5, 0.04), (0.76, 0.12), (0.88, 0.38), (0.8, 0.7)]
+        + [(0.12, 1.55), (0.9, 1.55)]
+    ],
+    "3": [
+        [(0.12, 0.2), (0.35, 0.05), (0.65, 0.05), (0.84, 0.22), (0.84, 0.55), (0.62, 0.74)]
+        + [(0.4, 0.74)],
+        [(0.62, 0.74), (0.88, 0.95), (0.88, 1.35), (0.65, 1.55), (0.35, 1.55), (0.1, 1.4)],
+    ],
+    "4": [[(0.7, 1.56), (0.7, 0.04), (0.08, 1.1), (0.94, 1.1)]],
+    "5": [
+        [(0.86, 0.05), (0.18, 0.05), (0.14, 0.72), (0.45, 0.62), (0.74, 0.68), (0.9, 0.95)]
+        + [(0.88, 1.32), (0.65, 1.55), (0.35, 1.55), (0.1, 1.4)]
+    ],
+    "6": [_SIX],
+    "7": [[(0.1, 0.05), (0.9, 0.05), (0.38, 1.56)]],
+    "8": [_ellipse(0.5, 0.41, 0.34, 0.36), _ellipse(0.5, 1.16, 0.41, 0.4)],
+    "9": [[(1 - x, 1.6 - y) for x, y in _SIX]],
 }
-SCALE = 16  # Pixels per font cell.
-GAP = 2  # Font cells between two digits.
-MARGIN = 64  # White pixels around the digits.
+DIGIT_HEIGHT = 120  # Pixels from a digit's top to its foot.
+GAP = 42  # White pixels between two digits.
+MARGIN = 60  # White pixels around the digits.
+
+
+@functools.cache
+def glyph(digit: str) -> tuple[bytes, ...]:
+    """One digit's grayscale rows, 0 for ink and 255 for paper, with soft edges, padded so the
+    stroke's round ends fit."""
+    unit = DIGIT_HEIGHT / 1.6
+    pad = round(DIGIT_HEIGHT * 0.08)
+    half = DIGIT_HEIGHT * 0.06  # Half the stroke's width.
+    width, height = round(unit) + 2 * pad, DIGIT_HEIGHT + 2 * pad
+    distance = [math.inf] * (width * height)
+    for line in STROKES[digit]:
+        for (x1, y1), (x2, y2) in itertools.pairwise(line):
+            ax, ay, bx, by = (x1 * unit + pad, y1 * unit + pad, x2 * unit + pad, y2 * unit + pad)
+            dx, dy = bx - ax, by - ay
+            length = dx * dx + dy * dy
+            if not length:
+                continue
+            # Only pixels within a stroke's reach of the segment can be inked by it.
+            for y in range(
+                max(0, int(min(ay, by) - half - 1)), min(height, int(max(ay, by) + half + 2))
+            ):
+                for x in range(
+                    max(0, int(min(ax, bx) - half - 1)), min(width, int(max(ax, bx) + half + 2))
+                ):
+                    px, py = x + 0.5 - ax, y + 0.5 - ay
+                    along = max(0.0, min(1.0, (px * dx + py * dy) / length))
+                    near = math.hypot(px - along * dx, py - along * dy)
+                    distance[y * width + x] = min(distance[y * width + x], near)
+    shade = [round(255 * max(0.0, min(1.0, near - half + 0.5))) for near in distance]
+    return tuple(bytes(shade[y * width : (y + 1) * width]) for y in range(height))
 
 
 def image_png(code: str) -> bytes:
-    """A PNG of the digits in ``code``, drawn from FONT with the standard library."""
-    glyph_width, glyph_height = len(FONT["0"][0]), len(FONT["0"])
-    width = (len(code) * (glyph_width + GAP) - GAP) * SCALE + 2 * MARGIN
-    height = glyph_height * SCALE + 2 * MARGIN
-    pixels = bytearray(b"\xff" * (width * height))
-    for index, digit in enumerate(code):
-        left = MARGIN + index * (glyph_width + GAP) * SCALE
-        for row, bits in enumerate(FONT[digit]):
-            for column, bit in enumerate(bits):
-                if bit != "#":
-                    continue
-                for y in range(MARGIN + row * SCALE, MARGIN + (row + 1) * SCALE):
-                    start = y * width + left + column * SCALE
-                    pixels[start : start + SCALE] = bytes(SCALE)
+    """A PNG of the digits in ``code``, at least one, black on white, drawn with the standard
+    library."""
+    glyphs = [glyph(digit) for digit in code]
+    rows = len(glyphs[0])
+    line = len(code) * len(glyphs[0][0]) + (len(code) - 1) * GAP + 2 * MARGIN
+    blank = b"\xff" * line
+    scanlines = [blank] * MARGIN
+    for row in range(rows):
+        inked = (b"\xff" * GAP).join(shape[row] for shape in glyphs)
+        scanlines.append(b"\xff" * MARGIN + inked + b"\xff" * MARGIN)
+    scanlines += [blank] * MARGIN
     # Each scanline starts with its filter type, 0 for none.
-    scanlines = b"".join(
-        b"\x00" + bytes(pixels[y * width : (y + 1) * width]) for y in range(height)
-    )
-    return _png_file(width, height, scanlines)
+    return _png_file(line, len(scanlines), b"".join(b"\x00" + one for one in scanlines))
 
 
 def _png_file(width: int, height: int, scanlines: bytes) -> bytes:
