@@ -4407,3 +4407,61 @@ not a universal format claim. Synthetic canonical component coverage validates
 this policy; no native acceptance is established. Entire reports and serialized
 bytes for omitted/explicit `key-v1`, `member-v1`, `getter-v1`, `tail-v1`, `span-v1`
 and `pair-v1` must remain exact, with no new lexer work in those modes.
+
+
+### Conditional candidate entry prefix (`file-v1`)
+
+The native observer explicitly selects `file-v1`. It reuses the complete local
+HEAD/prefix/JS-subset/table proof, then derives a conditional candidate from the
+fresh value token. Only nonempty lowercase ASCII hex through 128 bytes is
+supported. Owner paths must pass a bounded ASCII segment check. The accepted
+`../` import literal and the ASAR-relative directory model remain explicit
+conditional premises: the current import site, runtime URL namespace, outer
+JavaScript scope, getter identity, binding and readiness are not established.
+No opaque value or application hash is hardcoded; unsupported forms refuse.
+
+This mode adds mapped-value inspection, bounded string construction and two
+metadata lookup passes. Before constructing a candidate or entering either new
+entry lookup loop, it obtains `J = len(validated_packed_js_entries)` without a
+counting pass and computes prospective ASCII path length `P`. Existing limits
+`J <= 262144` and `P <= 4096` remain. The report-wide comparison-work reservation
+is `W = J * (P + 2)`, capped at 8,388,608 abstract units. It bounds full path
+comparison work plus both endpoint comparisons per entry. These units are not
+CPU instructions, wall time, RSS, memory bytes or source-byte checks. An unfunded
+preflight constructs no path, visits no metadata entries and reads no context;
+already spent proof, value and owner checks remain reported.
+
+A funded preflight reserves all `W` before concatenation and never refunds it,
+even when the candidate is missing or later ambiguous. Prospective inputs,
+reservations and actual visits/comparisons have separate counters. Root remaining
+budget is mirrored into source captures without duplicating source reservations.
+The first complete pass requires one exact full path; the second requires one
+logical packed-JS owner of its physical range. Aliases, missing/excluded entries,
+empty entries or any target range outside the existing mapped prefix refuse.
+There is no directory listing, extra open/map/ASAR parse, target import or fallback.
+
+Only then does the original shared read site fund one contiguous candidate-entry
+prefix through 32 KiB, clipped to that entry. It uses one strict UTF-8 attempt,
+16 records and 16 physical contexts per source, 256 per report. There is no earlier
+key window, retry, second focus, redistribution or reopening. The pair-only
+17-context exception stays exclusive to `pair-v1`; the entry-prefix budget and
+old two-stage runtime counter keep their meanings. Later global ambiguity removes
+only the new context and provenance while retaining spent work and reservations.
+
+The new root/source capture has 155 fields, including 11 candidate limits. A file
+observation has 59 metadata fields plus its context. It uses `table_owner_entry`
+and `candidate_entry`, with explicit context/provenance roles; key, HEAD and table
+coordinates always describe the owner. Literal containment and candidate-prefix
+truncation are reported honestly. All legacy binding flags stay false and status
+unresolved: this observes a lexical conditional candidate, not actual mapping,
+filename execution, target-branch selection or native acceptance.
+
+Reference: cached immutable Rspack `9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8`,
+`get_chunk_filename.rs` 371–401 and 460–485, `utils.rs` 167–218, and
+`module_chunk_loading_with_loading.ejs`. The reference currently hoists maps and
+supports other forms; the pinned compiler/options are unknown. The supported
+subset is grounded in the accepted literal shapes and refuses other syntax.
+Synthetic canonical coverage validates the new resource and observation contract.
+Entire reports and serialized bytes for omitted/explicit `key-v1`, `member-v1`,
+`getter-v1`, `tail-v1`, `span-v1`, `pair-v1` and `map-v1` remain exact, with no new
+file-stage work or fields in those modes.

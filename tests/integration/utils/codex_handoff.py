@@ -53,6 +53,8 @@ _PLUGIN_RUNTIME_GETTER_LOOKUP = re.compile(rb"\}\)\[e\]")
 _PLUGIN_RUNTIME_CSS_CONTINUATION = b'+".css"'
 _PLUGIN_RUNTIME_PAIR_SEGMENT_LIMIT = 16 * 1024
 _PLUGIN_RUNTIME_JS_CONTINUATION = b'+".js"'
+_PLUGIN_RUNTIME_FILE_WORK_LIMIT = 8_388_608
+_PLUGIN_RUNTIME_FILE_PARTS = ("assets/async/", "525659", ".", ".js")
 
 
 def _plugin_runtime_symbol_capture() -> dict:
@@ -604,6 +606,11 @@ def _plugin_runtime_key_state() -> dict:
 
 
 def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
+    if policy == "file-v1":
+        return (
+            "runtime_symbol_key_getter_file_capture",
+            "runtime_symbol_key_getter_file_observations",
+        )
     if policy == "map-v1":
         return "runtime_symbol_key_getter_map_capture", "runtime_symbol_key_getter_map_observations"
     if policy == "pair-v1":
@@ -629,6 +636,15 @@ def _plugin_runtime_context_fields(policy: str) -> tuple[str, str]:
 
 def _plugin_runtime_context_capture(policy: str) -> dict:
     capture = _plugin_runtime_key_capture()
+    if policy == "file-v1":
+        capture.update(
+            context_focus="file-v1",
+            **_plugin_runtime_getter_capture(),
+            **_plugin_runtime_tail_capture(),
+            **_plugin_runtime_other_span_capture(),
+            **_plugin_runtime_map_capture(),
+            **_plugin_runtime_file_capture(),
+        )
     if policy == "map-v1":
         capture.update(
             context_focus="map-v1",
@@ -936,6 +952,399 @@ def _plugin_runtime_other_span_capture() -> dict:
     }
 
 
+def _plugin_runtime_file_capture() -> dict:
+    return {
+        "candidate_query_kind": "conditional_literal_import_map_file_v1",
+        "candidate_path_basis": "conditional_ASAR_relative_directory_model_plus_accepted_parent_import_and_verified_getter_literals",
+        "candidate_import_prefix": "../",
+        "candidate_import_site_reverified": False,
+        "candidate_limits": {
+            "value_body_bytes": 128,
+            "owner_path_utf8_bytes": 4096,
+            "candidate_path_utf8_bytes": 4096,
+            "packed_js_entry_bound": 262144,
+            "metadata_pass_limit": 2,
+            "context_bytes": 32768,
+            "context_read_attempt_limit": 1,
+            "value_class_checks_per_byte": 4,
+            "owner_class_checks_per_codepoint": 12,
+            "construction_work_factor": 8,
+            "metadata_comparison_work_units_report": _PLUGIN_RUNTIME_FILE_WORK_LIMIT,
+        },
+        "table_owner_entry": None,
+        "candidate_value_validation_performed": False,
+        "candidate_value_valid": None,
+        "candidate_value_body_bytes": None,
+        "candidate_value_source_bytes_loaded": 0,
+        "candidate_value_byte_checks": 0,
+        "owner_path_validation_performed": False,
+        "owner_path_codepoints_checked": 0,
+        "owner_path_character_checks": 0,
+        "candidate_path_constructed": False,
+        "candidate_path_utf8_bytes": None,
+        "candidate_string_work_upper_bound": 0,
+        "candidate_lookup_performed": False,
+        "candidate_lookup_complete": None,
+        "candidate_index_entries_seen": 0,
+        "candidate_path_comparisons": 0,
+        "candidate_path_comparison_codepoint_upper_bound": 0,
+        "candidate_path_match_count": None,
+        "candidate_physical_match_count": None,
+        "candidate_owner_lookup_performed": False,
+        "candidate_owner_lookup_complete": None,
+        "candidate_owner_entries_seen": 0,
+        "candidate_range_comparisons": 0,
+        "candidate_logical_owner_count": None,
+        "candidate_entry": None,
+        "candidate_full_range_mapped": None,
+        "candidate_context_selection": "entry_start",
+        "candidate_context_truncated": None,
+        "candidate_association_status": "lexically_conditional_unresolved",
+        "candidate_failure_kind": None,
+        "candidate_provenance_discarded": False,
+        "context_entry_role": "candidate_entry",
+        "provenance_entry_role": "table_owner_entry",
+        "candidate_metadata_preflight_performed": False,
+        "candidate_metadata_preflight_count": 0,
+        "candidate_metadata_prospective_entry_count": None,
+        "candidate_metadata_prospective_path_codepoints": None,
+        "candidate_metadata_prospective_work_units": None,
+        "candidate_metadata_work_cap_fits": None,
+        "candidate_metadata_work_cap_units": _PLUGIN_RUNTIME_FILE_WORK_LIMIT,
+        "candidate_metadata_work_reserved_units": 0,
+        "candidate_metadata_work_remaining_units": _PLUGIN_RUNTIME_FILE_WORK_LIMIT,
+        "candidate_metadata_work_actual_counter_upper_bound_units": 0,
+    }
+
+
+def _plugin_runtime_file_reserve(work: int, state: dict) -> bool:
+    reserved = state.get("file_metadata_reserved_units", 0)
+    if not 0 <= work <= _PLUGIN_RUNTIME_FILE_WORK_LIMIT - reserved:
+        return False
+    state["file_metadata_reserved_units"] = reserved + work
+    return True
+
+
+def _plugin_runtime_file_fail(capture: dict, reason: str) -> None:
+    capture.update(reason=reason, candidate_failure_kind=reason)
+
+
+def _plugin_runtime_file_identity(entry: tuple) -> dict:
+    name, start, end = entry
+    return {"status": "packed_js", "relative_path": name, "offset": start, "size": end - start}
+
+
+def _plugin_runtime_file_prepare(
+    data: bytes | mmap.mmap, entries: list | None, owner: tuple, capture: dict, state: dict
+) -> tuple | None:
+    if state.get("file_stage_attempted"):
+        _plugin_runtime_file_fail(capture, "candidate_metadata_lookup_incomplete")
+        return None
+    state["file_stage_attempted"] = True
+    if entries is None:
+        _plugin_runtime_file_fail(capture, "candidate_index_unavailable")
+        return None
+    limits = capture["candidate_limits"]
+    name, owner_start, owner_end = owner
+    capture["owner_path_validation_performed"] = True
+    if not name or len(name) > limits["owner_path_utf8_bytes"]:
+        _plugin_runtime_file_fail(capture, "candidate_owner_path_unsupported")
+        return None
+    capture["candidate_string_work_upper_bound"] = 8 * (len(name) + 32)
+    segment_length = 0
+    segment_dots = True
+    for char in name:
+        code = ord(char)
+        capture["owner_path_codepoints_checked"] += 1
+        digit_low, digit_high = 48 <= code, code <= 57
+        lower_low, lower_high = 97 <= code, code <= 122
+        upper_low, upper_high = 65 <= code, code <= 90
+        punctuation = (code == 46, code == 95, code == 45, code == 47)
+        capture["owner_path_character_checks"] += 10
+        if not (
+            (digit_low and digit_high)
+            or (lower_low and lower_high)
+            or (upper_low and upper_high)
+            or any(punctuation)
+        ):
+            _plugin_runtime_file_fail(capture, "candidate_owner_path_unsupported")
+            return None
+        slash = code == 47
+        capture["owner_path_character_checks"] += 1
+        if slash:
+            if not segment_length or segment_dots and segment_length <= 2:
+                _plugin_runtime_file_fail(capture, "candidate_owner_path_unsupported")
+                return None
+            segment_length, segment_dots = 0, True
+        else:
+            segment_length += 1
+            if segment_dots:
+                segment_dots = code == 46
+                capture["owner_path_character_checks"] += 1
+    if not segment_length or segment_dots and segment_length <= 2:
+        _plugin_runtime_file_fail(capture, "candidate_owner_path_unsupported")
+        return None
+    last_slash = name.rfind("/")
+    if last_slash < 0:
+        _plugin_runtime_file_fail(capture, "candidate_relative_base_outside_archive")
+        return None
+    base_end = name.rfind("/", 0, last_slash) + 1
+    value_start = capture["inline_table_target_value_span_start"]
+    value_end = capture["inline_table_target_value_span_end"]
+    if (
+        not owner_start
+        <= capture["inline_table_span_start"]
+        <= value_start
+        < value_end
+        <= capture["inline_table_span_end"]
+        <= owner_end
+        <= len(data)
+    ):
+        _plugin_runtime_file_fail(capture, "candidate_value_bounds")
+        return None
+    body_length = value_end - value_start - 2
+    capture["candidate_value_body_bytes"] = body_length
+    if not 1 <= body_length <= limits["value_body_bytes"]:
+        capture["candidate_value_valid"] = False
+        _plugin_runtime_file_fail(capture, "candidate_value_length")
+        return None
+    capture["candidate_string_work_upper_bound"] = 8 * (len(name) + body_length + 32)
+    capture["candidate_value_validation_performed"] = True
+    body = bytearray()
+    for offset in range(value_start + 1, value_end - 1):
+        code = data[offset]
+        capture["candidate_value_source_bytes_loaded"] += 1
+        digit_low, digit_high = 48 <= code, code <= 57
+        hex_low, hex_high = 97 <= code, code <= 102
+        capture["candidate_value_byte_checks"] += 4
+        if not ((digit_low and digit_high) or (hex_low and hex_high)):
+            capture["candidate_value_valid"] = False
+            _plugin_runtime_file_fail(capture, "candidate_value_unsupported")
+            return None
+        body.append(code)
+    capture["candidate_value_valid"] = True
+    literal_prefix, target_id, separator, suffix = _PLUGIN_RUNTIME_FILE_PARTS
+    path_length = (
+        base_end + len(literal_prefix) + len(target_id) + len(separator) + body_length + len(suffix)
+    )
+    capture["candidate_metadata_prospective_path_codepoints"] = path_length
+    if path_length > limits["candidate_path_utf8_bytes"]:
+        _plugin_runtime_file_fail(capture, "candidate_path_limit")
+        return None
+    entry_count = len(entries)
+    capture["candidate_metadata_prospective_entry_count"] = entry_count
+    if entry_count > limits["packed_js_entry_bound"]:
+        _plugin_runtime_file_fail(capture, "candidate_metadata_lookup_incomplete")
+        return None
+    work = entry_count * (path_length + 2)
+    capture.update(
+        candidate_metadata_preflight_performed=True,
+        candidate_metadata_preflight_count=1,
+        candidate_metadata_prospective_work_units=work,
+    )
+    funded = _plugin_runtime_file_reserve(work, state)
+    capture.update(
+        candidate_metadata_work_cap_fits=funded,
+        candidate_metadata_work_reserved_units=work if funded else 0,
+        candidate_metadata_work_remaining_units=_PLUGIN_RUNTIME_FILE_WORK_LIMIT
+        - state.get("file_metadata_reserved_units", 0),
+    )
+    if not funded:
+        _plugin_runtime_file_fail(capture, "candidate_metadata_work_limit")
+        return None
+    candidate_path = (
+        name[:base_end] + literal_prefix + target_id + separator + body.decode("ascii") + suffix
+    )
+    capture.update(
+        table_owner_entry=_plugin_runtime_file_identity(owner),
+        candidate_path_constructed=True,
+        candidate_path_utf8_bytes=len(candidate_path),
+        candidate_string_work_upper_bound=8 * (len(name) + path_length + body_length + 32),
+        candidate_lookup_performed=True,
+    )
+    count = 0
+    candidate = None
+    for entry in entries:
+        capture["candidate_index_entries_seen"] += 1
+        capture["candidate_path_comparisons"] += 1
+        capture["candidate_path_comparison_codepoint_upper_bound"] += path_length
+        capture["candidate_metadata_work_actual_counter_upper_bound_units"] += path_length
+        if entry[0] == candidate_path:
+            count += 1
+            candidate = entry if count == 1 else None
+    capture.update(
+        candidate_lookup_complete=True,
+        candidate_path_match_count=count,
+        candidate_physical_match_count=0 if not count else 1 if count == 1 else None,
+    )
+    if count != 1:
+        _plugin_runtime_file_fail(
+            capture,
+            "candidate_path_ambiguous"
+            if count
+            else "candidate_path_absent_in_validated_packed_js_entries",
+        )
+        return None
+    _, start, end = candidate
+    capture["candidate_owner_lookup_performed"] = True
+    owners = 0
+    for entry in entries:
+        capture["candidate_owner_entries_seen"] += 1
+        same_start, same_end = entry[1] == start, entry[2] == end
+        capture["candidate_range_comparisons"] += 2
+        capture["candidate_metadata_work_actual_counter_upper_bound_units"] += 2
+        if same_start and same_end:
+            owners += 1
+    capture.update(candidate_owner_lookup_complete=True, candidate_logical_owner_count=owners)
+    if owners != 1:
+        _plugin_runtime_file_fail(capture, "candidate_entry_range_ambiguous")
+        return None
+    fits = 0 <= start <= end <= len(data)
+    capture.update(
+        candidate_entry=_plugin_runtime_file_identity(candidate), candidate_full_range_mapped=fits
+    )
+    if start == end:
+        _plugin_runtime_file_fail(capture, "candidate_entry_empty")
+        return None
+    if not fits:
+        _plugin_runtime_file_fail(capture, "candidate_entry_outside_mapped_prefix")
+        return None
+    capture["candidate_context_truncated"] = end - start > _PLUGIN_RUNTIME_CONTEXT_LIMIT
+    return candidate
+
+
+def _plugin_runtime_file_observation(
+    observation: dict, capture: dict, start: int, end: int
+) -> dict:
+    observation.pop("entry")
+    observation.update(
+        reference_kind="public_conditional_inline_map_candidate_entry_start",
+        context_truncated=capture["candidate_context_truncated"],
+        key_span_in_context=start <= capture["key_span_start"] and capture["key_span_end"] <= end,
+        target_value_in_context=start <= capture["inline_table_target_value_span_start"]
+        and capture["inline_table_target_value_span_end"] <= end,
+        getter_candidate_in_context=start <= capture["getter_candidate_span_start"]
+        and capture["getter_candidate_span_end"] <= end,
+        inline_table_span_in_context=start <= capture["inline_table_span_start"]
+        and capture["inline_table_span_end"] <= end,
+        js_shape_span_in_context=start <= capture["js_shape_span_start"]
+        and capture["js_shape_span_end"] <= end,
+    )
+    for field in (
+        "table_owner_entry",
+        "candidate_entry",
+        "context_entry_role",
+        "provenance_entry_role",
+        "candidate_path_basis",
+        "candidate_import_prefix",
+        "candidate_import_site_reverified",
+        "candidate_association_status",
+        "getter_candidate_span_start",
+        "getter_candidate_span_end",
+        "prefix_span_start",
+        "prefix_span_end",
+        "js_shape_span_start",
+        "js_shape_span_end",
+        "inline_table_grammar",
+        "inline_table_span_start",
+        "inline_table_span_end",
+        "inline_table_span_bytes",
+        "inline_table_target_property_count",
+        "inline_table_target_key_span_start",
+        "inline_table_target_key_span_end",
+        "inline_table_target_value_span_start",
+        "inline_table_target_value_span_end",
+        "inline_table_target_span_matches_existing",
+        "inline_table_local_association_proven",
+        "candidate_logical_owner_count",
+        "candidate_physical_match_count",
+        "candidate_full_range_mapped",
+        "candidate_metadata_prospective_entry_count",
+        "candidate_metadata_prospective_path_codepoints",
+        "candidate_metadata_prospective_work_units",
+        "candidate_metadata_work_cap_units",
+        "candidate_metadata_work_cap_fits",
+        "candidate_metadata_work_reserved_units",
+        "candidate_metadata_work_actual_counter_upper_bound_units",
+    ):
+        observation[field] = capture[field]
+    return observation
+
+
+def _plugin_runtime_file_summary(report: dict, state: dict, capture: dict) -> None:
+    _plugin_runtime_map_summary(
+        report,
+        state,
+        capture,
+        capture_key="runtime_symbol_key_getter_file_capture",
+        observations_key="runtime_symbol_key_getter_file_observations",
+    )
+    sources = [s["runtime_symbol_key_getter_file_capture"] for s in report["sources"]]
+    remaining = _PLUGIN_RUNTIME_FILE_WORK_LIMIT - state.get("file_metadata_reserved_units", 0)
+    capture["candidate_metadata_work_remaining_units"] = remaining
+    for source in sources:
+        source["candidate_metadata_work_remaining_units"] = remaining
+    for field in (
+        "candidate_value_source_bytes_loaded",
+        "candidate_value_byte_checks",
+        "owner_path_codepoints_checked",
+        "owner_path_character_checks",
+        "candidate_string_work_upper_bound",
+        "candidate_index_entries_seen",
+        "candidate_path_comparisons",
+        "candidate_path_comparison_codepoint_upper_bound",
+        "candidate_owner_entries_seen",
+        "candidate_range_comparisons",
+        "candidate_metadata_preflight_count",
+        "candidate_metadata_work_reserved_units",
+        "candidate_metadata_work_actual_counter_upper_bound_units",
+    ):
+        capture[field] = sum(s[field] for s in sources)
+    for field in (
+        "candidate_value_validation_performed",
+        "owner_path_validation_performed",
+        "candidate_path_constructed",
+        "candidate_lookup_performed",
+        "candidate_owner_lookup_performed",
+        "candidate_provenance_discarded",
+        "candidate_metadata_preflight_performed",
+    ):
+        capture[field] = any(s[field] for s in sources)
+    reached = [
+        s
+        for s in sources
+        if s["owner_path_validation_performed"] or s["candidate_metadata_preflight_performed"]
+    ]
+    if len(reached) == 1:
+        for field in (
+            "candidate_value_valid",
+            "candidate_value_body_bytes",
+            "candidate_path_utf8_bytes",
+            "candidate_lookup_complete",
+            "candidate_path_match_count",
+            "candidate_physical_match_count",
+            "candidate_owner_lookup_complete",
+            "candidate_logical_owner_count",
+            "candidate_failure_kind",
+            "candidate_metadata_prospective_entry_count",
+            "candidate_metadata_prospective_path_codepoints",
+            "candidate_metadata_prospective_work_units",
+            "candidate_metadata_work_cap_fits",
+        ):
+            capture[field] = reached[0][field]
+    previous = state["candidate_source"]
+    if previous is not None:
+        candidate = previous["runtime_symbol_key_getter_file_capture"]
+        for field in (
+            "table_owner_entry",
+            "candidate_entry",
+            "candidate_full_range_mapped",
+            "candidate_context_truncated",
+            "candidate_failure_kind",
+        ):
+            capture[field] = candidate[field]
+
+
 def _plugin_runtime_map_capture() -> dict:
     return {
         "js_shape_query_kind": "exact_existing_OTHER_e_index_plus_doublequoted_dot_js_v1",
@@ -1230,7 +1639,12 @@ def _plugin_runtime_inline_table_probe(data: bytes | mmap.mmap, capture: dict) -
     )
 
 
-def _plugin_runtime_map_accounting(source: dict) -> None:
+def _plugin_runtime_map_accounting(
+    source: dict,
+    *,
+    capture_key: str = "runtime_symbol_key_getter_map_capture",
+    observations_key: str = "runtime_symbol_key_getter_map_observations",
+) -> None:
     records = sum(
         len(source[key])
         for key in (
@@ -1240,19 +1654,28 @@ def _plugin_runtime_map_accounting(source: dict) -> None:
             "entry_prefix_observations",
             "runtime_symbol_observations",
             "runtime_symbol_member_observations",
-            "runtime_symbol_key_getter_map_observations",
+            observations_key,
         )
     )
-    source["runtime_symbol_key_getter_map_capture"].update(
+    source[capture_key].update(
         combined_records_exported=records, combined_context_segments_exported=records
     )
 
 
-def _plugin_runtime_map_summary(report: dict, state: dict, capture: dict) -> None:
+def _plugin_runtime_map_summary(
+    report: dict,
+    state: dict,
+    capture: dict,
+    *,
+    capture_key: str = "runtime_symbol_key_getter_map_capture",
+    observations_key: str = "runtime_symbol_key_getter_map_observations",
+) -> None:
     sources = report["sources"]
     for source in sources:
-        _plugin_runtime_map_accounting(source)
-    actual = [source["runtime_symbol_key_getter_map_capture"] for source in sources]
+        _plugin_runtime_map_accounting(
+            source, capture_key=capture_key, observations_key=observations_key
+        )
+    actual = [source[capture_key] for source in sources]
     for stage in ("js_shape_classification", "inline_table_scan"):
         capture[stage + "_performed"] = any(c[stage + "_performed"] for c in actual)
     for field in (
@@ -1278,7 +1701,7 @@ def _plugin_runtime_map_summary(report: dict, state: dict, capture: dict) -> Non
             capture[field] = all(c[field] for c in parsed)
     previous = state["candidate_source"]
     if previous is not None:
-        candidate = previous["runtime_symbol_key_getter_map_capture"]
+        candidate = previous[capture_key]
         for field in (
             "js_shape_span_start",
             "js_shape_span_end",
@@ -1547,11 +1970,18 @@ def _plugin_runtime_key_discard(
             truncated=True,
             reason=reason,
         )
-        if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1", "map-v1"):
+        if runtime_context_policy in (
+            "getter-v1",
+            "tail-v1",
+            "span-v1",
+            "pair-v1",
+            "map-v1",
+            "file-v1",
+        ):
             previous[capture_key].update(
                 getter_candidate_span_start=None, getter_candidate_span_end=None
             )
-        if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1"):
+        if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1", "file-v1"):
             previous[capture_key].update(
                 prefix_span_start=None,
                 prefix_span_end=None,
@@ -1559,7 +1989,7 @@ def _plugin_runtime_key_discard(
                 lookup_candidate_span_end=None,
                 key_span_between_opener_and_lookup=None,
             )
-        if runtime_context_policy in ("span-v1", "pair-v1", "map-v1"):
+        if runtime_context_policy in ("span-v1", "pair-v1", "map-v1", "file-v1"):
             previous[capture_key].update(
                 lookup_other_span_start=None,
                 lookup_other_span_end=None,
@@ -1567,7 +1997,7 @@ def _plugin_runtime_key_discard(
                 lookup_other_span_within_limit=None,
                 key_span_before_other_span=None,
             )
-        if runtime_context_policy == "map-v1":
+        if runtime_context_policy in ("map-v1", "file-v1"):
             previous[capture_key].update(
                 inline_table_local_association_proven=False,
                 inline_table_target_span_matches_existing=None,
@@ -1585,6 +2015,14 @@ def _plugin_runtime_key_discard(
                 "inline_table_failure_offset",
             ):
                 previous[capture_key][field] = None
+        if runtime_context_policy == "file-v1":
+            previous[capture_key].update(
+                table_owner_entry=None,
+                candidate_entry=None,
+                candidate_full_range_mapped=None,
+                candidate_context_truncated=None,
+                candidate_provenance_discarded=True,
+            )
         if runtime_context_policy == "pair-v1":
             previous[capture_key].update(
                 pair_eligible=False, pair_captured_segment_count=0, pair_context_gap_bytes=None
@@ -1681,6 +2119,7 @@ def _plugin_runtime_key_observe(
         "span-v1",
         "pair-v1",
         "map-v1",
+        "file-v1",
     ):
         focus_start, focus_end = member_start, member_end
         span = focus_end - focus_start
@@ -1701,7 +2140,14 @@ def _plugin_runtime_key_observe(
         capture.update(reason="observation_budget", budget_omitted=True)
         return
     name, entry_start, entry_end = entry
-    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1", "map-v1"):
+    if runtime_context_policy in (
+        "getter-v1",
+        "tail-v1",
+        "span-v1",
+        "pair-v1",
+        "map-v1",
+        "file-v1",
+    ):
         capture.update(_plugin_runtime_getter_probe(data, entry_start, entry_end))
         if capture["getter_candidate_span_start"] is None:
             return
@@ -1735,7 +2181,7 @@ def _plugin_runtime_key_observe(
         if capture["lookup_other_span_complete"]:
             _plugin_runtime_pair_observe(data, entry, slots, source, state)
         return
-    if runtime_context_policy == "map-v1":
+    if runtime_context_policy in ("map-v1", "file-v1"):
         capture.update(
             _plugin_runtime_tail_probe(
                 data,
@@ -1762,11 +2208,21 @@ def _plugin_runtime_key_observe(
             return
         focus_start, focus_end = key_start, key_end
         span = focus_end - focus_start
+    if runtime_context_policy == "file-v1":
+        file_entry = _plugin_runtime_file_prepare(
+            data, index.get("validated_entries"), entry, capture, state
+        )
+        if file_entry is None:
+            return
     remaining = _PLUGIN_RUNTIME_CONTEXT_LIMIT - span
     before = min(_PLUGIN_CONTEXT_SIDE, remaining // 2)
     after = min(_PLUGIN_CONTEXT_SIDE, remaining - before)
     start = max(entry_start, focus_start - before)
     end = min(entry_end, len(data), focus_end + after)
+    if runtime_context_policy == "file-v1":
+        start = file_entry[1]
+        end = min(file_entry[2], start + _PLUGIN_RUNTIME_CONTEXT_LIMIT)
+        capture["runtime_context_read_attempts"] += 1
     if runtime_context_policy == "map-v1":
         if (
             not start
@@ -1893,6 +2349,8 @@ def _plugin_runtime_key_observe(
             key_span_before_other_span=capture["key_span_before_other_span"],
             lookup_other_span_in_context=start <= focus_start and focus_end <= end,
         )
+    if runtime_context_policy == "file-v1":
+        observation = _plugin_runtime_file_observation(observation, capture, start, end)
     source[observations_key].append(observation)
     capture.update(
         captured_count=1,
@@ -1956,7 +2414,14 @@ def _plugin_runtime_key_summary(
         if scanned
         else "not_scanned",
     )
-    if runtime_context_policy in ("getter-v1", "tail-v1", "span-v1", "pair-v1", "map-v1"):
+    if runtime_context_policy in (
+        "getter-v1",
+        "tail-v1",
+        "span-v1",
+        "pair-v1",
+        "map-v1",
+        "file-v1",
+    ):
         probed = [source for source in sources if source["probe_performed"]]
         capture.update(
             probe_performed=bool(probed),
@@ -1978,7 +2443,7 @@ def _plugin_runtime_key_summary(
         if candidate is not None:
             for key in ("getter_candidate_span_start", "getter_candidate_span_end"):
                 capture[key] = candidate[key]
-    if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1"):
+    if runtime_context_policy in ("tail-v1", "span-v1", "pair-v1", "map-v1", "file-v1"):
         for source in sources:
             if source["prefix_check_performed"]:
                 capture["prefix_check_performed"] = True
@@ -2010,7 +2475,7 @@ def _plugin_runtime_key_summary(
                 "key_span_between_opener_and_lookup",
             ):
                 capture[key] = candidate[key]
-    if runtime_context_policy in ("span-v1", "pair-v1", "map-v1"):
+    if runtime_context_policy in ("span-v1", "pair-v1", "map-v1", "file-v1"):
         for source in sources:
             if source["lookup_other_span_complete"] is not None:
                 capture["lookup_other_span_complete"] = (
@@ -2030,6 +2495,8 @@ def _plugin_runtime_key_summary(
         _plugin_runtime_pair_summary(report, state, capture)
     if runtime_context_policy == "map-v1":
         _plugin_runtime_map_summary(report, state, capture)
+    if runtime_context_policy == "file-v1":
+        _plugin_runtime_file_summary(report, state, capture)
     return capture
 
 
@@ -3047,6 +3514,8 @@ def _plugin_source_references(
                         runtime_state,
                         member_state,
                     )
+                    if runtime_context_policy == "file-v1":
+                        key_index["validated_entries"] = entry_index.get("entries")
                     _plugin_runtime_key_observe(
                         data,
                         key_index,
@@ -3077,6 +3546,12 @@ def _plugin_source_references(
         _plugin_runtime_pair_accounting(report)
     if runtime_context_policy == "map-v1":
         _plugin_runtime_map_accounting(report)
+    if runtime_context_policy == "file-v1":
+        _plugin_runtime_map_accounting(
+            report,
+            capture_key="runtime_symbol_key_getter_file_capture",
+            observations_key="runtime_symbol_key_getter_file_observations",
+        )
     return report
 
 
@@ -3092,6 +3567,7 @@ def bundled_plugin_lifecycle(
         "span-v1",
         "pair-v1",
         "map-v1",
+        "file-v1",
     ):
         raise ValueError("Unsupported runtime context policy")
     capture_key, _ = _plugin_runtime_context_fields(runtime_context_policy)
@@ -3182,6 +3658,26 @@ def bundled_plugin_lifecycle(
             "record_budget_policy": "strict_single_context_v1",
             "combined_record_limit_per_source": 16,
             "combined_context_segment_limit_per_source": 16,
+        }
+    if runtime_context_policy == "file-v1":
+        report["runtime_context_selection"] = {
+            "policy": "file-v1",
+            "key_context": "not_requested",
+            "member_context": "not_requested",
+            "getter_context": "not_requested",
+            "tail_context": "not_requested",
+            "span_context": "not_requested",
+            "pair_context": "not_requested",
+            "map_context": "not_requested",
+            "runtime_read_limit_bytes": _PLUGIN_RUNTIME_CONTEXT_LIMIT,
+            "runtime_read_attempt_limit": 1,
+            "record_budget_policy": "strict_single_context_v1",
+            "combined_record_limit_per_source": 16,
+            "combined_context_segment_limit_per_source": 16,
+            "context_entry_role": "candidate_entry",
+            "candidate_association_status": "lexically_conditional_unresolved",
+            "candidate_path_basis": "conditional_ASAR_relative_directory_model_plus_accepted_parent_import_and_verified_getter_literals",
+            "candidate_metadata_work_cap_units": _PLUGIN_RUNTIME_FILE_WORK_LIMIT,
         }
     resources = bundle / "Contents/Resources" if resources is None else resources
     try:

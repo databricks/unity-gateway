@@ -4851,7 +4851,7 @@ def test_runtime_focus_member_mode_reuses_one_open_map_parse_and_never_reads_pri
     assert "PRIVATE_EXCLUDED_FOCUS" not in json.dumps(report)
 
 
-def test_runtime_focus_both_native_callers_explicitly_select_one_getter_map_report():
+def test_runtime_focus_both_native_callers_explicitly_select_one_getter_file_report():
     import ast
 
     root = Path(__file__).parent / "integration"
@@ -4868,7 +4868,7 @@ def test_runtime_focus_both_native_callers_explicitly_select_one_getter_map_repo
         policies = [arg.value for arg in calls[0].keywords if arg.arg == "runtime_context_policy"]
         assert len(policies) == 1
         assert isinstance(policies[0], ast.Constant)
-        assert policies[0].value == "map-v1"
+        assert policies[0].value == "file-v1"
 
 
 def test_runtime_focus_member_mode_keeps_source_cap_and_never_opens_seventeenth_source(
@@ -8388,3 +8388,884 @@ def test_runtime_map_actual_shared_prefix_cap_and_source_cap_do_not_open_unavail
     assert cap["probe_scan_complete"] is False
     assert cap["inline_table_scan_performed"] is False and cap["context_bytes_read"] == 0
     assert "PRIVATE_MAP_BEYOND_PREFIX" not in json.dumps(report)
+
+
+def write_file_archive(resources, contents, *, aliases=None, filename="app.asar", extra=None):
+    files, offsets, payload = {}, {}, bytearray()
+
+    def put(path, record):
+        node = files
+        parts = path.split("/")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {"files": {}})["files"]
+        node[parts[-1]] = record
+
+    records = {}
+    for name, body in contents.items():
+        offsets[name] = len(payload)
+        records[name] = {"offset": str(len(payload)), "size": len(body)}
+        put(name, records[name])
+        payload.extend(body)
+    for name, target in (aliases or {}).items():
+        put(name, dict(records[target]))
+    for name, record in (extra or {}).items():
+        put(name, record)
+    raw = canonical_asar({"files": files}, bytes(payload))
+    (resources / filename).write_bytes(raw)
+    origin = len(raw) - len(payload)
+    return {name: origin + offset for name, offset in offsets.items()}
+
+
+def file_contents(
+    value=b"a1b2",
+    *,
+    owner="ui/assets/owner.js",
+    target_body=b"export const syntheticCandidate=1;",
+    include_target=True,
+):
+    contents = inline_map_contents(b'1:"other",525659:"' + value + b'",2:"last"')
+    contents[owner] = contents.pop("candidate.js")
+    base = owner[: owner.rfind("/", 0, owner.rfind("/")) + 1]
+    target = (
+        base + "assets/async/525659." + value.decode("ascii") + ".js" if value.isascii() else None
+    )
+    if include_target:
+        contents[target] = target_body
+    return contents, target
+
+
+def test_runtime_file_fresh_conditional_candidate_prefix_uses_one_funded_read(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents, target = file_contents()
+    starts = write_file_archive(resources, contents)
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    [source] = report["sources"]
+    cap = source["runtime_symbol_key_getter_file_capture"]
+    assert len(cap) == 155 and len(cap["candidate_limits"]) == 11
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["candidate_path_constructed"] is True
+    assert cap["candidate_value_valid"] is True and cap["candidate_value_source_bytes_loaded"] == 4
+    assert cap["candidate_value_byte_checks"] == 16
+    assert cap["candidate_entry"]["relative_path"] == target
+    assert cap["table_owner_entry"]["relative_path"] == "ui/assets/owner.js"
+    assert cap["candidate_logical_owner_count"] == cap["candidate_physical_match_count"] == 1
+    j, p = len(contents), len(target)
+    assert cap["candidate_metadata_prospective_work_units"] == j * (p + 2)
+    assert cap["candidate_metadata_work_reserved_units"] == j * (p + 2)
+    assert cap["candidate_index_entries_seen"] == cap["candidate_owner_entries_seen"] == j
+    assert cap["candidate_path_comparisons"] == j and cap["candidate_range_comparisons"] == 2 * j
+    assert cap["candidate_metadata_work_remaining_units"] == 8388608 - j * (p + 2)
+    assert cap["runtime_context_read_attempts"] == cap["captured_count"] == 1
+    [obs] = source["runtime_symbol_key_getter_file_observations"]
+    assert len(obs) == 60 and "entry" not in obs
+    assert obs["context"] == contents[target].decode()
+    assert obs["context_start"] == starts[target]
+    assert obs["context_truncated"] is False and obs["candidate_full_range_mapped"] is True
+    assert obs["key_span_in_context"] is obs["target_value_in_context"] is False
+    assert obs["context_entry_role"] == "candidate_entry"
+    assert obs["provenance_entry_role"] == "table_owner_entry"
+    assert obs["candidate_import_site_reverified"] is False
+    for field in (
+        "lexical_context_verified",
+        "runtime_binding_established",
+        "mapping_resolved",
+        "definitions_resolved",
+    ):
+        assert obs[field] is cap[field] is False
+
+
+def run_file_report(
+    tmp_path,
+    *,
+    value=b"a1b2",
+    owner="ui/assets/owner.js",
+    target_body=b"// synthetic candidate",
+    include_target=True,
+    aliases=None,
+    extra=None,
+    contents=None,
+):
+    bundle, resources = resources_for(tmp_path)
+    generated, target = file_contents(
+        value, owner=owner, target_body=target_body, include_target=include_target
+    )
+    contents = generated if contents is None else contents
+    starts = write_file_archive(resources, contents, aliases=aliases, extra=extra)
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    return report, report["sources"][0]["runtime_symbol_key_getter_file_capture"], target, starts
+
+
+@pytest.mark.parametrize("value", [b"0", b"dead", b"0123456789abcdef", b"f" * 128])
+def test_runtime_file_rederives_fresh_supported_values_without_stale_value_or_length_guess(
+    tmp_path, value
+):
+    report, cap, target, _ = run_file_report(tmp_path, value=value)
+    assert cap["candidate_entry"]["relative_path"] == target
+    assert cap["candidate_value_source_bytes_loaded"] == len(value)
+    assert cap["candidate_value_byte_checks"] == 4 * len(value)
+    [obs] = report["sources"][0]["runtime_symbol_key_getter_file_observations"]
+    assert (
+        "value" not in obs
+        and obs["candidate_association_status"] == "lexically_conditional_unresolved"
+    )
+    assert cap["candidate_string_work_upper_bound"] > cap["candidate_value_source_bytes_loaded"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        b"",
+        b"ABCD",
+        b"A",
+        b"nothex",
+        b"a.b",
+        b"../a",
+        b"a/b",
+        b"a:b",
+        b"a%b",
+        b"a?b",
+        b"a#b",
+        b"a b",
+        b"a-b",
+        b"a_b",
+        b"a;b",
+        b"a@b",
+    ],
+)
+def test_runtime_file_unsupported_safe_value_subset_refuses_before_path_or_metadata_work(
+    tmp_path, value
+):
+    report, cap, _, _ = run_file_report(tmp_path, value=value, include_target=False)
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["candidate_value_valid"] is False
+    assert cap["candidate_failure_kind"] == (
+        "candidate_value_length" if not value else "candidate_value_unsupported"
+    )
+    assert cap["candidate_path_constructed"] is False
+    assert cap["candidate_metadata_preflight_performed"] is False
+    assert cap["candidate_metadata_prospective_work_units"] is None
+    assert (
+        cap["candidate_index_entries_seen"]
+        == cap["candidate_range_comparisons"]
+        == cap["context_bytes_read"]
+        == 0
+    )
+    assert cap["candidate_entry"] is cap["table_owner_entry"] is None
+    assert report["sources"][0]["runtime_symbol_key_getter_file_observations"] == []
+
+
+@pytest.mark.parametrize("value", [b"x" * 129, b"a\\b", b"a\x01b", b"\xc3\xa9", b"a\nb"])
+def test_runtime_file_unsupported_table_value_fails_existing_proof_before_new_stage(
+    tmp_path, value
+):
+    _, cap, _, _ = run_file_report(tmp_path, value=value, include_target=False)
+    assert cap["inline_table_local_association_proven"] is False
+    assert cap["owner_path_validation_performed"] is False
+    assert cap["candidate_value_source_bytes_loaded"] == 0
+    assert (
+        cap["candidate_metadata_preflight_performed"] is False
+        and cap["candidate_metadata_prospective_entry_count"] is None
+    )
+    assert cap["candidate_lookup_complete"] is None and cap["runtime_context_read_attempts"] == 0
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [
+        "assets/owner.js",
+        "a/b/owner.js",
+        "a/deep/assets/owner.js",
+        "under_score/with-dash/owner.js",
+        ".hidden/assets/owner.js",
+    ],
+)
+def test_runtime_file_conditional_parent_step_uses_owner_metadata_without_hardcoded_archive_root(
+    tmp_path, owner
+):
+    report, cap, target, _ = run_file_report(tmp_path, owner=owner)
+    assert cap["candidate_entry"]["relative_path"] == target
+    assert cap["owner_path_codepoints_checked"] == len(owner)
+    assert cap["owner_path_character_checks"] <= 12 * len(owner)
+    assert cap["candidate_import_site_reverified"] is False
+    assert report["runtime_symbol_key_getter_file_capture"]["candidate_full_range_mapped"] is True
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [
+        "a%20b/assets/owner.js",
+        "a?b/assets/owner.js",
+        "a#b/assets/owner.js",
+        "a b/assets/owner.js",
+        "π/assets/owner.js",
+    ],
+)
+def test_runtime_file_valid_index_but_unsupported_url_namespace_subset_is_scoped_refusal(
+    tmp_path, owner
+):
+    _, cap, _, _ = run_file_report(tmp_path, owner=owner, include_target=False)
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["candidate_failure_kind"] == "candidate_owner_path_unsupported"
+    assert cap["candidate_metadata_preflight_performed"] is False
+    assert cap["candidate_value_validation_performed"] is False
+    assert cap["candidate_index_entries_seen"] == cap["runtime_context_read_attempts"] == 0
+
+
+def test_runtime_file_archive_root_owner_refuses_parent_escape_without_root_guess(tmp_path):
+    _, cap, _, _ = run_file_report(tmp_path, owner="owner.js", include_target=False)
+    assert cap["candidate_failure_kind"] == "candidate_relative_base_outside_archive"
+    assert cap["candidate_path_constructed"] is False and cap["candidate_entry"] is None
+    assert cap["candidate_metadata_work_reserved_units"] == cap["context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("size", [1, 32767, 32768, 32769, 70000])
+def test_runtime_file_entry_start_window_is_whole_if_short_and_explicit_prefix_if_long(
+    tmp_path, size
+):
+    body = b"x" * size
+    report, cap, target, starts = run_file_report(tmp_path, target_body=body)
+    [obs] = report["sources"][0]["runtime_symbol_key_getter_file_observations"]
+    assert obs["context"] == body[:32768].decode()
+    assert obs["context_start"] == starts[target]
+    assert obs["context_bytes"] == cap["context_bytes_read"] == min(size, 32768)
+    assert obs["context_truncated"] is cap["candidate_context_truncated"] is (size > 32768)
+    assert cap["runtime_context_read_attempts"] == 1
+    assert obs["key_span_in_context"] is obs["getter_candidate_in_context"] is False
+
+
+@pytest.mark.parametrize("body", [b"\xff", b"x" * 32767 + b"\xc3\xa9", b"x" * 100 + b"\xfe"])
+def test_runtime_file_utf8_failure_retains_one_attempt_work_and_reservation_without_retry(
+    tmp_path, body
+):
+    report, cap, _, _ = run_file_report(tmp_path, target_body=body)
+    assert cap["reason"] == "context_utf8_unavailable"
+    assert cap["runtime_context_read_attempts"] == 1
+    assert cap["context_bytes_read"] == min(len(body), 32768)
+    assert cap["candidate_metadata_work_reserved_units"] > 0
+    assert (
+        cap["candidate_metadata_work_remaining_units"]
+        == 8388608 - cap["candidate_metadata_work_reserved_units"]
+    )
+    assert (
+        cap["candidate_entry"] is not None and cap["inline_table_local_association_proven"] is True
+    )
+    assert report["sources"][0]["runtime_symbol_key_getter_file_observations"] == []
+
+
+@pytest.mark.parametrize("aliases", [1, 2, 3])
+def test_runtime_file_target_range_logical_aliases_refuse_after_complete_owner_pass(
+    tmp_path, aliases
+):
+    contents, target = file_contents()
+    report, cap, _, _ = run_file_report(
+        tmp_path, contents=contents, aliases={f"alias-{i}.js": target for i in range(aliases)}
+    )
+    j = len(contents) + aliases
+    assert cap["candidate_path_match_count"] == cap["candidate_physical_match_count"] == 1
+    assert cap["candidate_logical_owner_count"] == aliases + 1
+    assert cap["candidate_owner_entries_seen"] == j and cap["candidate_range_comparisons"] == 2 * j
+    assert cap["reason"] == "candidate_entry_range_ambiguous"
+    assert cap["candidate_entry"] is None and cap["context_bytes_read"] == 0
+    assert (
+        cap["candidate_metadata_work_actual_counter_upper_bound_units"]
+        == cap["candidate_metadata_work_reserved_units"]
+    )
+    assert report["sources"][0]["runtime_symbol_key_getter_file_observations"] == []
+
+
+def test_runtime_file_nonjs_alias_keeps_exact_one_packed_js_owner(tmp_path):
+    contents, target = file_contents()
+    _, cap, _, _ = run_file_report(tmp_path, contents=contents, aliases={"alias.bin": target})
+    assert cap["candidate_logical_owner_count"] == 1 and cap["captured_count"] == 1
+    assert cap["candidate_metadata_prospective_entry_count"] == len(contents)
+
+
+@pytest.mark.parametrize("state", ["missing", "unpacked", "link", "nonjs", "near_names"])
+def test_runtime_file_scoped_missing_never_uses_excluded_or_nearest_payload(tmp_path, state):
+    contents, target = file_contents(include_target=False)
+    extra = None
+    if state == "unpacked":
+        extra = {target: {"size": 12, "unpacked": True}}
+    elif state == "link":
+        extra = {target: {"link": "other-0.js"}}
+    elif state == "nonjs":
+        contents[target + ".bin"] = b"PRIVATE_FILE_NONJS_PAYLOAD"
+    elif state == "near_names":
+        contents[target.upper()] = b"PRIVATE_FILE_CASE_DISTRACTOR"
+        contents["other/" + target] = b"PRIVATE_FILE_PREFIX_DISTRACTOR"
+        contents[target.replace("a1b2", "ffff")] = b"PRIVATE_FILE_STALE_DISTRACTOR"
+    report, cap, _, _ = run_file_report(tmp_path, contents=contents, extra=extra)
+    assert cap["candidate_lookup_complete"] is True and cap["candidate_path_match_count"] == 0
+    assert cap["candidate_owner_lookup_performed"] is False
+    assert cap["candidate_owner_lookup_complete"] is cap["candidate_logical_owner_count"] is None
+    assert cap["candidate_range_comparisons"] == 0 and cap["candidate_entry"] is None
+    assert (
+        cap["candidate_metadata_work_actual_counter_upper_bound_units"]
+        < cap["candidate_metadata_work_reserved_units"]
+    )
+    assert (
+        cap["candidate_metadata_work_remaining_units"]
+        == 8388608 - cap["candidate_metadata_work_reserved_units"]
+    )
+    assert cap["reason"] == "candidate_path_absent_in_validated_packed_js_entries"
+    assert cap["context_bytes_read"] == 0 and "PRIVATE_FILE_" not in json.dumps(report)
+
+
+def test_runtime_file_empty_validated_candidate_is_metadata_only_without_context_attempt(tmp_path):
+    _, cap, _, _ = run_file_report(tmp_path, target_body=b"")
+    assert cap["candidate_entry"]["size"] == 0 and cap["candidate_full_range_mapped"] is True
+    assert cap["reason"] == "candidate_entry_empty"
+    assert cap["context_bytes_read"] == cap["runtime_context_read_attempts"] == 0
+    assert cap["candidate_context_truncated"] is None
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_runtime_file_requires_entire_candidate_range_in_current_map_even_if_prefix_fits(
+    tmp_path, inside
+):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    bundle, resources = resources_for(tmp_path)
+    contents, target = file_contents(target_body=b"x" * 50000)
+    candidate = contents.pop(target)
+    contents["gap.bin"] = b"g" * 256
+    contents[target] = candidate
+    starts = write_file_archive(resources, contents)
+    limit = starts[target] + 20 if inside else starts[target] - 20
+    source = _plugin_source_references(
+        resources, resources / "app.asar", limit, runtime_context_policy="file-v1"
+    )
+    cap = source["runtime_symbol_key_getter_file_capture"]
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["candidate_entry"]["offset"] == starts[target]
+    assert cap["candidate_full_range_mapped"] is False
+    assert cap["reason"] == "candidate_entry_outside_mapped_prefix"
+    assert cap["runtime_context_read_attempts"] == cap["context_bytes_read"] == 0
+    assert source["runtime_symbol_key_getter_file_observations"] == []
+
+
+@pytest.mark.parametrize("work,fits", [(0, True), (8388608, True), (8388609, False)])
+def test_runtime_file_scalar_report_budget_exact_threshold_and_one_over(work, fits):
+    from tests.integration.utils.codex_handoff import _plugin_runtime_file_reserve
+
+    state = {}
+    assert _plugin_runtime_file_reserve(work, state) is fits
+    assert state.get("file_metadata_reserved_units", 0) == (work if fits else 0)
+    if work == 8388608:
+        assert _plugin_runtime_file_reserve(1, state) is False
+        assert state["file_metadata_reserved_units"] == 8388608
+
+
+@pytest.mark.parametrize("path_size", [1022, 1023])
+def test_runtime_file_real_feasible_comparison_cap_precedes_concat_or_metadata_loops(
+    tmp_path, path_size
+):
+    owner = "x" * (path_size - 28) + "/assets/owner.js"
+    contents, target = file_contents(owner=owner)
+    assert len(target) == path_size
+    root = owner.split("/")[0]
+    for i in range(8192 - len(contents)):
+        contents[f"{root}/empty-{i}.js"] = b""
+    report, cap, _, _ = run_file_report(tmp_path, owner=owner, contents=contents)
+    assert cap["candidate_metadata_prospective_entry_count"] == 8192
+    assert cap["candidate_metadata_prospective_path_codepoints"] == path_size
+    assert cap["candidate_metadata_prospective_work_units"] == 8192 * (path_size + 2)
+    assert cap["inline_table_local_association_proven"] is True
+    assert cap["candidate_value_source_bytes_loaded"] == 4 and cap[
+        "owner_path_codepoints_checked"
+    ] == len(owner)
+    if path_size == 1022:
+        assert cap["candidate_metadata_work_cap_fits"] is True
+        assert cap["candidate_metadata_work_reserved_units"] == 8388608
+        assert cap["candidate_metadata_work_remaining_units"] == 0
+        assert cap["candidate_index_entries_seen"] == cap["candidate_path_comparisons"] == 8192
+        assert cap["candidate_range_comparisons"] == 16384 and cap["captured_count"] == 1
+    else:
+        assert cap["reason"] == "candidate_metadata_work_limit"
+        assert cap["candidate_metadata_work_cap_fits"] is False
+        assert (
+            cap["candidate_metadata_work_reserved_units"] == 0
+            and cap["candidate_metadata_work_remaining_units"] == 8388608
+        )
+        assert (
+            cap["candidate_path_constructed"]
+            is cap["candidate_lookup_performed"]
+            is cap["candidate_owner_lookup_performed"]
+            is False
+        )
+        assert (
+            cap["candidate_path_utf8_bytes"]
+            is cap["candidate_lookup_complete"]
+            is cap["candidate_path_match_count"]
+            is None
+        )
+        assert (
+            cap["candidate_owner_lookup_complete"] is cap["candidate_logical_owner_count"] is None
+        )
+        assert cap["candidate_entry"] is cap["table_owner_entry"] is None
+        assert (
+            cap["candidate_index_entries_seen"]
+            == cap["candidate_path_comparisons"]
+            == cap["candidate_range_comparisons"]
+            == 0
+        )
+        assert (
+            cap["candidate_metadata_work_actual_counter_upper_bound_units"]
+            == cap["runtime_context_read_attempts"]
+            == cap["context_bytes_read"]
+            == 0
+        )
+        assert cap["candidate_string_work_upper_bound"] > 0
+        assert report["sources"][0]["runtime_symbol_key_getter_file_observations"] == []
+
+
+@pytest.mark.parametrize("path_size", [4096, 4097])
+def test_runtime_file_candidate_length_boundary_is_numeric_before_concatenation(
+    tmp_path, path_size
+):
+    owner = "x" * (path_size - 28) + "/assets/owner.js"
+    contents, target = file_contents(owner=owner, include_target=path_size == 4096)
+    assert len(target) == path_size
+    report, cap, _, _ = run_file_report(tmp_path, owner=owner, contents=contents)
+    assert cap["candidate_metadata_prospective_path_codepoints"] == path_size
+    if path_size == 4096:
+        assert cap["captured_count"] == 1 and cap["candidate_path_utf8_bytes"] == path_size
+    else:
+        assert cap["reason"] == "candidate_path_limit"
+        assert cap["candidate_metadata_preflight_performed"] is False
+        assert cap["candidate_metadata_prospective_work_units"] is None
+        assert (
+            cap["candidate_path_constructed"] is False and cap["candidate_path_utf8_bytes"] is None
+        )
+        assert cap["candidate_index_entries_seen"] == cap["context_bytes_read"] == 0
+        assert (
+            report["runtime_symbol_key_getter_file_capture"][
+                "candidate_metadata_prospective_path_codepoints"
+            ]
+            == path_size
+        )
+
+
+@pytest.mark.parametrize("reserved", [0, 77, 8388608])
+def test_runtime_file_stage_latch_rejects_stale_calls_without_revalidating_or_refunding(reserved):
+    from tests.integration.utils.codex_handoff import (
+        _plugin_runtime_context_capture,
+        _plugin_runtime_file_prepare,
+    )
+
+    state = {"file_stage_attempted": True, "file_metadata_reserved_units": reserved}
+    before = dict(state)
+    cap = _plugin_runtime_context_capture("file-v1")
+    assert _plugin_runtime_file_prepare(b"", [], ("ui/assets/owner.js", 0, 0), cap, state) is None
+    assert state == before
+    assert cap["reason"] == "candidate_metadata_lookup_incomplete"
+    assert (
+        cap["owner_path_validation_performed"]
+        is cap["candidate_value_validation_performed"]
+        is False
+    )
+    assert cap["candidate_metadata_preflight_performed"] is False
+    assert cap["candidate_index_entries_seen"] == cap["candidate_value_source_bytes_loaded"] == 0
+
+
+@pytest.mark.parametrize("scenario", ["success", "missing", "utf8", "unfunded"])
+def test_runtime_file_later_owner_ambiguity_keeps_budget_history_without_new_queries(
+    tmp_path, scenario
+):
+    bundle, resources = resources_for(tmp_path)
+    owner = "ui/assets/owner.js"
+    if scenario == "unfunded":
+        owner = "x" * 995 + "/assets/owner.js"
+    contents, target = file_contents(
+        owner=owner,
+        include_target=scenario != "missing",
+        target_body=b"\xff" if scenario == "utf8" else b"// current synthetic",
+    )
+    if scenario == "unfunded":
+        directory = owner.split("/")[0]
+        for i in range(8192 - len(contents)):
+            contents[f"{directory}/empty-{i}.js"] = b""
+    contents["prior.js"] = b"'plugin/install';'plugin/installed';var m={fGFs(e,t,n){}};"
+    for i in range(3):
+        write_file_archive(
+            resources, contents if i == 0 else file_contents()[0], filename=f"{i}.asar"
+        )
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    cap = report["runtime_symbol_key_getter_file_capture"]
+    first = report["sources"][0]["runtime_symbol_key_getter_file_capture"]
+    assert (
+        cap["reason"] == "global_entry_ambiguity" and cap["candidate_provenance_discarded"] is True
+    )
+    assert cap["table_owner_entry"] is cap["candidate_entry"] is None
+    assert cap["inline_table_local_association_proven"] is False
+    assert cap["candidate_metadata_preflight_count"] == 1
+    assert (
+        cap["candidate_metadata_prospective_work_units"]
+        == first["candidate_metadata_prospective_work_units"]
+    )
+    assert (
+        cap["candidate_metadata_work_reserved_units"]
+        == first["candidate_metadata_work_reserved_units"]
+    )
+    assert (
+        cap["candidate_metadata_work_remaining_units"]
+        == 8388608 - cap["candidate_metadata_work_reserved_units"]
+    )
+    for source in report["sources"]:
+        c = source["runtime_symbol_key_getter_file_capture"]
+        assert source["runtime_symbol_key_getter_file_observations"] == []
+        assert (
+            c["candidate_metadata_work_remaining_units"]
+            == cap["candidate_metadata_work_remaining_units"]
+        )
+        assert c["table_owner_entry"] is c["candidate_entry"] is None
+    for source in report["sources"][1:]:
+        c = source["runtime_symbol_key_getter_file_capture"]
+        assert c["candidate_index_entries_seen"] == c["candidate_metadata_work_reserved_units"] == 0
+        assert c["candidate_metadata_preflight_performed"] is False
+    assert len(report["sources"][0]["references"]) == 2
+    assert len(report["sources"][0]["module_observations"]) == 1
+    if scenario == "unfunded":
+        assert cap["candidate_metadata_work_cap_fits"] is False
+        assert (
+            cap["candidate_metadata_work_reserved_units"]
+            == cap["candidate_index_entries_seen"]
+            == 0
+        )
+        assert cap["context_bytes_read"] == 0
+    else:
+        assert cap["candidate_metadata_work_reserved_units"] > 0
+    if scenario in ("success", "utf8"):
+        assert cap["runtime_context_read_attempts"] == 1 and cap["context_bytes_read"] > 0
+
+
+@pytest.mark.parametrize("prior", [14, 15, 16])
+def test_runtime_file_last_record_slot_never_displaces_prior_observations(tmp_path, prior):
+    contents, _ = file_contents()
+    contents["prior.js"] = b"'plugin/install';" * 7 + b"'plugin/installed';" * 7
+    if prior >= 15:
+        contents["prior.js"] += b"var m={fGFs(e,t,n){}};"
+    if prior == 16:
+        contents["prior.js"] += b"'plugin/install';'plugin/installed';"
+    report, cap, _, _ = run_file_report(tmp_path, contents=contents)
+    source = report["sources"][0]
+    assert (
+        cap["combined_records_exported"]
+        == cap["combined_context_segments_exported"]
+        == min(16, prior + 1)
+    )
+    assert len(source["references"]) + len(source["module_observations"]) == prior
+    assert cap["runtime_context_read_attempts"] == int(prior < 16)
+    if prior == 16:
+        assert (
+            cap["reason"] == "observation_budget"
+            and cap["candidate_metadata_preflight_performed"] is False
+        )
+        assert (
+            cap["candidate_value_source_bytes_loaded"] == cap["candidate_index_entries_seen"] == 0
+        )
+
+
+@pytest.mark.parametrize("stage", ["broad", "member"])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_runtime_file_any_previous_runtime_read_blocks_all_candidate_work(tmp_path, stage, invalid):
+    bundle, resources = resources_for(tmp_path)
+    prior = (b"\xff" if invalid else b"") + (
+        b"x.__rspack_esm_ids;" if stage == "broad" else member_runtime_body()
+    )
+    write_file_archive(resources, {"prior.js": prior}, filename="0.asar")
+    write_file_archive(resources, file_contents()[0], filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    cap = report["sources"][1]["runtime_symbol_key_getter_file_capture"]
+    assert cap["reason"] == "runtime_window_already_read"
+    assert cap["probe_performed"] is cap["candidate_metadata_preflight_performed"] is False
+    assert cap["owner_path_validation_performed"] is False
+    assert cap["candidate_value_source_bytes_loaded"] == cap["candidate_index_entries_seen"] == 0
+    assert cap["candidate_metadata_work_reserved_units"] == 0
+    assert report["runtime_symbol_key_getter_file_capture"]["total_runtime_context_bytes_read"] > 0
+
+
+@pytest.mark.parametrize("aliases", [1, 2])
+def test_runtime_file_table_owner_aliases_refuse_before_new_value_path_or_budget_stage(
+    tmp_path, aliases
+):
+    contents, _ = file_contents()
+    _, cap, _, _ = run_file_report(
+        tmp_path,
+        contents=contents,
+        aliases={f"owner-alias-{i}.js": "ui/assets/owner.js" for i in range(aliases)},
+    )
+    assert cap["reason"] == "ambiguous_entry_range"
+    assert cap["probe_performed"] is cap["owner_path_validation_performed"] is False
+    assert (
+        cap["candidate_metadata_prospective_work_units"] is None
+        and cap["candidate_metadata_work_reserved_units"] == 0
+    )
+    assert cap["candidate_entry"] is cap["table_owner_entry"] is None
+
+
+def test_runtime_file_prefix_budget_remains_separate_from_candidate_payload(tmp_path):
+    contents, _ = file_contents(target_body=b"x" * 70000)
+    contents["prefix.js"] = (
+        entry_prefix_body(rpc_count=14).replace(b"var modules={fGFs(e,t,n){}};", b"") + b" " * 60000
+    )
+    report, cap, _, _ = run_file_report(tmp_path, contents=contents)
+    source = report["sources"][0]
+    assert source["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    assert len(source["entry_prefix_observations"]) == 1
+    assert cap["context_bytes_read"] == cap["total_runtime_context_bytes_read"] == 32768
+    assert cap["combined_records_exported"] == cap["combined_context_segments_exported"] == 16
+    assert report["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "nonasar", "unsafe", "partial_overlap"])
+def test_runtime_file_unvalidated_sources_leave_candidate_budget_and_counts_unknown(
+    tmp_path, state
+):
+    bundle, resources = resources_for(tmp_path)
+    if state == "empty":
+        (resources / "app.asar").write_bytes(b"")
+    elif state == "nonasar":
+        (resources / "public.js").write_bytes(b"PRIVATE_FILE_STANDALONE")
+    elif state != "missing":
+        files = {"public.js": {"offset": "0", "size": 9}}
+        if state == "unsafe":
+            files = {"../public.js": {"offset": "0", "size": 9}}
+        else:
+            files["partial.js"] = {"offset": "1", "size": 8}
+        (resources / "app.asar").write_bytes(canonical_asar({"files": files}, b"p.u=xxxx;"))
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    cap = report["runtime_symbol_key_getter_file_capture"]
+    assert len(cap) == 155
+    assert cap["candidate_metadata_preflight_performed"] is False
+    assert (
+        cap["candidate_metadata_prospective_entry_count"]
+        is cap["candidate_metadata_prospective_work_units"]
+        is None
+    )
+    assert (
+        cap["candidate_metadata_work_reserved_units"]
+        == cap["candidate_index_entries_seen"]
+        == cap["context_bytes_read"]
+        == 0
+    )
+    assert cap["candidate_metadata_work_remaining_units"] == 8388608
+    assert "PRIVATE_FILE_STANDALONE" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "policy", [None, "key-v1", "member-v1", "getter-v1", "tail-v1", "span-v1", "pair-v1", "map-v1"]
+)
+def test_runtime_file_existing_modes_have_no_candidate_family_budget_or_work_fields(
+    tmp_path, policy
+):
+    bundle, resources = resources_for(tmp_path)
+    write_file_archive(resources, file_contents()[0])
+    report = bundled_plugin_lifecycle(
+        bundle, **({"runtime_context_policy": policy} if policy else {})
+    )
+    assert "runtime_symbol_key_getter_file_capture" not in report
+    assert "candidate_metadata_prospective_work_units" not in json.dumps(report)
+    assert "candidate_entry" not in json.dumps(report)
+    if policy == "map-v1":
+        assert report["runtime_symbol_key_getter_map_capture"]["captured_count"] == 1
+    if policy == "pair-v1":
+        assert report["runtime_symbol_key_getter_other_pair_capture"]["pair_read_attempts"] == 2
+
+
+@pytest.mark.parametrize("policy", ["FILE-v1", "file-v2", "UNTRUSTED_FILE_POLICY"])
+def test_runtime_file_invalid_policy_rejects_before_io_without_echo(tmp_path, monkeypatch, policy):
+    bundle, _ = resources_for(tmp_path)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Invalid file policy must precede IO")
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "stat", forbidden)
+        with pytest.raises(ValueError, match="^Unsupported runtime context policy$"):
+            bundled_plugin_lifecycle(bundle, runtime_context_policy=policy)
+
+
+def test_runtime_file_one_actual_open_map_parse_and_no_excluded_payload(tmp_path, monkeypatch):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    contents, target = file_contents()
+    contents["private.bin"] = b"PRIVATE_FILE_EXCLUDED_PAYLOAD"
+    write_file_archive(
+        resources,
+        contents,
+        aliases={"target-alias.bin": target},
+        extra={
+            "unpacked.js": {"size": 123, "unpacked": True},
+            "linked.js": {"link": "unpacked.js"},
+        },
+    )
+    path = resources / "app.asar"
+    original_open, original_map, original_json = Path.open, codex_handoff.mmap.mmap, json.loads
+    calls = []
+
+    def observe_open(source, *args, **kwargs):
+        assert source == path
+        calls.append("open")
+        return original_open(source, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        calls.append("map")
+        return original_map(*args, **kwargs)
+
+    def observe_json(*args, **kwargs):
+        calls.append("parse")
+        return original_json(*args, **kwargs)
+
+    # Forward real IO/parser boundaries; matching, metadata lookups and reads stay real.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        boundary.setattr(codex_handoff.json, "loads", observe_json)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    assert calls == ["open", "map", "parse"]
+    assert report["runtime_symbol_key_getter_file_capture"]["captured_count"] == 1
+    assert "PRIVATE_FILE_EXCLUDED_PAYLOAD" not in json.dumps(report)
+
+
+def test_runtime_file_partial_path_forecast_survives_later_owner_ambiguity_without_funding(
+    tmp_path,
+):
+    bundle, resources = resources_for(tmp_path)
+    owner = "x" * (4097 - 28) + "/assets/owner.js"
+    contents, _ = file_contents(owner=owner, include_target=False)
+    write_file_archive(resources, contents, filename="0.asar")
+    write_file_archive(resources, file_contents()[0], filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    cap = report["runtime_symbol_key_getter_file_capture"]
+    assert cap["reason"] == "global_entry_ambiguity"
+    assert cap["candidate_metadata_prospective_path_codepoints"] == 4097
+    assert (
+        cap["candidate_metadata_prospective_work_units"]
+        is cap["candidate_metadata_work_cap_fits"]
+        is None
+    )
+    assert cap["candidate_metadata_preflight_count"] == 0
+    assert cap["candidate_index_entries_seen"] == cap["candidate_metadata_work_reserved_units"] == 0
+    assert cap["candidate_metadata_work_remaining_units"] == 8388608
+    assert cap["candidate_entry"] is cap["table_owner_entry"] is None
+
+
+def test_runtime_file_closed_earlier_candidate_map_is_not_reopened_when_old_ambiguities_increase(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    contents, _ = file_contents()
+    owner = "ui/assets/owner.js"
+    paths = [resources / "0.asar", resources / "1.asar"]
+    write_file_archive(
+        resources, {owner: entry_prefix_body(rpc_count=16) + contents[owner]}, filename="0.asar"
+    )
+    write_file_archive(
+        resources, {f"other-{i}.js": member_runtime_body() for i in range(3)}, filename="1.asar"
+    )
+    original = Path.open
+    opened = []
+
+    def once(source, *args, **kwargs):
+        opened.append(source)
+        assert opened.count(source) == 1
+        return original(source, *args, **kwargs)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", once)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    cap = report["runtime_symbol_key_getter_file_capture"]
+    assert opened == paths
+    assert cap["reason"] == "candidate_map_unavailable"
+    assert (
+        cap["owner_path_validation_performed"]
+        is cap["candidate_metadata_preflight_performed"]
+        is False
+    )
+    assert cap["candidate_index_entries_seen"] == cap["runtime_context_read_attempts"] == 0
+
+
+def test_runtime_file_shared_256mib_prefix_and_source_caps_never_open_or_read_later_target(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    contents, target = file_contents(include_target=False)
+    offset = sum(map(len, contents.values()))
+    starts = write_file_archive(
+        resources,
+        contents,
+        filename="00.asar",
+        extra={target: {"offset": str(offset), "size": BYTE_LIMIT + 256}},
+    )
+    origin = starts[next(iter(contents))]
+    path = resources / "00.asar"
+    with path.open("r+b") as stream:
+        stream.seek(BYTE_LIMIT + 1)
+        stream.write(b"PRIVATE_FILE_OUTSIDE_PREFIX")
+        stream.truncate(origin + offset + BYTE_LIMIT + 256)
+    for i in range(1, 17):
+        write_file_archive(resources, file_contents()[0], filename=f"{i:02}.asar")
+    original = Path.open
+    opened = []
+
+    def bounded(source, *args, **kwargs):
+        assert source == path
+        opened.append(source)
+        return original(source, *args, **kwargs)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    cap = report["runtime_symbol_key_getter_file_capture"]
+    assert (
+        opened == [path] and len(report["sources"]) == 16 and report["source_limit_reached"] is True
+    )
+    assert cap["reason"] == "candidate_entry_outside_mapped_prefix"
+    assert cap["candidate_full_range_mapped"] is False
+    assert cap["candidate_metadata_work_reserved_units"] > 0
+    assert cap["runtime_context_read_attempts"] == cap["context_bytes_read"] == 0
+    for source in report["sources"][1:]:
+        c = source["runtime_symbol_key_getter_file_capture"]
+        assert source["read_status"] == "byte_budget"
+        assert c["candidate_metadata_work_reserved_units"] == 0
+        assert (
+            c["candidate_metadata_work_remaining_units"]
+            == cap["candidate_metadata_work_remaining_units"]
+        )
+    assert "PRIVATE_FILE_OUTSIDE_PREFIX" not in json.dumps(report)
+
+
+def test_runtime_file_global_record_and_physical_context_limits_remain_256(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents, _ = file_contents()
+    contents["prior.js"] = (
+        b"'plugin/install';" * 7 + b"'plugin/installed';" * 7 + b"var m={fGFs(e,t,n){}};"
+    )
+    write_file_archive(resources, contents, filename="00.asar")
+    for i in range(1, 16):
+        write_file_archive(
+            resources,
+            {"prior.js": b"'plugin/install';" * 8 + b"'plugin/installed';" * 8},
+            filename=f"{i:02}.asar",
+        )
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="file-v1")
+    cap = report["runtime_symbol_key_getter_file_capture"]
+    assert cap["combined_records_exported"] == cap["combined_context_segments_exported"] == 256
+    assert cap["captured_count"] == cap["runtime_context_read_attempts"] == 1
+    reservations = [
+        s["runtime_symbol_key_getter_file_capture"]["candidate_metadata_work_reserved_units"]
+        for s in report["sources"]
+    ]
+    assert (
+        sum(reservations) == cap["candidate_metadata_work_reserved_units"]
+        and sum(x > 0 for x in reservations) == 1
+    )
+    for source in report["sources"]:
+        c = source["runtime_symbol_key_getter_file_capture"]
+        assert c["combined_records_exported"] == c["combined_context_segments_exported"] == 16
+        assert (
+            c["candidate_metadata_work_remaining_units"]
+            == cap["candidate_metadata_work_remaining_units"]
+        )
