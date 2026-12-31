@@ -6,6 +6,7 @@
   "forwards_ug_headers": true,
   "deferred_tool": {"command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "ToolSearch,Read,NotebookEdit", "--disallowedTools", "Write,Edit,Bash", "--output-format", "json"]},
   "answers": [{"where": {"type": "result", "is_error": false}, "text": "result"}],
+  "stop": {"where": {"type": "result"}, "reason": "stop_reason", "normal": ["end_turn"]},
   "errors": [
     {"where": {"type": "result", "is_error": true}, "text": "result"},
     {"where": {"type": "result", "is_error": true}, "text": "errors"}
