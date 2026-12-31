@@ -103,6 +103,33 @@ This explicitly changes diagnostic work after refusal, not admission eligibility
 It adds no parse, I/O, entry validation or payload scan. Keeping the allocated tree
 longer provides no hard heap/RSS or wall-time guarantee. Real JSON/archive tests
 cover fresh-root counts, exact/zero/exhausted shared budgets, depth 65, privacy
-and unchanged prior reports after removing only additive census metadata. Actual
-pinned totals, full depth, index validity, mapping and readiness remain unknown
-until a later approved collection. Native settings acceptance remains pending.
+and unchanged prior reports after removing only additive census metadata. At that
+stage, actual pinned totals, full depth, index validity, mapping and readiness
+remained unknown until a later approved collection. Native settings acceptance
+remains pending.
+
+
+Run 52896307475 completed the separate fresh census on both platforms. Parent
+independently verified Windows 178,845 JSON values/depth 31 and Mac 179,958/depth 41,
+with complete=true and exact actual visits; these are now measured totals, unlike
+the earlier 20,002 lower bound. Original normal admission still refused at 20,000,
+with 16,399 seen, census false and no loader count/context. All 15 old contexts
+remained identical per platform; native failures establish no readiness improvement.
+The reviewed normal JSON-value/frontier cap is now fixed at 262,144, replacing
+20,000: an explicit 13.1072-fold allowance and 82,186 values of headroom over the
+measured maximum. JSON values are not file entries; full JSON allocation still
+precedes this guard, so this is no hard heap/RSS guarantee. No other cap or guard
+expression/order changes. Each newly admitted tree must complete the normal walk
+and all original root/entry/schema/path/offset/range/overlap checks. Diagnostic
+results never grant admission, and the unchanged separate census runs only after
+the new node refusal. No extra I/O, unvalidated scan, fallback, guessed filename,
+UI action or baseline/first-command/settings assertion changes are made.
+Controlled valid canonical fixtures at both measured node counts fail under the
+old cap and reach full normal validation after this change. Boundary fixtures at
+262,143/262,144/262,145 and newly admitted malformed indices retain strict refusal
+and privacy behavior. Old refusal/diagnostic tests migrate only the necessary
+policy-specific inputs, thresholds and equivalent count expectations, with an
+exact allowlist; all unrelated assertions remain. Prior reports are compared
+without stripping intended newly admitted census/index/loader/diagnostic changes.
+Actual pinned index validity, loader mapping, visible setup completion, native
+settings repair and acceptance remain unknown.

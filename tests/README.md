@@ -188,8 +188,8 @@ after strict UTF-8 decoding and immediately before `json.loads`. Unopened or
 non-ASAR sources retain null. The reviewed serialized-header input limit is now
 8 MiB, based on measured declarations up to 5,366,112 bytes. This explicit eightfold
 increase permits 1–8 MiB headers to reach validation; other gates and limits remain.
-It is not a hard heap/RSS bound: `json.loads` allocates the tree before the unchanged
-20,000-node/depth-64 checks. Separate `asar_validation` reports fixed stages,
+It is not a hard heap/RSS bound: `json.loads` allocates the tree before the
+node/frontier and depth checks. Separate `asar_validation` reports fixed stages,
 visited nodes, the current frontier lower bound, depth seen, a census-complete flag,
 entries seen and fixed check/kind enums with unexpected-field counts only. Budget
 failures still stop normal admission immediately; incomplete counts never claim totals.
@@ -204,12 +204,27 @@ or work exhaustion. Exact-budget completion uses known remaining-child counts,
 without advancing past the budget. Only a complete pass reports a total; partial
 passes retain null totals and the maximum depth actually seen. Source census stays
 null when not needed or unparsed. The root budget records authorized/actual visits;
-no names, keys, values or text are emitted. The original `node_limit`, partial
-`asar_validation`, null loader count and zero loader observations remain unchanged
-even after a complete diagnostic census. No reparse or extra I/O occurs. The already
+no names, keys, values or text are emitted. For a header refused by the current
+node cap, its `node_limit`, partial `asar_validation`, null loader count and zero
+loader observations remain unchanged even after a complete diagnostic census. No reparse or extra I/O occurs. The already
 allocated tree is held longer; neither heap/RSS nor wall time is guaranteed. Real
 JSON/archive cases cover exact/wide/nested counts, fresh-root accounting, zero/exact/
 exhausted budgets, depth refusal, the actual shared 8 MiB visit limit and privacy.
+Run 52896307475 completed the separate fresh census: Windows 178,845 JSON values
+with maximum depth 31; Mac 179,958 with maximum depth 41. The reviewed normal
+JSON-value/frontier cap is now fixed at 262,144, replacing 20,000: an explicit
+13.1072-fold traversal/frontier allowance with 82,186 values of headroom over the
+measured maximum. These are JSON values, not archive entries, and the cap does not
+bound prior JSON allocation. No limit adapts automatically. All other limits and
+guard ordering stay fixed, including depth 64 and the separate global diagnostic
+budget. Newly admitted trees must pass the entire normal walk and every existing
+root/entry/schema/path/offset/range/overlap check; diagnostic results never grant
+admission. Successful normal admission may intentionally replace a node refusal
+with validated index/loader evidence and a null diagnostic census. Real canonical
+fixtures cover both measured counts, 262,143/262,144/262,145 boundaries and remaining
+index refusals. Only policy-specific old refusal inputs/counts migrate; unrelated
+assertions remain. Actual pinned index validity, loader mapping and readiness are
+still unproved; synthetic compatibility checks establish none of those.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

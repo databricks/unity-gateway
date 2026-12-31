@@ -911,7 +911,7 @@ def test_asar_json_node_and_depth_caps_use_real_nested_header(tmp_path, cap):
                         "algorithm": "SHA256",
                         "hash": "",
                         "blockSize": 1,
-                        "blocks": [""] * 20001,
+                        "blocks": [""] * 262145,
                     },
                 }
             }
@@ -1263,7 +1263,7 @@ def test_json_node_refusal_reports_only_frontier_lower_bound_and_stops_before_en
                     "algorithm": "SHA256",
                     "hash": "",
                     "blockSize": 1,
-                    "blocks": ["private-sentinel"] * 20001,
+                    "blocks": ["private-sentinel"] * 262145,
                 },
             }
         }
@@ -1275,8 +1275,8 @@ def test_json_node_refusal_reports_only_frontier_lower_bound_and_stops_before_en
     assert source["asar_header"]["reason"] == "node_limit"
     assert progress["stage"] == "tree_budget"
     assert progress["schema_check"] == "json_nodes"
-    assert 1 <= progress["json_nodes_seen"] <= 20000
-    assert progress["json_frontier_lower_bound"] > 20000
+    assert 1 <= progress["json_nodes_seen"] <= 262144
+    assert progress["json_frontier_lower_bound"] > 262144
     assert progress["census_complete"] is False
     assert progress["entries_seen"] is None
     assert progress["entry_kind"] is None
@@ -1401,7 +1401,7 @@ def test_diagnostic_census_counts_real_rejected_nested_json_from_root_only(tmp_p
     header = {
         "files": {},
         "private-unvalidated-key": [
-            {"private-a": [1, 2], "private-b": "private-sentinel"} for _ in range(4000)
+            {"private-a": [1, 2], "private-b": "private-sentinel"} for _ in range(52429)
         ],
     }
     (resources / "app.asar").write_bytes(canonical_asar(header))
@@ -1409,8 +1409,8 @@ def test_diagnostic_census_counts_real_rejected_nested_json_from_root_only(tmp_p
     [source] = report["sources"]
     census = source["asar_diagnostic_census"]
     assert census["complete"] is True
-    assert census["total_json_nodes"] == 20003
-    assert census["visits"] == 20003
+    assert census["total_json_nodes"] == 262148
+    assert census["visits"] == 262148
     assert census["max_depth_seen"] == 4
     assert census["stop_reason"] == "complete"
     assert source["asar_header"] == {"status": "unresolved", "reason": "node_limit"}
@@ -1419,7 +1419,7 @@ def test_diagnostic_census_counts_real_rejected_nested_json_from_root_only(tmp_p
     assert source["loader_capture"]["candidate_count"] is None
     assert source["loader_capture"]["captured_count"] == 0
     assert source["loader_observations"] == []
-    assert report["asar_diagnostic_census_budget"] == {"visit_limit": 8388608, "visits": 20003}
+    assert report["asar_diagnostic_census_budget"] == {"visit_limit": 8388608, "visits": 262148}
     assert "private" not in json.dumps(report)
 
 
@@ -1436,23 +1436,23 @@ def diagnostic_source_for(tmp_path, header, visit_limit, *, already_visited=0):
 
 
 @pytest.mark.parametrize(
-    "allowance", [0, 20003, 20004, 20005], ids=["zero", "short", "exact", "spare"]
+    "allowance", [0, 262147, 262148, 262149], ids=["zero", "short", "exact", "spare"]
 )
 def test_diagnostic_census_exact_work_boundary_uses_known_remaining_children(tmp_path, allowance):
-    header = {"files": {}, "unvalidated": [0] * 20001}
+    header = {"files": {}, "unvalidated": [0] * 262145}
     source, budget, _json_bytes = diagnostic_source_for(
         tmp_path, header, allowance + 137, already_visited=137
     )
-    complete = allowance >= 20004
+    complete = allowance >= 262148
     assert source["asar_diagnostic_census"] == {
         "visit_budget": allowance,
-        "visits": min(allowance, 20004),
+        "visits": min(allowance, 262148),
         "stop_reason": "complete" if complete else "visit_limit",
         "complete": complete,
-        "total_json_nodes": 20004 if complete else None,
+        "total_json_nodes": 262148 if complete else None,
         "max_depth_seen": 2 if allowance else None,
     }
-    assert budget == {"visit_limit": allowance + 137, "visits": 137 + min(allowance, 20004)}
+    assert budget == {"visit_limit": allowance + 137, "visits": 137 + min(allowance, 262148)}
     assert source["asar_header"] == {"status": "unresolved", "reason": "node_limit"}
     assert source["asar_validation"]["census_complete"] is False
     assert source["asar_validation"]["entries_seen"] is None
@@ -1461,13 +1461,13 @@ def test_diagnostic_census_exact_work_boundary_uses_known_remaining_children(tmp
 
 
 def test_diagnostic_census_pass_allowance_is_bounded_by_validated_json_byte_length(tmp_path):
-    header = {"files": {}, "unvalidated": [0] * 20001}
+    header = {"files": {}, "unvalidated": [0] * 262145}
     source, budget, json_bytes = diagnostic_source_for(tmp_path, header, 8388608)
     census = source["asar_diagnostic_census"]
     assert census["visit_budget"] == json_bytes
-    assert 20004 < json_bytes < 8388608
-    assert census["visits"] == census["total_json_nodes"] == 20004
-    assert budget["visits"] == 20004
+    assert 262148 < json_bytes < 8388608
+    assert census["visits"] == census["total_json_nodes"] == 262148
+    assert budget["visits"] == 262148
 
 
 @pytest.mark.parametrize(
@@ -1482,7 +1482,7 @@ def test_diagnostic_census_depth_guard_leaves_unvisited_branch_unknown(
     for _ in range(65):
         deep = [deep]
     # Normal validation encounters the wide last child first; the fresh pass starts at root.
-    header = {"private-deep": deep, "private-wide": [0] * 20001}
+    header = {"private-deep": deep, "private-wide": [0] * 262145}
     source, budget, json_bytes = diagnostic_source_for(tmp_path, header, allowance)
     census = source["asar_diagnostic_census"]
     assert census == {
@@ -1551,7 +1551,7 @@ def test_diagnostic_census_global_eight_mib_visit_budget_is_shared_across_real_a
     wide = canonical_asar({"files": {}, "unvalidated": [0] * 3000000})
     for index in range(3):
         (resources / f"{index}.asar").write_bytes(wide)
-    (resources / "3.asar").write_bytes(canonical_asar({"files": {}, "unvalidated": [0] * 20001}))
+    (resources / "3.asar").write_bytes(canonical_asar({"files": {}, "unvalidated": [0] * 262145}))
     del wide
     report = bundled_plugin_lifecycle(bundle)
     assert report["asar_diagnostic_census_budget"] == {"visit_limit": 8388608, "visits": 8388608}
@@ -1595,7 +1595,7 @@ def test_diagnostic_census_reuses_existing_read_and_mapping_without_private_proj
 
     bundle, resources = resources_for(tmp_path)
     path = resources / "app.asar"
-    path.write_bytes(canonical_asar({"private-key": ["private-sentinel"] * 20001}))
+    path.write_bytes(canonical_asar({"private-key": ["private-sentinel"] * 262145}))
     original_open = Path.open
     original_map = codex_handoff.mmap.mmap
     opens, mappings = [], []
@@ -1616,6 +1616,125 @@ def test_diagnostic_census_reuses_existing_read_and_mapping_without_private_proj
     assert opens == [path]
     assert mappings == [path.stat().st_size]
     [source] = report["sources"]
-    assert source["asar_diagnostic_census"]["total_json_nodes"] == 20003
+    assert source["asar_diagnostic_census"]["total_json_nodes"] == 262147
     assert source["asar_header"]["reason"] == "node_limit"
+    assert "private" not in json.dumps(report)
+
+
+def loader_archive_inputs_with_json_nodes(node_count):
+    body = public_loader_body()
+    header = {
+        "files": {
+            "public.js": {
+                "offset": "0",
+                "size": len(body),
+                "integrity": {
+                    "algorithm": "SHA256",
+                    "hash": "",
+                    "blockSize": 1,
+                    "blocks": [""] * (node_count - 10),
+                },
+            }
+        }
+    }
+    return header, body
+
+
+@pytest.mark.parametrize("node_count", [178845, 179958], ids=["measured-windows", "measured-macos"])
+def test_measured_json_value_counts_reach_normal_validation_in_real_canonical_archives(
+    tmp_path, node_count
+):
+    bundle, resources = resources_for(tmp_path)
+    header, body = loader_archive_inputs_with_json_nodes(node_count)
+    (resources / "app.asar").write_bytes(canonical_asar(header, body))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"]["status"] == "validated"
+    assert source["asar_header"]["json_nodes"] == node_count
+    assert source["asar_validation"]["stage"] == "complete"
+    assert source["asar_validation"]["json_nodes_seen"] == node_count
+    assert source["asar_validation"]["census_complete"] is True
+    assert source["asar_validation"]["entries_seen"] == 2
+    assert source["asar_diagnostic_census"] is None
+    assert report["asar_diagnostic_census_budget"]["visits"] == 0
+    assert len(source["loader_observations"]) == 1
+    assert source["loader_capture"]["mapping_resolved"] is False
+    assert report["status"] == "unresolved"
+
+
+@pytest.mark.parametrize(
+    "node_count,accepted",
+    [(262143, True), (262144, True), (262145, False)],
+    ids=["below-node-frontier-cap", "at-node-frontier-cap", "over-node-frontier-cap"],
+)
+def test_normal_json_value_frontier_policy_boundary_remains_finite(tmp_path, node_count, accepted):
+    bundle, resources = resources_for(tmp_path)
+    header, body = loader_archive_inputs_with_json_nodes(node_count)
+    (resources / "app.asar").write_bytes(canonical_asar(header, body))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    if accepted:
+        assert source["asar_header"]["status"] == "validated"
+        assert source["asar_header"]["json_nodes"] == node_count
+        assert source["asar_validation"]["json_nodes_seen"] == node_count
+        assert source["asar_validation"]["json_frontier_lower_bound"] == node_count
+        assert source["asar_validation"]["census_complete"] is True
+        assert source["asar_diagnostic_census"] is None
+        assert report["asar_diagnostic_census_budget"]["visits"] == 0
+        assert len(source["loader_observations"]) == 1
+    else:
+        assert source["asar_header"] == {"status": "unresolved", "reason": "node_limit"}
+        assert source["asar_validation"]["census_complete"] is False
+        assert source["asar_validation"]["entries_seen"] is None
+        assert source["asar_validation"]["json_frontier_lower_bound"] > 262144
+        assert source["asar_diagnostic_census"]["complete"] is True
+        assert source["asar_diagnostic_census"]["total_json_nodes"] == node_count
+        assert source["asar_diagnostic_census"]["visits"] == node_count
+        assert report["asar_diagnostic_census_budget"]["visits"] == node_count
+        assert source["loader_capture"]["candidate_count"] is None
+        assert source["loader_observations"] == []
+    assert report["status"] == "unresolved"
+
+
+@pytest.mark.parametrize(
+    "case,reason,check",
+    [
+        ("root", "header_schema", "root_fields"),
+        ("entry", "entry_schema", "file_fields"),
+        ("path", "entry_path", "member_path"),
+        ("offset", "entry_offset", "offset_spelling"),
+        ("range", "entry_range", "file_range"),
+        ("overlap", "entry_overlap", "overlap"),
+    ],
+)
+def test_newly_admitted_json_still_requires_all_remaining_index_guards(
+    tmp_path, case, reason, check
+):
+    bundle, resources = resources_for(tmp_path)
+    header, body = loader_archive_inputs_with_json_nodes(179958)
+    entry = header["files"]["public.js"]
+    if case == "root":
+        header["private-extra-field"] = "private-value"
+    elif case == "entry":
+        entry["private-extra-field"] = "private-value"
+    elif case == "path":
+        header["files"]["../private-name.js"] = header["files"].pop("public.js")
+    elif case == "offset":
+        entry["offset"] = "1e0"
+    elif case == "range":
+        entry["size"] = len(body) + 1
+    else:
+        header["files"]["private-second.js"] = {"offset": "0", "size": 1}
+    (resources / "app.asar").write_bytes(canonical_asar(header, body))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_header"] == {"status": "unresolved", "reason": reason}
+    assert source["asar_validation"]["census_complete"] is True
+    assert source["asar_validation"]["schema_check"] == check
+    assert 179958 <= source["asar_validation"]["json_nodes_seen"] < 262144
+    assert source["asar_diagnostic_census"] is None
+    assert report["asar_diagnostic_census_budget"]["visits"] == 0
+    assert source["loader_capture"]["candidate_count"] is None
+    assert source["loader_capture"]["scan_performed"] is False
+    assert source["loader_observations"] == []
     assert "private" not in json.dumps(report)

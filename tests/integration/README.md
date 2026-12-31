@@ -2619,7 +2619,7 @@ It remains lexically unverified and mapping-unresolved, with no filename selecti
 or loader execution. ASAR entry addressing uses only the canonical subset of the
 immutable official [archive format](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L324-L447)
 and [Pickle implementation](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/pickle.ts#L120-L229).
-Serialized-header input is limited to 8 MiB, its JSON to 20,000 nodes/depth 64 and member paths
+Serialized-header input is limited to 8 MiB, its JSON to 262,144 values/frontier and depth 64, and member paths
 to 4,096 UTF-8 bytes. Strict types, duplicate-key/path/range/overlap checks precede
 new candidate scanning. Only packed `.js` ranges containing a complete previously
 captured public context qualify; links, unpacked entries and other payloads are
@@ -2659,12 +2659,30 @@ metadata reports pass allowance, actual visits, stop reason, completion, total
 only if complete and maximum depth seen; other sources retain null. A root
 budget summary records the global allowance and actual visits, including partial
 passes. The original admission refusal, partial validation fields and null/zero
-loader results remain unchanged even when the diagnostic completes. It never
+loader results for a refused tree remain unchanged even when the diagnostic completes. It never
 retries indexing, validates entries or scans candidate payloads. No reparse, extra
 open/mapping, member/payload or outside-prefix read is added. The existing decoded
 tree is held longer; this is no hard heap/RSS or wall-time guarantee. Native/UI/
-baseline assertions remain unchanged. Local synthetic checks do not establish
-pinned total/depth/index validity, loader mapping or readiness.
+baseline assertions remain unchanged. Run 52896307475 independently completed a
+fresh public-header census: Windows 178,845 values/depth 31 and Mac 179,958/depth 41.
+The reviewed normal JSON-value/frontier cap is fixed at 262,144 instead of 20,000,
+an explicit 13.1072-fold increase with 82,186 values of headroom above the measured
+maximum. JSON values include containers and scalars; dictionary key strings are
+not separate nodes. This is neither an archive-entry count nor a heap/RSS bound.
+A finite tree's seen+pending+immediate-children frontier is a lower bound on its
+full node count. The larger fixed allowance permits these counts to reach all
+existing root/entry/schema/path/offset/range/overlap checks in their original order;
+it does not prove those checks will pass. No prior diagnostic result grants
+admission. The separate diagnostic still runs only after the current node cap
+refuses. Newly admitted inputs may intentionally change normal census, index and
+loader results and leave diagnostic census null. Depth 64, 8 MiB header input,
+4,096-byte paths, shared 256 MiB source scan, 16 sources/combined observations,
+20,000 discovery entries and the global diagnostic visit budget remain unchanged.
+No adaptive growth, additional I/O, filename selection or native-flow change is
+added. Synthetic archives at both measured counts and below/at/above the new
+boundary verify policy behavior and remaining strict refusals. Actual pinned index
+validity, loader binding, visible setup completion and settings acceptance remain
+unproved.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.
