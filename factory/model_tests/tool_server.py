@@ -9,15 +9,17 @@ returns a PNG of a code, so the agent has to read an image result. The server lo
 whether it fits the schema, so the runner judges the calls themselves and not the agent's final
 text.
 
-`serve` uses only the standard library, and so does `image_png`, which the runner calls to draw
-the picture it hands the server by path. `register` adds the server to an agent's own MCP config
-through ug's writer for that agent, so it needs ucode.
+`serve` uses only the standard library, and so do `image_png` and `mask`, which the runner calls
+to draw the picture and store it masked for the server. `register` adds the server to an agent's
+own MCP config through ug's writer for that agent, so it needs ucode.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import hashlib
 import importlib
 import json
 import struct
@@ -153,33 +155,50 @@ def arguments_problem(tool: str, arguments: object) -> str:
     return ""
 
 
-_IMAGES: dict[Path, bytes] = {}
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def served_image(image: Path | None) -> bytes | None:
-    """The PNG get_image returns, or None if there is none. `serve` reads it as the server starts
-    and deletes the file: its path is in the agent's own config, so an agent could otherwise open
-    the picture itself, with or without the tool result. Later calls reuse the bytes."""
+_IMAGES: dict[tuple[Path, str], bytes] = {}
+
+
+def mask(data: bytes, key: bytes) -> bytes:
+    """``data`` XOR'd with a keystream as long as itself, drawn from ``key``. Masking twice with the
+    same key gives ``data`` back. A repeated key would give itself away, since a PNG's first bytes
+    are always the same."""
+    stream = hashlib.shake_256(key).digest(len(data))
+    return bytes(byte ^ other for byte, other in zip(data, stream, strict=True))
+
+
+def served_image(image: Path | None, key: str) -> bytes | None:
+    """The PNG get_image returns, or None if there is none. The picture's path is in the agent's
+    own config, so the runner stores it masked with ``key``: the file isn't a picture the agent
+    could open instead of calling the tool. Each server process reads it as it starts and keeps
+    the bytes, since some harnesses start the server twice before any call."""
     if image is None:
         return None
-    if image not in _IMAGES:
+    if (image, key) not in _IMAGES:
         try:
-            _IMAGES[image] = image.read_bytes()
-        except OSError:
+            secret = bytes.fromhex(key)
+            png = mask(image.read_bytes(), secret) if secret else b""
+        except (OSError, ValueError):
             return None
-        try:
-            image.unlink(missing_ok=True)
-        except OSError:
-            pass  # The read bytes still serve; a file left behind only weakens the check.
-    return _IMAGES[image]
+        if not png.startswith(PNG_SIGNATURE):
+            return None
+        _IMAGES[image, key] = png
+    return _IMAGES[image, key]
 
 
 def call(
-    params: dict, word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None
+    params: dict,
+    word: str,
+    log: Path,
+    clues: tuple[str, ...] = (),
+    image: Path | None = None,
+    key: str = "",
 ) -> dict:
     """Answer one tool call and log it. ``clues`` ends with the token the last clue leads to, and
-    ``image`` is the PNG get_image returns. The runner draws it, so the code never reaches the
-    server's arguments, which sit in the agent's own config."""
+    ``image`` is the PNG get_image returns, masked with ``key``. The runner draws it, so the code
+    never reaches the server's arguments, which sit in the agent's own config."""
     tool = params.get("name")
     arguments = params.get("arguments")
     if tool not in (WORD_TOOL, RECORD_TOOL, CLUE_TOOL, IMAGE_TOOL):
@@ -195,18 +214,18 @@ def call(
         problem = "" if hop is not None else "That isn't a clue this tool handed out."
     png = None
     if tool == IMAGE_TOOL and not problem:
-        png = served_image(image)
-        problem = (
-            ""
-            if png
-            else "No image: this server was given none, or another server process already took it."
-        )
+        png = served_image(image, key)
+        problem = "" if png else "No image: none was given, or it can't be read with the key."
     with log.open("a", encoding="utf-8") as file:
         entry = {"tool": tool, "arguments": arguments, "valid": not problem}
         file.write(json.dumps(entry | ({"hop": hop} if tool == CLUE_TOOL else {})) + "\n")
     if problem:
         return {"content": [{"type": "text", "text": problem}], "isError": True}
     if tool == IMAGE_TOOL:
+        # Once the agent has had the tool result, the file goes, so an agent that got no picture
+        # can't decode the file instead. A process that started earlier still holds the bytes.
+        with contextlib.suppress(OSError):
+            cast("Path", image).unlink(missing_ok=True)
         data = base64.b64encode(cast("bytes", png)).decode("ascii")
         return {
             "content": [{"type": "image", "data": data, "mimeType": "image/png"}],
@@ -222,7 +241,12 @@ def call(
 
 
 def reply(
-    message: dict, word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None
+    message: dict,
+    word: str,
+    log: Path,
+    clues: tuple[str, ...] = (),
+    image: Path | None = None,
+    key: str = "",
 ) -> dict | None:
     """The JSON-RPC response to one message, or None for a notification."""
     if "id" not in message:
@@ -237,7 +261,7 @@ def reply(
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
-        result = call(params, word, log, clues, image)
+        result = call(params, word, log, clues, image, key)
     elif method == "ping":
         result = {}
     else:
@@ -246,14 +270,16 @@ def reply(
     return {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
 
-def serve(word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None) -> None:
-    served_image(image)
+def serve(
+    word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None, key: str = ""
+) -> None:
+    served_image(image, key)
     for line in sys.stdin:
         try:
             message = json.loads(line)
         except ValueError:
             continue
-        if isinstance(message, dict) and (response := reply(message, word, log, clues, image)):
+        if isinstance(message, dict) and (response := reply(message, word, log, clues, image, key)):
             sys.stdout.write(json.dumps(response) + "\n")
             sys.stdout.flush()
 
@@ -279,14 +305,15 @@ def main() -> None:
     serving.add_argument("--word", required=True)
     serving.add_argument("--log", type=Path, required=True)
     serving.add_argument("--clues", default="", help="comma-separated; the last is the token")
-    serving.add_argument("--image", type=Path, help="the PNG get_image returns")
+    serving.add_argument("--image", type=Path, help="the PNG get_image returns, masked")
+    serving.add_argument("--image-key", default="", help="the hex key the image is masked with")
     adding = commands.add_parser("register")
     adding.add_argument("harness")
     adding.add_argument("server", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     if options.command == "serve":
         clues = tuple(filter(None, options.clues.split(",")))
-        serve(options.word, options.log, clues, options.image)
+        serve(options.word, options.log, clues, options.image, options.image_key)
     else:
         server = options.server[1:] if options.server[:1] == ["--"] else options.server
         register(options.harness, server)

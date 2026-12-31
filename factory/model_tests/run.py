@@ -19,6 +19,7 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -301,13 +302,19 @@ EXTERNAL_MODELS = [
 PROVIDERS = tuple(dict.fromkeys(one.provider for one in EXTERNAL_MODELS))
 # Models whose documentation says they take no image input, each citing it as its source: a
 # system.ai name, or an external provider with its exact model ID. A failed run alone doesn't put a
-# model here: a gateway can drop an image a model would read.
+# model here: a gateway can drop an image a model would read. A route that refuses an image in a
+# tool result outright is listed too, with its own `reason` in place of the usual one.
+NO_IMAGE_ENTRIES = json.loads((HERE / "image_input.json").read_text(encoding="utf-8"))[
+    "no_image_input"
+]
 NO_IMAGE_INPUT: frozenset[tuple[str | None, str]] = frozenset(
-    (entry.get("provider"), entry["model"])
-    for entry in json.loads((HERE / "image_input.json").read_text(encoding="utf-8"))[
-        "no_image_input"
-    ]
+    (entry.get("provider"), entry["model"]) for entry in NO_IMAGE_ENTRIES
 )
+NO_IMAGE_REASONS: dict[tuple[str | None, str], str] = {
+    (entry.get("provider"), entry["model"]): entry["reason"]
+    for entry in NO_IMAGE_ENTRIES
+    if "reason" in entry
+}
 NO_IMAGE_REASON = f"{IMAGE_CHECK}: not tested, the model takes no image input."
 
 
@@ -1446,7 +1453,7 @@ class Runner:
         if self.spec.get("tool_server"):
             problems.append(self._check(MULTI_TURN, MULTI_TURN_TASK, model, row))
             if takes_no_image(model, external):
-                problems.append(NO_IMAGE_REASON)
+                problems.append(no_image_reason(model, external))
             else:
                 problems.append(self._check(IMAGE_CHECK, IMAGE_TASK, model, row))
         else:
@@ -1617,10 +1624,9 @@ class Runner:
                 said = self.clean(read_events(output, self.spec["answers"])[-1])[-200:]
                 offered = len(code_candidates(output, self.spec["answers"], len(server.code)))
                 if not images and refused_images:
-                    # A second server process has no picture to serve, so say what was refused.
                     attempt["error"] = (
                         f"The agent called get_image {refused_images} time(s), but the test server "
-                        f"refused each call: bad arguments, or no image left to serve."
+                        f"refused each call: bad arguments, or no image to serve."
                     )
                 elif not images:
                     attempt["error"] = "The agent didn't call get_image."
@@ -1757,6 +1763,7 @@ class TestServer:
     log: Path
     code: str
     image: Path
+    key: str
 
     @classmethod
     def new(cls, log: Path) -> TestServer:
@@ -1766,11 +1773,15 @@ class TestServer:
         clues = tuple(fresh("clue") for _ in range(CLUE_HOPS)) + (fresh("token"),)
         # Four digits with no leading zero, so the picture reads as a plain number.
         code = str(random.randint(1000, 9999))
-        # The server gets only the picture's path: its arguments sit in the agent's config, which
-        # the agent can read, so the code itself stays here with the judge.
-        image = log.with_name(f"image-{uuid.uuid4().hex[:8]}.png")
-        image.write_bytes(tool_server_module().image_png(code))
-        return cls(fresh("word"), clues, log, code, image)
+        # The server gets only the picture's path and key: its arguments sit in the agent's config,
+        # which the agent can read, so the code itself stays here with the judge. Masked, the file
+        # isn't a picture the agent can open. It stays until the first answered get_image call, so
+        # every server process started before then can serve it.
+        image = log.with_name(f"image-{uuid.uuid4().hex[:8]}.bin")
+        key = secrets.token_hex(16)
+        server = tool_server_module()
+        image.write_bytes(server.mask(server.image_png(code), bytes.fromhex(key)))
+        return cls(fresh("word"), clues, log, code, image, key)
 
     @property
     def token(self) -> str:
@@ -1784,6 +1795,8 @@ class TestServer:
             str(self.log),
             "--image",
             str(self.image),
+            "--image-key",
+            self.key,
             "--clues",
             ",".join(self.clues),
         ]
@@ -1792,10 +1805,20 @@ class TestServer:
 def takes_no_image(model: str, external: External | None) -> bool:
     """Whether ``model`` is listed as taking no image input: by its system.ai name, or for an
     external route by its provider and exact model ID. Both running the check and the row's status
-    ask this. Only an exact match counts, so a FAIL from a model that does take images, or from a
-    route nobody listed, is never hidden."""
-    key = (external.provider, external.model) if external else (None, model)
-    return key in NO_IMAGE_INPUT
+    ask this. Only an exact match counts, so a FAIL from a route nobody listed is never hidden."""
+    return image_list_key(model, external) in NO_IMAGE_INPUT
+
+
+def image_list_key(model: str, external: External | None) -> tuple[str | None, str]:
+    """The key ``model`` has in ``image_input.json``: its provider and exact model ID for an
+    external route, else its system.ai name."""
+    return (external.provider, external.model) if external else (None, model)
+
+
+def no_image_reason(model: str, external: External | None) -> str:
+    """Why a listed model's image_tool_result isn't run: its entry's own reason, if it has one."""
+    reason = NO_IMAGE_REASONS.get(image_list_key(model, external))
+    return f"{IMAGE_CHECK}: not tested, {reason}." if reason else NO_IMAGE_REASON
 
 
 @functools.cache

@@ -103,9 +103,11 @@ elif first_clue and mcp.exists() and mode == "textonly":
     answer = server[server.index("--clues") + 1].rsplit(",", 1)[1]
 def serve():
     import subprocess
-    server = subprocess.Popen(
-        json.loads(mcp.read_text()), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-    )
+    argv = json.loads(mcp.read_text())
+    if mode == "refusedimage":
+        # A server that can't read the picture refuses get_image.
+        argv[argv.index("--image-key") + 1] = "00"
+    server = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     def rpc(number, method, params):
         message = {{"jsonrpc": "2.0", "id": number, "method": method, "params": params}}
         server.stdin.write(json.dumps(message) + "\\n")
@@ -141,21 +143,29 @@ elif "calc.py" in " ".join(args) and mcp.exists() and mode not in ("notools", "t
 # the get_image result, or from the image file when the mode skips the call. It records what the
 # agent could see, so a test can check the code is nowhere else.
 if "4-digit code" in " ".join(args) and mcp.exists():
-    import base64, importlib.util, struct, zlib
+    import base64, hashlib, importlib.util, struct, zlib
     drawn = json.loads(mcp.read_text())
+    image = pathlib.Path(drawn[drawn.index("--image") + 1])
     if mode == "twostarts":
-        # A harness that starts the server again: the first process took the picture.
-        first, _ = serve()
+        # A harness that starts the server twice before any call: the first process serves the
+        # picture, then goes, and the agent's next call reaches the second.
+        first, first_rpc = serve()
+        second = serve()
+        first_rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
         first.stdin.close()
         first.wait()
     if mode not in ("noimage", "nearnoimage", "notools", "textonly"):
-        server, rpc = serve()
+        server, rpc = second if mode == "twostarts" else serve()
         result = rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
         server.stdin.close()
         server.wait()
         png = base64.b64decode(result["content"][0].get("data", ""))
     else:
-        png = pathlib.Path(drawn[drawn.index("--image") + 1]).read_bytes()
+        # Skipping the call, the stub decodes the masked file with the key in its own config.
+        raw = image.read_bytes()
+        key = bytes.fromhex(drawn[drawn.index("--image-key") + 1])
+        stream = hashlib.shake_256(key).digest(len(raw))
+        png = bytes(byte ^ other for byte, other in zip(raw, stream))
     answer = "I couldn't get the image."
     if png:
         found = importlib.util.spec_from_file_location(
@@ -182,6 +192,7 @@ if "4-digit code" in " ".join(args) and mcp.exists():
         "env": dict(os.environ),
         "files": {{str(path): path.read_text(errors="replace") for path in files if path.is_file()}},
         "drawn": answer,
+        "image_left": image.exists(),
     }}
     pathlib.Path(sys.argv[0]).with_name("image.json").write_text(json.dumps(seen))
     # Shift digits by 5 so a wrong one can't land back on the drawn digit.
@@ -419,8 +430,8 @@ def test_the_test_tools_have_the_shapes_gateways_have_refused():
 )
 def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, arguments, valid):
     log = tmp_path / "log.jsonl"
-    image = tmp_path / "image.png"
-    image.write_bytes(tool_server.image_png("4821"))
+    image = tmp_path / "image.bin"
+    image.write_bytes(tool_server.mask(tool_server.image_png("4821"), bytes.fromhex("a5")))
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -444,6 +455,8 @@ def test_the_test_server_logs_whether_each_call_fits_the_schema(tmp_path, tool, 
             str(log),
             "--image",
             str(image),
+            "--image-key",
+            "a5",
         ],
         input="".join(json.dumps(one) + "\n" for one in messages),
         capture_output=True,
@@ -680,10 +693,23 @@ def test_get_image_draws_the_code_as_a_black_on_white_png(code):
     assert tool_server.image_png("4822") != tool_server.image_png("4821")
 
 
+def test_the_masked_picture_hides_its_key():
+    key = bytes.fromhex("0f1e2d3c4b5a69780f1e2d3c4b5a6978")
+    png = tool_server.image_png("4821")
+    masked = tool_server.mask(png, key)
+
+    assert tool_server.mask(masked, key) == png
+    # A PNG's first 16 bytes are always the same. Masked with a repeated key, they'd give it back,
+    # and that key would unmask the whole file.
+    guess = bytes(byte ^ other for byte, other in zip(masked[:16], png[:16], strict=True))
+    assert bytes(byte ^ guess[index % 16] for index, byte in enumerate(masked)) != png
+
+
 def test_the_test_server_lists_and_answers_get_image(tmp_path):
     log = tmp_path / "log.jsonl"
-    image = tmp_path / "image.png"
-    image.write_bytes(tool_server.image_png("4821"))
+    image = tmp_path / "image.bin"
+    key = "0f1e2d3c4b5a6978"
+    image.write_bytes(tool_server.mask(tool_server.image_png("4821"), bytes.fromhex(key)))
     get_image = {"name": "get_image", "arguments": {}}
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "x"}},
@@ -702,13 +728,21 @@ def test_the_test_server_lists_and_answers_get_image(tmp_path):
         str(log),
         "--image",
         str(image),
+        "--image-key",
+        key,
     ]
 
-    def replies(sent: list[dict]) -> list[dict]:
+    def replies(sent: list[dict], argv: list[str] = serve) -> list[dict]:
         lines = "".join(json.dumps(one) + "\n" for one in sent)
-        result = subprocess.run(serve, input=lines, capture_output=True, text=True, check=True)
+        result = subprocess.run(argv, input=lines, capture_output=True, text=True, check=True)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
+    one_call = messages[:1] + messages[2:3]
+    # The file on disk isn't a picture the agent could open instead of calling the tool, and
+    # without the right key there's no picture to serve.
+    assert not image.read_bytes().startswith(tool_server.PNG_SIGNATURE)
+    [*_, wrong] = replies(one_call, [*serve[:-1], "00"])
+    assert wrong["result"]["isError"] is True and image.exists()
     first = replies(messages)
     [listed] = [tool for tool in first[1]["result"]["tools"] if tool["name"] == "get_image"]
     assert listed["inputSchema"] == {"type": "object", "properties": {}}
@@ -718,11 +752,11 @@ def test_the_test_server_lists_and_answers_get_image(tmp_path):
         assert answer["result"]["isError"] is False
         assert picture["type"] == "image" and picture["mimeType"] == "image/png"
         assert read_code(base64.b64decode(picture["data"]), 4) == "4821"
-    # Read as the server started, the file is gone, so the agent can't open it instead.
+    # Once a call is answered the file is gone, so a server started after that has no picture.
     assert not image.exists()
-    [*_, again] = replies(messages[:1] + messages[2:3])
-    assert again["result"]["isError"] is True
-    assert run.image_calls(log) == 2 and run.rejected_image_calls(log) == 1
+    [*_, late] = replies(one_call)
+    assert late["result"]["isError"] is True
+    assert run.image_calls(log) == 2 and run.rejected_image_calls(log) == 2
     assert f"`{tool_server.IMAGE_TOOL}`" in run.IMAGE_TASK
 
 
@@ -788,12 +822,9 @@ def test_image_tool_result_passes_one_digit_off_and_says_what_it_read(launch):
         ("noimage", 0, re.escape("The agent didn't call get_image.")),
         ("nearnoimage", 0, re.escape("The agent didn't call get_image.")),
         (
-            "twostarts",
+            "refusedimage",
             0,
-            re.escape(
-                "The agent called get_image 1 time(s), but the test server refused each call: "
-                "bad arguments, or no image left to serve."
-            ),
+            r"The agent called get_image 1 time\(s\), but the test server refused each call.*",
         ),
         (
             "wrongcode",
@@ -821,6 +852,17 @@ def test_image_tool_result_fails_without_a_call_or_the_drawn_code(launch, mode, 
     assert len(tries) == run.ATTEMPTS
     assert {attempt["image_calls"] for attempt in tries} == {calls}
     assert re.fullmatch(error, tries[0]["error"])
+
+
+@posix_only
+def test_image_tool_result_passes_when_the_harness_starts_the_server_twice(launch):
+    code, [row], _, _ = launch("twostarts")
+
+    assert row["checks"]["image_tool_result"] == "PASS"
+    [attempt] = row["tries"]["image_tool_result"]
+    # One call to each process, and the second, after the first served the picture and went,
+    # still had it.
+    assert attempt["image_calls"] == 2
 
 
 @posix_only
@@ -896,15 +938,29 @@ def test_every_text_only_model_cites_its_documentation():
     for entry in entries:
         if "provider" in entry:
             # An external route names its provider's exact model ID, as providers.json lists it.
-            assert set(entry) == {"provider", "model", "source"}
+            assert set(entry) - {"reason"} == {"provider", "model", "source"}
             assert (entry["provider"], entry["model"]) in routes, entry
             assert re.fullmatch(r"https://docs\.aws\.amazon\.com/bedrock/\S+", entry["source"]), (
                 entry
             )
         else:
-            assert set(entry) == {"model", "source"}
+            assert set(entry) - {"reason"} == {"model", "source"}
             assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", entry["model"]), entry
             assert re.fullmatch(r"https://docs\.databricks\.com/\S+#\S+", entry["source"]), entry
+        if "reason" in entry:
+            # It ends the row's sentence, which adds its own period.
+            assert entry["reason"].strip() and not entry["reason"].endswith("."), entry
+
+
+def test_a_text_only_entry_can_give_its_own_reason(monkeypatch):
+    own = "the model won't take an image in a tool result"
+    monkeypatch.setattr(run, "NO_IMAGE_REASONS", {(None, "grok-4-6"): own})
+
+    assert run.no_image_reason("grok-4-6", None) == f"image_tool_result: not tested, {own}."
+    assert run.no_image_reason("gpt-oss-20b", None) == run.NO_IMAGE_REASON
+    # The reason belongs to its exact key, so the same name on a provider route doesn't get it.
+    route = run.External("openai", "s", "grok-4-6", "x")
+    assert run.no_image_reason("grok-4-6", route) == run.NO_IMAGE_REASON
 
 
 @pytest.mark.parametrize(
@@ -949,8 +1005,8 @@ def test_the_code_is_nowhere_the_agent_can_read_but_the_picture(launch, monkeypa
     [server] = [
         json.loads(text) for path, text in seen["files"].items() if path.endswith(".stub-mcp.json")
     ]
-    # The picture itself is gone once the server starts, so the agent can't open it instead.
-    assert not Path(server[server.index("--image") + 1]).exists()
+    # The picture went once the call was answered, so the agent can't decode it after the fact.
+    assert "--image-key" in server and seen["image_left"] is False
 
 
 def test_pi_reports_image_tool_result_as_untested(monkeypatch, tmp_path):
@@ -1040,8 +1096,12 @@ def test_every_new_test_server_draws_a_fresh_four_digit_code(tmp_path):
     alone = re.compile(rf"(?<![0-9a-f]){servers[0].code}(?![0-9a-f])")
     assert "--code" not in argv and not any(alone.search(part) for part in argv)
     image = Path(argv[argv.index("--image") + 1])
-    assert image == servers[0].image and image.parent == tmp_path
-    assert read_code(image.read_bytes(), 4) == servers[0].code
+    key = argv[argv.index("--image-key") + 1]
+    assert image == servers[0].image and image.parent == tmp_path and key == servers[0].key
+    assert not image.read_bytes().startswith(tool_server.PNG_SIGNATURE)
+    png = tool_server.mask(image.read_bytes(), bytes.fromhex(key))
+    assert read_code(png, 4) == servers[0].code
+    assert len({server.key for server in servers}) == len(servers)
 
 
 def test_every_harness_ug_can_add_an_mcp_server_to_gets_the_test_tools():
