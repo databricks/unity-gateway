@@ -70,3 +70,17 @@ never claims a JSON call. Existing `asar_header` maps, the cap, guards, prior
 observations and native assertions are unchanged. This repairs observation
 visibility only; actual pinned header values, compatibility and settings
 acceptance still require later approved evidence.
+
+Run 52886328874 retained declared serialized-header sizes of 5,366,112 bytes on
+Mac and 5,336,664 on Windows. The reviewed observation policy now permits at most
+8,388,608 header-input bytes, explicitly eight times the prior input budget.
+Synthetic canonical low-node headers at both declarations failed under the old
+cap and validate under the new policy. This is not proof of actual pinned header
+validity or a hard heap bound: full JSON allocation precedes the unchanged node
+and depth checks. Separate bounded `asar_validation` metadata records fixed
+stages and progress before existing refusals, with frontier/depth observations
+clearly incomplete on failure. It never continues past a guard to count totals
+or exports names/values. Only header-policy boundary inputs/expectations and the
+private metadata return binding change in existing tests; other assertions,
+all native journeys, baseline settings comparisons and every other cap remain.
+No native settings repair or acceptance is claimed.

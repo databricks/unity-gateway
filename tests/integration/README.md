@@ -2619,7 +2619,7 @@ It remains lexically unverified and mapping-unresolved, with no filename selecti
 or loader execution. ASAR entry addressing uses only the canonical subset of the
 immutable official [archive format](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L324-L447)
 and [Pickle implementation](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/pickle.ts#L120-L229).
-The header is limited to 1 MiB, its JSON to 20,000 nodes/depth 64 and member paths
+Serialized-header input is limited to 8 MiB, its JSON to 20,000 nodes/depth 64 and member paths
 to 4,096 UTF-8 bytes. Strict types, duplicate-key/path/range/overlap checks precede
 new candidate scanning. Only packed `.js` ranges containing a complete previously
 captured public context qualify; links, unpacked entries and other payloads are
@@ -2635,10 +2635,22 @@ declaration/current limit/mapped byte count, raw file/prefix fit flags and three
 validation/parse flags. Raw fits do not establish canonical validity. Flags turn
 true only after the existing size-Pickle and full canonical checks; JSON-attempt
 is set immediately before the real parse after strict UTF-8 decoding succeeds.
-Unopened and not-applicable cases stay null. The same 1 MiB cap and all validation
-ordering remain; there is no extra open, mapping, payload or outside-prefix read.
-This provides evidence for a later reviewed resource decision, not permission to
-raise a cap or treat an unvalidated header as a loader mapping/readiness signal.
+Unopened and not-applicable cases stay null. Run 52886328874 measured declarations
+of 5,366,112 bytes on Mac and 5,336,664 on Windows. The explicit reviewed policy is
+8,388,608 bytes of header input, an eightfold increase from the earlier 1 MiB cap;
+these declarations do not establish actual canonical/index validity. All other
+limits and validation ordering remain. This input bound is not a hard heap/RSS
+bound: full JSON allocation occurs before node/depth validation.
+Separate `asar_validation` metadata reports only fixed stages/checks/kinds and
+bounded numeric progress at existing checks. Visited nodes and a frontier lower
+bound are not totals unless the census completes; a depth failure leaves the
+uninspected current-child frontier null. Entries seen and unexpected-field counts
+never include names or values. Unperformed work stays null and a failed guard
+stops processing immediately. Newly admitted headers may honestly fail node,
+depth, schema or range validation; no limit grows automatically. No extra open,
+mapping, member/payload or outside-prefix read is added, and native/UI/baseline
+assertions are unchanged. Local synthetic header tests do not prove pinned
+compatibility, loader binding or readiness.
 The macOS harness reads only bounded numeric adapter log files under the isolated
 home's `.ucode/codex-desktop`, validates their fixed metadata schema and records
 per-process results. Raw logs and unrelated files are not archived.

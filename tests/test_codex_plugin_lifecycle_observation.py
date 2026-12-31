@@ -766,7 +766,7 @@ def test_asar_framing_json_and_header_caps_fail_without_candidate_payload(tmp_pa
                         "size": 0,
                         "integrity": {
                             "algorithm": "SHA256",
-                            "hash": "x" * (1024 * 1024),
+                            "hash": "x" * (8 * 1024 * 1024),
                             "blockSize": 1,
                             "blocks": [],
                         },
@@ -1015,7 +1015,7 @@ def test_asar_preflight_retains_declared_overcap_size_without_parsing(tmp_path):
                 "size": 0,
                 "integrity": {
                     "algorithm": "SHA256",
-                    "hash": "x" * (1024 * 1024),
+                    "hash": "x" * (8 * 1024 * 1024),
                     "blockSize": 1,
                     "blocks": [],
                 },
@@ -1029,7 +1029,7 @@ def test_asar_preflight_retains_declared_overcap_size_without_parsing(tmp_path):
     assert source["asar_header"] == {"status": "unresolved", "reason": "header_limit"}
     assert source.get("asar_preflight") == {
         "declared_header_bytes": int.from_bytes(archive[4:8], "little"),
-        "header_limit_bytes": 1048576,
+        "header_limit_bytes": 8388608,
         "mapped_prefix_bytes": len(archive),
         "header_fits_archive": True,
         "header_fits_mapped_prefix": True,
@@ -1096,7 +1096,7 @@ def test_asar_preflight_reports_raw_fits_separately_from_actual_validation_stage
     declared = int.from_bytes(archive[4:8], "little") if len(archive) >= 8 else None
     assert preflight == {
         "declared_header_bytes": declared,
-        "header_limit_bytes": 1048576,
+        "header_limit_bytes": 8388608,
         "mapped_prefix_bytes": len(archive),
         "header_fits_archive": 8 + declared <= len(archive) if declared is not None else None,
         "header_fits_mapped_prefix": 8 + declared <= len(archive) if declared is not None else None,
@@ -1120,7 +1120,7 @@ def test_asar_preflight_distinguishes_real_file_bounds_from_short_mapped_prefix(
     archive = canonical_asar({"files": {}})
     path.write_bytes(archive)
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 16, access=mmap.ACCESS_READ) as data:
-        entries, metadata, preflight = _plugin_asar_entries(data, path.stat().st_size)
+        entries, metadata, preflight, _validation = _plugin_asar_entries(data, path.stat().st_size)
     assert entries == []
     assert metadata == {"status": "unresolved", "reason": "header_incomplete"}
     assert preflight["declared_header_bytes"] == int.from_bytes(archive[4:8], "little")
@@ -1168,3 +1168,227 @@ def test_asar_preflight_is_null_when_reader_unopened_or_not_applicable(
         if state == "standalone-js"
         else {"status": "unresolved", "reason": "not_scanned"}
     )
+
+
+def canonical_asar_with_header_bytes(header_bytes, payload=b""):
+    header = {
+        "files": {
+            "payload.js": {
+                "offset": "0",
+                "size": len(payload),
+                "integrity": {"algorithm": "SHA256", "hash": "", "blockSize": 1, "blocks": []},
+            }
+        }
+    }
+    base = canonical_asar(header, payload)
+    base_size = int.from_bytes(base[4:8], "little")
+    assert header_bytes >= base_size and header_bytes % 4 == 0
+    header["files"]["payload.js"]["integrity"]["hash"] = "x" * (header_bytes - base_size)
+    archive = canonical_asar(header, payload)
+    assert int.from_bytes(archive[4:8], "little") == header_bytes
+    return archive
+
+
+@pytest.mark.parametrize(
+    "declared", [5366112, 5336664], ids=["mac-declaration", "windows-declaration"]
+)
+def test_measured_header_declarations_fit_reviewed_input_policy(tmp_path, declared):
+    bundle, resources = resources_for(tmp_path)
+    (resources / "app.asar").write_bytes(canonical_asar_with_header_bytes(declared))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_preflight"]["declared_header_bytes"] == declared
+    assert source["asar_header"]["status"] == "validated"
+    assert source["asar_preflight"]["header_limit_bytes"] == 8388608
+    assert source["asar_preflight"]["canonical_pickle_validated"] is True
+    assert source["asar_preflight"]["json_parse_attempted"] is True
+    assert source["asar_validation"]["census_complete"] is True
+    assert source["asar_validation"]["stage"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "header_bytes,accepted",
+    [(8388604, True), (8388608, True), (8388612, False)],
+    ids=["below-input-cap", "at-input-cap", "above-input-cap"],
+)
+def test_serialized_header_input_policy_boundary_is_eight_mib(tmp_path, header_bytes, accepted):
+    bundle, resources = resources_for(tmp_path)
+    (resources / "app.asar").write_bytes(canonical_asar_with_header_bytes(header_bytes))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    assert source["asar_preflight"]["declared_header_bytes"] == header_bytes
+    assert source["asar_preflight"]["header_limit_bytes"] == 8388608
+    assert source["asar_preflight"]["canonical_pickle_validated"] is accepted
+    assert source["asar_preflight"]["json_parse_attempted"] is accepted
+    assert source["asar_header"]["status"] == ("validated" if accepted else "unresolved")
+    assert source["asar_header"]["reason"] == (None if accepted else "header_limit")
+    progress = source["asar_validation"]
+    assert progress["stage"] == ("complete" if accepted else "framing")
+    assert progress["census_complete"] is accepted
+    if not accepted:
+        assert progress["schema_check"] == "header_input_limit"
+        assert progress["json_nodes_seen"] is None
+        assert progress["json_frontier_lower_bound"] is None
+        assert progress["max_depth_seen"] is None
+        assert progress["entries_seen"] is None
+
+
+def test_completed_asar_validation_reports_exact_small_census_without_entry_details(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    (resources / "app.asar").write_bytes(canonical_asar({"files": {}}))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    assert source["asar_validation"] == {
+        "stage": "complete",
+        "json_nodes_seen": 2,
+        "json_frontier_lower_bound": 2,
+        "max_depth_seen": 1,
+        "census_complete": True,
+        "entries_seen": 1,
+        "entry_kind": None,
+        "schema_check": None,
+        "unexpected_field_count": None,
+    }
+
+
+def test_json_node_refusal_reports_only_frontier_lower_bound_and_stops_before_entries(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    header = {
+        "files": {
+            "private-entry.js": {
+                "offset": "0",
+                "size": 0,
+                "integrity": {
+                    "algorithm": "SHA256",
+                    "hash": "",
+                    "blockSize": 1,
+                    "blocks": ["private-sentinel"] * 20001,
+                },
+            }
+        }
+    }
+    (resources / "app.asar").write_bytes(canonical_asar(header))
+    report = bundled_plugin_lifecycle(bundle)
+    [source] = report["sources"]
+    progress = source["asar_validation"]
+    assert source["asar_header"]["reason"] == "node_limit"
+    assert progress["stage"] == "tree_budget"
+    assert progress["schema_check"] == "json_nodes"
+    assert 1 <= progress["json_nodes_seen"] <= 20000
+    assert progress["json_frontier_lower_bound"] > 20000
+    assert progress["census_complete"] is False
+    assert progress["entries_seen"] is None
+    assert progress["entry_kind"] is None
+    assert "private" not in json.dumps(progress)
+    assert report["loader_capture"]["candidate_count"] is None
+
+
+def test_json_depth_refusal_does_not_inspect_children_past_existing_guard(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    header = {"files": {}}
+    node = header
+    for _ in range(32):
+        node["files"]["private-directory"] = {"files": {}}
+        node = node["files"]["private-directory"]
+    (resources / "app.asar").write_bytes(canonical_asar(header))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    progress = source["asar_validation"]
+    assert source["asar_header"]["reason"] == "depth_limit"
+    assert progress["stage"] == "tree_budget"
+    assert progress["schema_check"] == "json_depth"
+    assert progress["max_depth_seen"] == 65
+    assert progress["json_frontier_lower_bound"] is None
+    assert progress["census_complete"] is False
+    assert progress["entries_seen"] is None
+    assert "private" not in json.dumps(progress)
+
+
+@pytest.mark.parametrize(
+    "case,reason,check,stage,kind,field_count",
+    [
+        ("root-extra", "header_schema", "root_fields", "root_schema", None, 1),
+        ("file-extra", "entry_schema", "file_fields", "entry_schema", "packed_file", 2),
+        ("offset", "entry_offset", "offset_spelling", "entry_schema", "packed_file", None),
+        ("overlap", "entry_overlap", "overlap", "ranges", None, None),
+    ],
+    ids=["root-field-count", "file-field-count", "offset-category", "overlap-category"],
+)
+def test_schema_progress_uses_fixed_checks_and_counts_without_names_or_values(
+    tmp_path, case, reason, check, stage, kind, field_count
+):
+    bundle, resources = resources_for(tmp_path)
+    entry = {"offset": "0", "size": 1}
+    header = {"files": {"private-name.js": entry}}
+    if case == "root-extra":
+        header["private-root-field"] = "private-value"
+    elif case == "file-extra":
+        entry.update({"private-field-a": "private-value", "private-field-b": "private-value"})
+    elif case == "offset":
+        entry["offset"] = "1e0"
+    else:
+        header["files"]["private-second.js"] = {"offset": "0", "size": 1}
+    (resources / "app.asar").write_bytes(canonical_asar(header, b"x"))
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    progress = source["asar_validation"]
+    assert source["asar_header"]["reason"] == reason
+    assert progress["stage"] == stage
+    assert progress["schema_check"] == check
+    assert progress["entry_kind"] == kind
+    assert progress["unexpected_field_count"] == field_count
+    assert progress["census_complete"] is True
+    assert "private" not in json.dumps(progress)
+
+
+@pytest.mark.parametrize(
+    "case,reason,stage,check,json_attempt",
+    [
+        ("framing", "unsupported_framing", "framing", "size_pickle", False),
+        ("utf8", "header_json", "utf8", "utf8_decode", False),
+        ("json", "header_json", "json", "json_parse", True),
+        ("duplicate", "duplicate_json_key", "json", "duplicate_json_key", True),
+    ],
+    ids=["framing", "utf8", "json", "duplicate"],
+)
+def test_preparse_failures_leave_census_unknown(tmp_path, case, reason, stage, check, json_attempt):
+    bundle, resources = resources_for(tmp_path)
+    archive = canonical_asar({"files": {}})
+    if case == "framing":
+        archive = b"\0\0\0\0" + archive[4:]
+    elif case == "utf8":
+        archive = canonical_asar(None, json_bytes=b"\xff")
+    elif case == "json":
+        archive = canonical_asar(None, json_bytes=b"{")
+    else:
+        archive = canonical_asar(None, json_bytes=b'{"files":{},"files":{}}')
+    (resources / "app.asar").write_bytes(archive)
+    [source] = bundled_plugin_lifecycle(bundle)["sources"]
+    progress = source["asar_validation"]
+    assert source["asar_header"]["reason"] == reason
+    assert source["asar_preflight"]["json_parse_attempted"] is json_attempt
+    assert progress["stage"] == stage
+    assert progress["schema_check"] == check
+    assert progress["json_nodes_seen"] is None
+    assert progress["json_frontier_lower_bound"] is None
+    assert progress["max_depth_seen"] is None
+    assert progress["entries_seen"] is None
+    assert progress["census_complete"] is False
+
+
+@pytest.mark.parametrize("state", ["empty-asar", "standalone-js", "zero-budget"])
+def test_asar_validation_is_null_when_archive_validator_does_not_run(tmp_path, state):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    bundle, resources = resources_for(tmp_path)
+    path = resources / ("public.js" if state == "standalone-js" else "app.asar")
+    path.write_bytes(
+        b""
+        if state == "empty-asar"
+        else public_loader_body()
+        if state == "standalone-js"
+        else canonical_asar({"files": {}})
+    )
+    source = (
+        _plugin_source_references(resources, path, 0)
+        if state == "zero-budget"
+        else bundled_plugin_lifecycle(bundle)["sources"][0]
+    )
+    assert source["asar_validation"] is None

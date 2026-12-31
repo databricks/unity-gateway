@@ -181,13 +181,20 @@ validated packed JavaScript entries containing an existing public context and th
 existing mapped prefix. No members are opened/extracted; malformed or unsupported
 archives remain unresolved. Pinned archive compatibility is not proved locally.
 Separate eight-field `asar_preflight` metadata retains the raw declared UInt32
-header length, unchanged limit, mapped length and raw archive/prefix fit flags
+header length, current limit, mapped length and raw archive/prefix fit flags
 even when parsing refuses. Fit flags imply no validity. Size/canonical Pickle
 validation flags follow their existing checks; JSON-attempt becomes true only
 after strict UTF-8 decoding and immediately before `json.loads`. Unopened or
-non-ASAR sources retain null. Original `asar_header` maps, evidence, guards and
-1 MiB parse cap are unchanged. Real-file regressions cover oversized declarations,
-short mappings, malformed framing, UTF-8/JSON failures and unavailable sources.
+non-ASAR sources retain null. The reviewed serialized-header input limit is now
+8 MiB, based on measured declarations up to 5,366,112 bytes. This explicit eightfold
+increase permits 1–8 MiB headers to reach validation; other gates and limits remain.
+It is not a hard heap/RSS bound: `json.loads` allocates the tree before the unchanged
+20,000-node/depth-64 checks. Separate `asar_validation` reports fixed stages,
+visited nodes, the current frontier lower bound, depth seen, a census-complete flag,
+entries seen and fixed check/kind enums with unexpected-field counts only. Budget
+failures stop immediately; incomplete counts never claim totals. No header text,
+entry names or values are added. Real-file regressions cover both measured input
+sizes, the 8 MiB boundary, unchanged refusals and honest failure progress.
 Process-handoff diagnostics keep descendant identities, executable kinds and
 argument shape; they never export argument values, environment or unrelated
 processes. These observations do not replace native control receipts.

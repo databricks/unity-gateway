@@ -34,7 +34,7 @@ _PLUGIN_MODULE_CONTEXT_AFTER = 32 * 1024
 _PLUGIN_CHUNK_KEY = re.compile(
     rb"[{,][ \t\r\n]{0,64}(?P<key>525659|'525659'|\"525659\")[ \t\r\n]{0,64}:"
 )
-_PLUGIN_ASAR_HEADER_LIMIT = 1024 * 1024
+_PLUGIN_ASAR_HEADER_LIMIT = 8 * 1024 * 1024
 _PLUGIN_ASAR_NODE_LIMIT = 20_000
 _PLUGIN_ASAR_DEPTH_LIMIT = 64
 _PLUGIN_ASAR_PATH_LIMIT = 4096
@@ -45,7 +45,7 @@ class _PluginAsarInvalid(Exception):
     pass
 
 
-def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict, dict]:
+def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict, dict, dict]:
     declared = int.from_bytes(data[4:8], "little") if len(data) >= 8 else None
     preflight = {
         "declared_header_bytes": declared,
@@ -58,20 +58,35 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
         "json_parse_attempted": False,
     }
     metadata = {"status": "unresolved", "reason": "header_incomplete"}
+    validation = {
+        "stage": "framing",
+        "json_nodes_seen": None,
+        "json_frontier_lower_bound": None,
+        "max_depth_seen": None,
+        "census_complete": False,
+        "entries_seen": None,
+        "entry_kind": None,
+        "schema_check": "minimum_bytes",
+        "unexpected_field_count": None,
+    }
     try:
         if len(data) < 16:
             raise _PluginAsarInvalid("header_incomplete")
         payload = int.from_bytes(data[:4], "little")
         header_size = int.from_bytes(data[4:8], "little")
+        validation["schema_check"] = "size_pickle"
         if payload != 4 or header_size < 8 or header_size % 4:
             raise _PluginAsarInvalid("unsupported_framing")
         preflight["size_pickle_validated"] = True
+        validation["schema_check"] = "header_input_limit"
         if header_size > _PLUGIN_ASAR_HEADER_LIMIT:
             raise _PluginAsarInvalid("header_limit")
         body_start = 8 + header_size
+        validation["schema_check"] = "header_bounds"
         if body_start > size or body_start > len(data):
             raise _PluginAsarInvalid("header_incomplete")
         string_size = int.from_bytes(data[12:16], "little", signed=True)
+        validation["schema_check"] = "header_pickle"
         if (
             int.from_bytes(data[8:12], "little") != header_size - 4
             or string_size < 0
@@ -85,15 +100,19 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
             result = {}
             for key, value in pairs:
                 if key in result:
+                    validation["schema_check"] = "duplicate_json_key"
                     raise _PluginAsarInvalid("duplicate_json_key")
                 result[key] = value
             return result
 
         def invalid_constant(_value):
+            validation["schema_check"] = "json_constant"
             raise _PluginAsarInvalid("header_json")
 
         try:
+            validation.update(stage="utf8", schema_check="utf8_decode")
             text = data[16 : 16 + string_size].decode("utf-8")
+            validation.update(stage="json", schema_check="json_parse")
             preflight["json_parse_attempted"] = True
             header = json.loads(
                 text,
@@ -105,9 +124,16 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
             raise _PluginAsarInvalid("header_json") from None
         pending = [(header, 0)]
         nodes = 0
+        validation.update(stage="tree_budget", json_nodes_seen=0, schema_check="json_depth")
         while pending:
             value, depth = pending.pop()
             nodes += 1
+            validation.update(
+                json_nodes_seen=nodes,
+                json_frontier_lower_bound=None,
+                max_depth_seen=max(validation["max_depth_seen"] or 0, depth),
+                schema_check="json_depth",
+            )
             if depth > _PLUGIN_ASAR_DEPTH_LIMIT:
                 raise _PluginAsarInvalid("depth_limit")
             children = (
@@ -117,19 +143,53 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
                 if isinstance(value, list)
                 else ()
             )
+            validation.update(
+                schema_check="json_nodes",
+                json_frontier_lower_bound=nodes + len(pending) + len(children),
+            )
             if nodes + len(pending) + len(children) > _PLUGIN_ASAR_NODE_LIMIT:
                 raise _PluginAsarInvalid("node_limit")
             pending.extend((child, depth + 1) for child in children)
+        validation.update(
+            stage="root_schema",
+            census_complete=True,
+            schema_check="root_fields",
+            unexpected_field_count=len(set(header) - {"files"})
+            if isinstance(header, dict)
+            else None,
+        )
         if not isinstance(header, dict) or set(header) != {"files"}:
             raise _PluginAsarInvalid("header_schema")
         pending = [("", header, False)]
         packed = []
         links = unpacked = 0
+        validation.update(entries_seen=0)
         while pending:
             path, entry, inherited_unpacked = pending.pop()
+            validation.update(
+                stage="entry_schema",
+                entries_seen=validation["entries_seen"] + 1,
+                entry_kind=None,
+                schema_check="entry_object",
+                unexpected_field_count=None,
+            )
             if not isinstance(entry, dict):
                 raise _PluginAsarInvalid("entry_schema")
+            validation["entry_kind"] = (
+                "link"
+                if "link" in entry
+                else "directory"
+                if "files" in entry
+                else "unpacked_file"
+                if inherited_unpacked or entry.get("unpacked") is True
+                else "packed_file"
+                if "offset" in entry
+                else "unknown"
+            )
             if "link" in entry:
+                validation.update(
+                    schema_check="link_fields", unexpected_field_count=len(set(entry) - {"link"})
+                )
                 if (
                     set(entry) != {"link"}
                     or not isinstance(entry["link"], str)
@@ -138,14 +198,20 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
                     raise _PluginAsarInvalid("entry_schema")
                 links += 1
                 continue
+            validation["schema_check"] = "entry_flags"
             if "unpacked" in entry and type(entry["unpacked"]) is not bool:
                 raise _PluginAsarInvalid("entry_schema")
             excluded = inherited_unpacked or entry.get("unpacked", False)
             if "files" in entry:
+                validation.update(
+                    schema_check="directory_fields",
+                    unexpected_field_count=len(set(entry) - {"files", "unpacked"}),
+                )
                 if set(entry) - {"files", "unpacked"} or not isinstance(entry["files"], dict):
                     raise _PluginAsarInvalid("entry_schema")
                 for name, child in entry["files"].items():
                     relative = f"{path}/{name}" if path else name
+                    validation.update(schema_check="member_path", unexpected_field_count=None)
                     if (
                         not name
                         or name in {".", ".."}
@@ -156,10 +222,17 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
                         )
                     ):
                         raise _PluginAsarInvalid("entry_path")
+                    validation["schema_check"] = "path_length"
                     if len(relative.encode("utf-8")) > _PLUGIN_ASAR_PATH_LIMIT:
                         raise _PluginAsarInvalid("path_limit")
                     pending.append((relative, child, excluded))
                 continue
+            validation.update(
+                schema_check="file_fields",
+                unexpected_field_count=len(
+                    set(entry) - {"offset", "size", "unpacked", "executable", "integrity"}
+                ),
+            )
             if (
                 set(entry) - {"offset", "size", "unpacked", "executable", "integrity"}
                 or type(entry.get("size")) is not int
@@ -170,6 +243,14 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
                 raise _PluginAsarInvalid("entry_schema")
             if "integrity" in entry:
                 integrity = entry["integrity"]
+                validation.update(
+                    schema_check="integrity_fields",
+                    unexpected_field_count=len(
+                        set(integrity) - {"algorithm", "hash", "blockSize", "blocks"}
+                    )
+                    if isinstance(integrity, dict)
+                    else None,
+                )
                 if (
                     not isinstance(integrity, dict)
                     or set(integrity) != {"algorithm", "hash", "blockSize", "blocks"}
@@ -182,6 +263,7 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
                 ):
                     raise _PluginAsarInvalid("entry_schema")
             offset = entry.get("offset")
+            validation.update(schema_check="offset_spelling", unexpected_field_count=None)
             if (not excluded or "offset" in entry) and (
                 not isinstance(offset, str)
                 or re.fullmatch(r"0|[1-9][0-9]{0,15}", offset) is None
@@ -194,10 +276,14 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
             offset = int(offset)
             start = body_start + offset
             end = start + entry["size"]
+            validation.update(stage="ranges", schema_check="file_range")
             if offset > _PLUGIN_ASAR_SAFE_INTEGER or not body_start <= start <= end <= size:
                 raise _PluginAsarInvalid("entry_range")
             packed.append((path, start, end))
         previous_end = body_start
+        validation.update(
+            stage="ranges", entry_kind=None, schema_check="overlap", unexpected_field_count=None
+        )
         for _path, start, end in sorted(packed, key=lambda item: (item[1], item[2])):
             if start != end:
                 if start < previous_end:
@@ -214,10 +300,13 @@ def _plugin_asar_entries(data: bytes | mmap.mmap, size: int) -> tuple[list, dict
             excluded_unpacked=unpacked,
             excluded_non_js=len(packed) - len(javascript),
         )
-        return javascript, metadata, preflight
+        validation.update(
+            stage="complete", entry_kind=None, schema_check=None, unexpected_field_count=None
+        )
+        return javascript, metadata, preflight, validation
     except _PluginAsarInvalid as error:
         metadata["reason"] = error.args[0]
-        return [], metadata, preflight
+        return [], metadata, preflight, validation
 
 
 def _plugin_loader_capture() -> dict:
@@ -243,11 +332,17 @@ def _plugin_loader_references(
     data: bytes | mmap.mmap, size: int, path: Path, prior: list, slots: int
 ) -> dict:
     capture = _plugin_loader_capture()
-    result = {"loader_observations": [], "loader_capture": capture, "asar_preflight": None}
+    result = {
+        "loader_observations": [],
+        "loader_capture": capture,
+        "asar_preflight": None,
+        "asar_validation": None,
+    }
     if path.suffix == ".asar":
-        entries, metadata, preflight = _plugin_asar_entries(data, size)
+        entries, metadata, preflight, validation = _plugin_asar_entries(data, size)
         result["asar_header"] = metadata
         result["asar_preflight"] = preflight
+        result["asar_validation"] = validation
         if metadata["status"] != "validated":
             capture["reason"] = "asar_header_unresolved"
             return result
@@ -504,6 +599,7 @@ def _plugin_source_references(resources: Path, path: Path, byte_budget: int) -> 
         "loader_capture": _plugin_loader_capture(),
         "asar_header": {"status": "unresolved", "reason": "not_scanned"},
         "asar_preflight": None,
+        "asar_validation": None,
     }
     try:
         current = path
