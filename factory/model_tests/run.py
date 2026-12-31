@@ -68,7 +68,15 @@ APIS = {
 }
 # Harnesses whose files together have an example request for every API.
 EXAMPLES = ("copilot", "antigravity")
-CHECKS = ("prompt", "tool_call", "right_model", "multi_turn", "streaming", "image_tool_result")
+CHECKS = (
+    "prompt",
+    "tool_call",
+    "right_model",
+    "multi_turn",
+    "streaming",
+    "image_tool_result",
+    "structured_output",
+)
 # Opt-in, and run instead of the other checks. Google's safety filter blocks the prompt for some
 # Gemini models; a turn that ends on that block must end with a clear error, not a silent stop.
 BLOCKED_CHECK = "blocked_prompt"
@@ -146,6 +154,19 @@ NOTEBOOK = json.dumps(
     },
     indent=1,
 )
+# `structured_output` has the agent's final answer match this schema. Only harnesses whose spec has
+# the option run it.
+STRUCTURED = "structured_output"
+STRUCTURED_TASK = "What is the capital of Australia? Give only the city; leave out the country."
+STRUCTURED_SCHEMA = {
+    "type": "object",
+    # Optional on purpose: gateways have rejected schemas with a property left out of `required`.
+    "properties": {"city": {"type": "string"}, "country": {"type": "string"}},
+    "required": ["city"],
+    "additionalProperties": False,
+}
+STRUCTURED_SCHEMA_TEXT = json.dumps(STRUCTURED_SCHEMA)
+STRUCTURED_SCHEMA_FILE = "schema.json"
 INSTRUCTIONS = (
     "calc.py has a bug: add(a, b) should return the sum of a and b. "
     "Fix calc.py only. The test is `python3 test_calc.py`.\n"
@@ -922,6 +943,51 @@ def normal_stop(output: str, spec: dict) -> bool:
     return reason is None or reason in spec["stop"]["normal"]
 
 
+def structured_value(output: str, rule: dict) -> object | None:
+    """The final answer's structured value, or None if there is none or it isn't JSON.
+
+    The rule's paths are tried in order and the first non-null value wins, so a harness that puts
+    the object in one field and its text in another both work. Text is parsed as JSON.
+    """
+    events = [
+        event
+        for event in json_events(output)
+        if all(event_value(event, path) == want for path, want in rule["where"].items())
+    ]
+    if not events:
+        return None
+    paths = [rule["value"]] if isinstance(rule["value"], str) else rule["value"]
+    found = [value for path in paths if (value := event_value(events[-1], path)) is not None]
+    value = found[0] if found else None
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
+
+def structured_problem(output: str, rule: dict) -> str:
+    """Why the final answer misses the structured_output check, or "" when it passes."""
+    value = structured_value(output, rule)
+    if value is None:
+        return "The final answer wasn't JSON."
+    if not isinstance(value, dict):
+        return "The final answer didn't fit the schema: it isn't a JSON object."
+    misfit = ""
+    if not isinstance(value.get("city"), str):
+        misfit = "city is missing or isn't a string"
+    elif extra := sorted(set(value) - {"city", "country"}):
+        misfit = f"unexpected keys {', '.join(extra)}"
+    elif "country" in value and not isinstance(value["country"], str):
+        misfit = "country isn't a string"
+    if misfit:
+        return f"The final answer didn't fit the schema: {misfit}."
+    if "canberra" not in value["city"].lower():
+        return "The final answer didn't name Canberra as the city."
+    return ""
+
+
 def fixed(work: Path) -> bool:
     """Judge calc.py with our own copy of the test, in case the agent edited the test instead."""
     source = work / "calc.py"
@@ -1321,6 +1387,7 @@ class Runner:
                 MULTI_TURN: [],
                 STREAMING: [],
                 IMAGE_CHECK: [],
+                STRUCTURED: [],
                 **({DEFERRED_TOOL: []} if self.deferred_tool else {}),
             },
             "reported_models": [],
@@ -1348,6 +1415,9 @@ class Runner:
             later = [row["checks"][STREAMING], row["checks"]["tool_call"]]
             if self.spec.get("tool_server"):
                 later += [row["checks"][MULTI_TURN], row["checks"][IMAGE_CHECK]]
+            # Only a harness with the option runs the check, so its NOT RUN doesn't decide the row.
+            if STRUCTURED in self.spec:
+                later.append(row["checks"][STRUCTURED])
             if self.deferred_tool:
                 later.append(row["checks"][DEFERRED_TOOL])
             if "FAIL" in later:
@@ -1432,6 +1502,12 @@ class Runner:
             )
             problems.append(f"{MULTI_TURN}: not tested, it needs the test MCP server.")
             problems.append(f"{IMAGE_CHECK}: not tested, it needs the test MCP server.")
+        if STRUCTURED in self.spec:
+            problems.append(self._check(STRUCTURED, STRUCTURED_TASK, model, row))
+        else:
+            problems.append(
+                f"{STRUCTURED}: not tested, {self.harness} has no structured output option."
+            )
         if self.deferred_tool:
             problems.append(self._check(DEFERRED_TOOL, DEFERRED_TASK, model, row))
         unverified = "right_model is unverified: CI has no gateway usage records."
@@ -1517,6 +1593,8 @@ class Runner:
             ]
             if check == BLOCKED_CHECK:
                 files.append(("secret.txt", SECRET))
+            if check == STRUCTURED:
+                files.append((STRUCTURED_SCHEMA_FILE, STRUCTURED_SCHEMA_TEXT))
             for name, content in files:
                 (work / name).write_text(content, encoding="utf-8")
             if check == DEFERRED_TOOL:
@@ -1543,6 +1621,11 @@ class Runner:
             row["reported_models"] = sorted(names)
             searched = check == DEFERRED_TOOL and used_tool_search(home)
             counted = counted_to(output, self.spec["answers"]) if check == STREAMING else 0
+            structured = (
+                structured_value(output, self.spec[STRUCTURED]["answer"])
+                if check == STRUCTURED
+                else None
+            )
         finally:
             shutil.rmtree(root, ignore_errors=True)  # Agent configs can hold a token.
         attempt = {
@@ -1557,6 +1640,8 @@ class Runner:
             **({"image_read": read} if images is not None else {}),
             # None when the harness doesn't report one.
             **({"stop_reason": stop_reason(output, self.spec)} if check == STREAMING else {}),
+            # The parsed answer, or None when there is none, so a try shows what the agent gave.
+            **({"structured": structured} if check == STRUCTURED else {}),
         }
         if not kind and server and read and read != server.code:
             # A pass on a misread digit stays visible in the reason.
@@ -1601,6 +1686,11 @@ class Runner:
                         f"The answer was whole, but the harness reported the stop reason "
                         f"{attempt['stop_reason']!r}, not {' or '.join(map(repr, normal))}."
                     )
+            if check == STRUCTURED and kind == "wrong result" and finished:
+                # The last answer's own problem; a later error on the turn keeps the agent's text.
+                attempt["error"] = (
+                    structured_problem(output, self.spec[STRUCTURED]["answer"]) or attempt["error"]
+                )
         return attempt
 
     def add_tool_server(self, home: Path, case_id: str, work: Path, server: TestServer) -> str:
@@ -1640,8 +1730,10 @@ class Runner:
                 "{model}": model if service else self.model_argument(model),
                 "{prompt}": prompt,
                 "{uuid}": str(uuid.uuid4()),
+                "{schema}": STRUCTURED_SCHEMA_TEXT,
+                "{schema_file}": str(work / STRUCTURED_SCHEMA_FILE),
             }
-            command = self.spec[DEFERRED_TOOL]["command"] if check == DEFERRED_TOOL else None
+            command = self.spec[check]["command"] if check in (DEFERRED_TOOL, STRUCTURED) else None
             argv = [values.get(argument, argument) for argument in command or self.spec["command"]]
             if service:
                 argv[2:2] = ["--provider", service]
@@ -1686,6 +1778,9 @@ class Runner:
                         and normal_stop(out, self.spec)
                     ),
                     DEFERRED_TOOL: lambda: notebook_edited(work),
+                    STRUCTURED: lambda: (
+                        not structured_problem(out, self.spec[STRUCTURED]["answer"])
+                    ),
                 }
                 judge = judges.get(check, lambda: answered(out, self.spec["answers"]))
                 passed = not failed and judge()
@@ -1869,6 +1964,7 @@ def summary(rows: list[dict]) -> str:
         "Multi-turn",
         "Streaming",
         "Image tool result",
+        "Structured output",
     ]
     head += [*(title for _, title in extras), "Reason"]
     lines = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
@@ -1882,6 +1978,7 @@ def summary(rows: list[dict]) -> str:
             checks.get(MULTI_TURN, "NOT RUN"),
             checks.get(STREAMING, "NOT RUN"),
             checks.get(IMAGE_CHECK, "NOT RUN"),
+            checks.get(STRUCTURED, "NOT RUN"),
             *(checks.get(check, "NOT RUN") for check, _ in extras),
             row["reason"],
         ]

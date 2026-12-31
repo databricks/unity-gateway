@@ -11,6 +11,7 @@
     {"where": {"type": "turn.failed"}, "text": "error.message"},
     {"where": {"type": "turn.failed"}, "text": "error"}
   ],
+  "structured_output": {"command": ["ug", "codex", "--workspace", "{workspace}", "--", "exec", "--json", "--skip-git-repo-check", "-c", "approval_policy=\"never\"", "--sandbox", "workspace-write", "--model", "{model}", "--output-schema", "{schema_file}", "{prompt}"], "answer": {"where": {"item.type": "agent_message"}, "value": "item.text"}},
   "direct": {
     "path": "/ai-gateway/codex/v1/responses",
     "body": {

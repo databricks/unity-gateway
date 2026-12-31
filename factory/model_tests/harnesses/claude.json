@@ -5,6 +5,7 @@
   "env": {"DISABLE_AUTOUPDATER": "1"},
   "forwards_ug_headers": true,
   "deferred_tool": {"command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "ToolSearch,Read,NotebookEdit", "--disallowedTools", "Write,Edit,Bash", "--output-format", "json"]},
+  "structured_output": {"command": ["ug", "claude", "--workspace", "{workspace}", "--model", "{model}", "--", "-p", "{prompt}", "--allowedTools", "Read", "--json-schema", "{schema}", "--output-format", "json"], "answer": {"where": {"type": "result", "is_error": false}, "value": ["structured_output", "result"]}},
   "answers": [{"where": {"type": "result", "is_error": false}, "text": "result"}],
   "stop": {"where": {"type": "result"}, "reason": "stop_reason", "normal": ["end_turn"]},
   "errors": [

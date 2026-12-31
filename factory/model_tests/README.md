@@ -155,14 +155,23 @@ Every attempt starts from a fresh home and folder.
   misread digit puts "read 7446 for 9446 (1 digit off)" in the reason, so drift stays visible.
   The code is new for each try. Pi has no MCP server, so its `image_tool_result` stays `NOT RUN` and
   its reason says so.
+- `structured_output`, for an agent whose harness file sets `structured_output`: the agent is asked
+  for the capital of Australia as a JSON object that fits a schema. `city` is required and `country`
+  is optional, since gateways have rejected schemas with an optional property. The check passes when
+  the final answer is an object whose `city` names Canberra, with no keys but `city` and `country`,
+  and `country` a string if present. Codex reads the schema from a file, and Claude Code takes it on
+  its command line; Claude's answer is its `structured_output` field, or else its `result` text read
+  as JSON. Each try records `structured`, the parsed object or `null`. Pi has no such option, so its
+  check stays `NOT RUN` and its reason says so.
 - `deferred_tool`, only when asked: some agents load a tool only on request, through tool search.
   The agent loads Claude Code's NotebookEdit that way and replaces the first cell of a prepared
   `notebook.ipynb`. It passes when the cell holds the requested source. Each try records
   `tool_search`, whether the saved session shows a `ToolSearch` call, as a hint: the edit is the test.
 
 `status` is `PASS` when every check run passes, `PARTIAL` when the prompt passes and `streaming`,
-`tool_call`, `multi_turn`, `image_tool_result` or `deferred_tool` fails, `FAIL` when the prompt fails,
-and `NOT RUN` otherwise, when a check couldn't be tested. `checks` shows which.
+`tool_call`, `multi_turn`, `image_tool_result`, `structured_output` or `deferred_tool` fails, `FAIL`
+when the prompt fails, and `NOT RUN` otherwise, when a check couldn't be tested. `checks` shows
+which.
 
 `NOT SUPPORTED` means ug itself refused to launch the model, because it doesn't offer it for that
 agent. That is one try of kind `not offered`, with outcome `untested`, and it isn't repeated.
@@ -285,6 +294,13 @@ run the agent and read its output:
   the same placeholders as `command`. It should allow tool search and the tool, and nothing that
   could change the notebook another way. Add the `deferred_tool` input to the agent's workflow too;
   copy it from `claude-model-compatibility.yml`.
+- `structured_output` (optional): `{"command": [...], "answer": {"where": {...}, "value": ...}}`,
+  the launch for the `structured_output` check. Its command has the usual placeholders plus
+  `{schema}`, the schema as JSON text, and `{schema_file}`, a path the runner writes the schema to,
+  for an agent that reads it from a file. `answer.where` picks the final event, as `answers` does,
+  and `answer.value` is a path, or a list of paths tried in order using the first non-null one.
+  Text there is parsed as JSON. The check needs no workflow input; it runs for every harness whose
+  file has this entry.
 - `not_offered` (optional): ug's exact words when it doesn't offer the model for this agent. Any other
   launch error is judged as usual.
 - `model_name` (optional): how to write the model's name, such as `provider/{model}`, or `codex`

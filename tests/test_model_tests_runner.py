@@ -155,6 +155,22 @@ if "4-digit code" in " ".join(args) and mcp.exists():
         rpc(2, "tools/call", {{"name": "get_image", "arguments": {{}}}})
         server.stdin.close()
         server.wait()
+# The structured task names no code, so the stub answers in its mode's shape. It records the argv,
+# and for Codex the schema file it was given, so the test can check both.
+structured = "--json-schema" in args or "--output-schema" in args
+if structured:
+    shapes = {{
+        "badjson": "The capital is Canberra.",
+        "extrakey": json.dumps({{"city": "Canberra", "population": 1}}),
+        "wrongcity": json.dumps({{"city": "Sydney"}}),
+    }}
+    answer = shapes.get(mode, json.dumps({{"city": "Canberra"}}))
+    seen = {{"args": args}}
+    if "--output-schema" in args:
+        path = args[args.index("--output-schema") + 1]
+        seen["schema_path"] = path
+        seen["schema_file"] = json.loads(pathlib.Path(path).read_text())
+    pathlib.Path(sys.argv[0]).with_name("structured.json").write_text(json.dumps(seen))
 transcript = pathlib.Path.home() / ".claude/projects/p/s.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 events = [{{"type": "assistant", "message": {{"model": "claude-haiku-5-5"}}}}]
@@ -175,7 +191,11 @@ if args[0] == "codex":
     print(json.dumps({{"type": "item.completed", "item": item}}))
 else:
     stop = "max_tokens" if counting and mode == "cutoff" else "end_turn"
-    print(json.dumps({{"type": "result", "is_error": False, "result": answer, "stop_reason": stop}}))
+    event = {{"type": "result", "is_error": False, "result": answer, "stop_reason": stop}}
+    # Claude Code puts the parsed object in structured_output; without it, the text is the answer.
+    if structured and mode != "badjson":
+        event["structured_output"] = json.loads(answer)
+    print(json.dumps(event))
 """
 
 
@@ -746,6 +766,161 @@ def test_pi_reports_image_tool_result_as_untested(monkeypatch, tmp_path):
     assert not any("get_image" in " ".join(argv) for argv in launches)
 
 
+def test_pi_reports_structured_output_as_not_run(monkeypatch, tmp_path):
+    answer = pi_event(stopReason="stop", content=[{"type": "text", "text": "Canberra"}])
+    row, launches = launch_result(monkeypatch, tmp_path, "pi", (0, answer, ""))
+
+    assert row["checks"]["structured_output"] == "NOT RUN"
+    assert row["tries"]["structured_output"] == []
+    assert "structured_output: not tested, pi has no structured output option." in row["reason"]
+    assert not any("--output-schema" in argv or "--json-schema" in argv for argv in launches)
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_structured_output_passes_when_the_final_answer_fits_the_schema(launch, harness):
+    code, [row], _, _ = launch(
+        "works", "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert code == 0 and row["status"] == "PASS"
+    assert row["checks"]["structured_output"] == "PASS"
+    [attempt] = row["tries"]["structured_output"]
+    assert attempt["structured"] == {"city": "Canberra"}
+
+
+@posix_only
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize(
+    ("mode", "structured", "error"),
+    [
+        ("badjson", None, "The final answer wasn't JSON."),
+        (
+            "extrakey",
+            {"city": "Canberra", "population": 1},
+            "The final answer didn't fit the schema: unexpected keys population.",
+        ),
+        ("wrongcity", {"city": "Sydney"}, "The final answer didn't name Canberra as the city."),
+    ],
+)
+def test_structured_output_fails_on_a_bad_final_answer(launch, harness, mode, structured, error):
+    code, [row], _, _ = launch(
+        mode, "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
+    )
+
+    assert row["checks"]["structured_output"] == "FAIL" and row["status"] == "PARTIAL"
+    tries = row["tries"]["structured_output"]
+    assert len(tries) == run.ATTEMPTS
+    assert {json.dumps(attempt["structured"]) for attempt in tries} == {json.dumps(structured)}
+    assert tries[0]["error"] == error
+
+
+@posix_only
+def test_codex_is_given_a_schema_file_that_holds_the_schema(launch):
+    code, [row], _, binaries = launch("works", "gpt-6-1-sol", harness="codex")
+
+    assert row["checks"]["structured_output"] == "PASS"
+    seen = json.loads((binaries / "structured.json").read_text())
+    args = seen["args"]
+    assert Path(seen["schema_path"]).is_absolute()
+    assert args[args.index("--output-schema") + 1] == seen["schema_path"]
+    assert seen["schema_file"] == json.loads(run.STRUCTURED_SCHEMA_TEXT)
+    assert args[-1] == run.STRUCTURED_TASK
+
+
+@posix_only
+def test_claude_is_given_the_schema_inline_and_only_the_read_tool(launch):
+    code, [row], _, binaries = launch("works", harness="claude")
+
+    assert row["checks"]["structured_output"] == "PASS"
+    args = json.loads((binaries / "structured.json").read_text())["args"]
+    assert args[args.index("--json-schema") + 1] == run.STRUCTURED_SCHEMA_TEXT
+    assert args[args.index("--allowedTools") + 1] == "Read"
+    assert args[args.index("--output-format") + 1] == "json"
+
+
+@pytest.mark.parametrize(
+    "harness", [harness for harness in run.HARNESSES if "structured_output" in SPECS[harness]]
+)
+def test_structured_output_spec_has_a_schema_placeholder_and_an_answer(harness):
+    spec = SPECS[harness]["structured_output"]
+
+    assert "{prompt}" in spec["command"]
+    assert {"{schema}", "{schema_file}"} & set(spec["command"])
+    assert spec["answer"]["where"] and spec["answer"]["value"]
+
+
+def test_structured_value_reads_the_object_field_or_falls_back_to_result_text():
+    rule = SPECS["claude"]["structured_output"]["answer"]
+    object_field = {
+        "type": "result",
+        "is_error": False,
+        "result": "",
+        "structured_output": {"city": "Canberra"},
+    }
+    text_only = {
+        "type": "result",
+        "is_error": False,
+        "structured_output": None,
+        "result": '{"city": "Canberra"}',
+    }
+    prose = {"type": "result", "is_error": False, "result": "Canberra"}
+
+    assert run.structured_value(json.dumps(object_field), rule) == {"city": "Canberra"}
+    assert run.structured_value(json.dumps(text_only), rule) == {"city": "Canberra"}
+    assert run.structured_value(json.dumps(prose), rule) is None
+    assert run.structured_value("", rule) is None
+
+
+def test_structured_value_reads_the_last_agent_message_for_codex():
+    rule = SPECS["codex"]["structured_output"]["answer"]
+    events = [
+        {"type": "item.completed", "item": {"type": "reasoning", "text": '{"city": "Sydney"}'}},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": '{"city": "Perth"}'}},
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": '{"city": "Canberra"}'},
+        },
+    ]
+    output = "\n".join(map(json.dumps, events))
+
+    assert run.structured_value(output, rule) == {"city": "Canberra"}
+
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        ({"city": "Canberra"}, ""),
+        ({"city": "canberra, ACT", "country": "Australia"}, ""),
+        ({"city": "Sydney"}, "The final answer didn't name Canberra as the city."),
+        (
+            {"city": "Canberra", "population": 1},
+            "The final answer didn't fit the schema: unexpected keys population.",
+        ),
+        (
+            {"country": "Australia"},
+            "The final answer didn't fit the schema: city is missing or isn't a string.",
+        ),
+        (
+            {"city": "Canberra", "country": 1},
+            "The final answer didn't fit the schema: country isn't a string.",
+        ),
+        (
+            ["Canberra"],
+            "The final answer didn't fit the schema: it isn't a JSON object.",
+        ),
+        (None, "The final answer wasn't JSON."),
+    ],
+)
+def test_structured_problem_names_the_first_way_the_answer_misses(value, problem):
+    rule = SPECS["claude"]["structured_output"]["answer"]
+    output = json.dumps(
+        {"type": "result", "is_error": False, "result": "", "structured_output": value}
+    )
+
+    assert run.structured_problem(output, rule) == problem
+
+
 def test_each_clue_leads_to_the_next_and_the_last_to_the_token(tmp_path):
     log = tmp_path / "log.jsonl"
     clues = ["clue-a", "clue-b", "clue-c", "token-d"]
@@ -1137,7 +1312,8 @@ def test_summary_keeps_a_multi_line_error_in_one_table_cell():
     row = {"model": "m", "status": "NOT RUN", "checks": checks, "reason": "one\ntwo | three"}
 
     assert run.summary([row]).splitlines()[2:] == [
-        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | one two \| three |"
+        r"| m | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN "
+        r"| one two \| three |"
     ]
 
 
@@ -3594,7 +3770,7 @@ def test_a_blocked_prompt_summary_has_its_own_column():
 
     assert run.summary([row]).splitlines()[0] == (
         "| Model | Status | Prompt | Tool call | Multi-turn | Streaming | Image tool result "
-        "| Blocked prompt | Reason |"
+        "| Structured output | Blocked prompt | Reason |"
     )
 
 
