@@ -711,7 +711,7 @@ def test_the_test_server_lists_and_answers_get_image(tmp_path):
         assert answer["result"]["isError"] is False
         assert picture["type"] == "image" and picture["mimeType"] == "image/png"
         assert read_code(base64.b64decode(picture["data"]), 4) == "4821"
-    # Served once, the file is gone, so an agent whose result was dropped can't open it instead.
+    # Read as the server started, the file is gone, so the agent can't open it instead.
     assert not image.exists()
     [*_, again] = replies(messages[:1] + messages[2:3])
     assert again["result"]["isError"] is True
@@ -865,7 +865,9 @@ def test_code_read_takes_one_code_exact_or_one_digit_off(said, read):
 
 @posix_only
 @pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_the_code_is_nowhere_the_agent_can_read_but_the_picture(launch, harness):
+def test_the_code_is_nowhere_the_agent_can_read_but_the_picture(launch, monkeypatch, harness):
+    # A fixed code, so it can't collide with a date or port in the files by chance.
+    monkeypatch.setattr(run.random, "randint", lambda low, high: 7193)
     code, [row], _, binaries = launch(
         "works", "gpt-6-1-sol" if harness == "codex" else "claude-haiku-5-5", harness=harness
     )
@@ -876,12 +878,12 @@ def test_the_code_is_nowhere_the_agent_can_read_but_the_picture(launch, harness)
     # it. Hex runs are skipped, since a random id can hold any four digits.
     alone = re.compile(rf"(?<![0-9a-f]){seen['drawn']}(?![0-9a-f])")
     visible = [*seen["args"], *seen["env"].values(), *seen["files"], *seen["files"].values()]
-    assert re.fullmatch(r"[1-9]\d{3}", seen["drawn"])
+    assert seen["drawn"] == "7193"
     assert [text for text in visible if alone.search(text)] == []
     [server] = [
         json.loads(text) for path, text in seen["files"].items() if path.endswith(".stub-mcp.json")
     ]
-    # The picture itself is gone once served, so the agent can't open it instead of the result.
+    # The picture itself is gone once the server starts, so the agent can't open it instead.
     assert not Path(server[server.index("--image") + 1]).exists()
 
 
@@ -969,7 +971,8 @@ def test_every_new_test_server_draws_a_fresh_four_digit_code(tmp_path):
     assert len({server.code for server in servers}) > 1
     # The server gets the picture, never the code: its arguments are in the agent's config.
     argv = servers[0].argv()
-    assert "--code" not in argv and servers[0].code not in argv
+    alone = re.compile(rf"(?<![0-9a-f]){servers[0].code}(?![0-9a-f])")
+    assert "--code" not in argv and not any(alone.search(part) for part in argv)
     image = Path(argv[argv.index("--image") + 1])
     assert image == servers[0].image and image.parent == tmp_path
     assert read_code(image.read_bytes(), 4) == servers[0].code

@@ -157,9 +157,9 @@ _IMAGES: dict[Path, bytes] = {}
 
 
 def served_image(image: Path | None) -> bytes | None:
-    """The PNG get_image returns, or None if there is none. The first call reads it and deletes the
-    file: its path is in the agent's own config, so a model whose tool result was dropped could
-    otherwise open the picture itself. Later calls in this process reuse the bytes."""
+    """The PNG get_image returns, or None if there is none. `serve` reads it as the server starts
+    and deletes the file: its path is in the agent's own config, so an agent could otherwise open
+    the picture itself, with or without the tool result. Later calls reuse the bytes."""
     if image is None:
         return None
     if image not in _IMAGES:
@@ -245,6 +245,7 @@ def reply(
 
 
 def serve(word: str, log: Path, clues: tuple[str, ...] = (), image: Path | None = None) -> None:
+    served_image(image)
     for line in sys.stdin:
         try:
             message = json.loads(line)

@@ -151,8 +151,8 @@ Every attempt starts from a fresh home and folder.
   server's `get_image` tool, which takes no arguments and returns a PNG of a 4-digit code, drawn
   with a built-in 5x7 font so the digits are large and plain. The runner draws the PNG and passes
   the server only its path, since the server's arguments sit in the agent's own config. The server
-  reads the file on the first `get_image` call and deletes it, so after that the picture is only in
-  the tool result. The check passes when the log shows a valid `get_image` call and
+  reads the file as it starts and deletes it, so from then on the picture is only in the tool
+  result. The check passes when the log shows a valid `get_image` call and
   the final text gives exactly one 4-digit number that is the code, or the code with one digit
   wrong: a model that got the image can misread a digit, and a made-up code is that close 0.4% of
   the time. A reply with several 4-digit numbers fails, since each guess would get that chance.
