@@ -279,7 +279,7 @@ def test_ug_codex_desktop_windows_session_commands(live_session, workspace, subt
         bundled_plugin_lifecycle(
             app.package_root,
             resources=app.package_root / "app/resources",
-            runtime_context_policy="tail-v1",
+            runtime_context_policy="span-v1",
         ),
     )
     native_cli = windows_bundled_codex(

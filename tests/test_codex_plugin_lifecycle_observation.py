@@ -4851,7 +4851,7 @@ def test_runtime_focus_member_mode_reuses_one_open_map_parse_and_never_reads_pri
     assert "PRIVATE_EXCLUDED_FOCUS" not in json.dumps(report)
 
 
-def test_runtime_focus_both_native_callers_explicitly_select_one_getter_tail_report():
+def test_runtime_focus_both_native_callers_explicitly_select_one_getter_span_report():
     import ast
 
     root = Path(__file__).parent / "integration"
@@ -4868,7 +4868,7 @@ def test_runtime_focus_both_native_callers_explicitly_select_one_getter_tail_rep
         policies = [arg.value for arg in calls[0].keywords if arg.arg == "runtime_context_policy"]
         assert len(policies) == 1
         assert isinstance(policies[0], ast.Constant)
-        assert policies[0].value == "tail-v1"
+        assert policies[0].value == "span-v1"
 
 
 def test_runtime_focus_member_mode_keeps_source_cap_and_never_opens_seventeenth_source(
@@ -6249,3 +6249,714 @@ def test_runtime_tail_source_cap_does_not_open_seventeenth_candidate(tmp_path, m
     assert cap["coverage_complete"] is False
     assert cap["lookup_scan_performed"] is False and cap["lookup_other_count"] is None
     assert cap["context_bytes_read"] == 0
+
+
+def test_runtime_span_captures_every_other_token_while_legacy_unique_fields_stay_null(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    suffix = b" " * 20000 + b"})[e];" + b" " * 100 + b"x=({1:2})[e];"
+    suffix += b'c=({3:4})[e]+".css",' + b" " * 40000
+    contents = tail_contents(suffix)
+    starts = write_coquery_archive(resources, contents)
+    legacy = bundled_plugin_lifecycle(bundle, runtime_context_policy="tail-v1")
+    assert legacy["runtime_symbol_key_getter_tail_capture"]["reason"] == "lookup_other_ambiguous"
+    assert legacy["runtime_symbol_key_getter_tail_capture"]["context_bytes_read"] == 0
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    assert report["runtime_context_selection"] == {
+        "policy": "span-v1",
+        "key_context": "not_requested",
+        "member_context": "not_requested",
+        "getter_context": "not_requested",
+        "tail_context": "not_requested",
+        "runtime_read_limit_bytes": 32768,
+    }
+    [source] = report["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert len(cap) == 70
+    assert cap["context_focus"] == "span-v1"
+    assert cap["lookup_other_count"] == 2
+    assert cap["lookup_known_css_shape_count"] == 1
+    assert cap["lookup_raw_token_match_count"] == 3
+    assert cap["lookup_classification_byte_checks"] == 9
+    body = contents["candidate.js"]
+    a = starts["candidate.js"] + body.index(b"})[e];")
+    z = starts["candidate.js"] + body.index(b"})[e];", body.index(b"})[e];") + 5) + 5
+    assert cap["lookup_other_span_start"] == a
+    assert cap["lookup_other_span_end"] == z
+    assert cap["lookup_other_span_bytes"] == z - a
+    assert cap["lookup_other_span_complete"] is cap["lookup_other_span_within_limit"] is True
+    assert cap["key_span_before_other_span"] is True
+    assert cap["lookup_candidate_span_start"] is cap["lookup_candidate_span_end"] is None
+    assert cap["key_span_between_opener_and_lookup"] is None
+    assert cap["ambiguous"] is False
+    [obs] = source["runtime_symbol_key_getter_other_span_observations"]
+    assert obs["reference_kind"] == "public_p_u_all_other_lookup_span"
+    assert obs["lookup_other_count"] == 2
+    assert obs["lookup_other_span_start"] == a and obs["lookup_other_span_end"] == z
+    assert obs["lookup_other_span_in_context"] is True
+    assert obs["lookup_candidate_span_start"] is obs["lookup_candidate_span_end"] is None
+    assert obs["lookup_candidate_in_context"] is None
+    assert obs["getter_candidate_span_start"] == cap["getter_candidate_span_start"]
+    assert obs["getter_candidate_in_context"] is False
+    assert obs["context"].count("})[e];") == 2
+    assert cap["context_bytes_read"] == cap["total_runtime_context_bytes_read"] == 32768
+    assert source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+    for key in (
+        "lexical_context_verified",
+        "runtime_binding_established",
+        "mapping_resolved",
+        "definitions_resolved",
+    ):
+        assert obs[key] is False
+    for family in (
+        "runtime_symbol_key",
+        "runtime_symbol_key_member",
+        "runtime_symbol_key_getter",
+        "runtime_symbol_key_getter_tail",
+    ):
+        assert family + "_capture" not in report and family + "_capture" not in source
+        assert family + "_observations" not in source
+
+
+def span_contents(length=100, *, padding=20000, after=b" " * 40000):
+    tokens = b"})[e]" if length == 5 else b"})[e]" + b" " * (length - 10) + b"})[e]"
+    return tail_contents(b" " * padding + tokens + b";" + after)
+
+
+@pytest.mark.parametrize("length", [5, 10, 100, 32767, 32768, 32769, 90000])
+def test_runtime_span_full_width_boundaries_preserve_every_endpoint_without_subset(
+    tmp_path, length
+):
+    bundle, resources = resources_for(tmp_path)
+    contents = span_contents(length)
+    starts = write_coquery_archive(resources, contents)
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    [source] = report["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    a = starts["candidate.js"] + contents["candidate.js"].index(b"})[e]")
+    assert cap["lookup_other_span_start"] == a
+    assert cap["lookup_other_span_end"] == a + length
+    assert cap["lookup_other_span_bytes"] == length
+    assert cap["lookup_other_span_complete"] is True
+    assert cap["lookup_other_count"] == (1 if length == 5 else 2)
+    assert cap["lookup_other_span_within_limit"] is (length <= 32768)
+    if length > 32768:
+        assert cap["reason"] == "lookup_other_span_limit"
+        assert cap["context_bytes_read"] == 0
+        assert source["runtime_symbol_key_getter_other_span_observations"] == []
+    else:
+        [obs] = source["runtime_symbol_key_getter_other_span_observations"]
+        assert obs["lookup_other_span_in_context"] is True
+        assert (
+            obs["context_start"] <= a and a + length <= obs["context_start"] + obs["context_bytes"]
+        )
+        assert cap["context_bytes_read"] == cap["total_runtime_context_bytes_read"] == 32768
+        if length == 32768:
+            assert obs["context_start"] == a and obs["context_bytes"] == length
+        if length == 5:
+            assert obs["lookup_candidate_span_start"] == a
+            assert obs["lookup_candidate_in_context"] is True
+        else:
+            assert obs["lookup_candidate_span_start"] is obs["lookup_candidate_in_context"] is None
+    for key in (
+        "lookup_other_span_start",
+        "lookup_other_span_end",
+        "lookup_other_span_bytes",
+        "lookup_other_span_within_limit",
+        "key_span_before_other_span",
+        "lookup_other_span_complete",
+    ):
+        assert report["runtime_symbol_key_getter_other_span_capture"][key] == cap[key]
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 7])
+def test_runtime_span_never_clamps_other_count_and_keeps_classifier_byte_checks(tmp_path, count):
+    bundle, resources = resources_for(tmp_path)
+    suffix = b" ; ".join([b"})[e]"] * count) + b';c=({1:2})[e]+".css",'
+    contents = tail_contents(suffix)
+    write_coquery_archive(resources, contents)
+    old = bundled_plugin_lifecycle(bundle, runtime_context_policy="tail-v1")
+    new = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    previous = old["runtime_symbol_key_getter_tail_capture"]
+    cap = new["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["lookup_other_count"] == count
+    assert cap["lookup_raw_token_match_count"] == count + 1
+    assert cap["lookup_known_css_shape_count"] == 1
+    assert cap["lookup_other_span_bytes"] == count * 5 + (count - 1) * 3
+    assert cap["lookup_classification_byte_checks"] == count + 7
+    for key in (
+        "probe_bytes_searched",
+        "classification_byte_checks",
+        "raw_token_match_count",
+        "prefix_byte_checks",
+        "lookup_bytes_searched",
+        "lookup_classification_byte_checks",
+        "lookup_candidate_span_start",
+        "lookup_candidate_span_end",
+        "key_span_between_opener_and_lookup",
+    ):
+        assert cap[key] == previous[key]
+    [obs] = new["sources"][0]["runtime_symbol_key_getter_other_span_observations"]
+    assert obs["lookup_other_count"] == count
+    assert obs["lexical_context_verified"] is obs["mapping_resolved"] is False
+
+
+def test_runtime_span_far_third_other_refuses_even_when_first_two_would_fit(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(
+        resources, tail_contents(b"})[e];x=({1:2})[e];" + b" " * 50000 + b"y=({3:4})[e];")
+    )
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["lookup_other_count"] == 3
+    assert cap["lookup_other_span_bytes"] > 50000
+    assert cap["lookup_other_span_within_limit"] is False
+    assert cap["reason"] == "lookup_other_span_limit"
+    assert cap["context_bytes_read"] == 0
+    assert source["runtime_symbol_key_getter_other_span_observations"] == []
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "unique-prekey",
+        "early-and-late",
+        "key-before-opener",
+        "key-after-span",
+        "ordered",
+        "pre-opener-token",
+    ],
+)
+def test_runtime_span_numeric_order_is_information_only_and_never_filters_early_other(
+    tmp_path, layout
+):
+    bundle, resources = resources_for(tmp_path)
+    before, body, suffix, after = b"", b"525659:1", b"})[e];", b""
+    if layout == "unique-prekey":
+        body, suffix = b"n=({1:2})[e];,525659:1", b";"
+    elif layout == "early-and-late":
+        body = b"n=({1:2})[e];,525659:1"
+    elif layout == "key-before-opener":
+        before, body = b"var m={525659:1};", b"1:2"
+    elif layout == "key-after-span":
+        after = b"var m={525659:2};"
+    elif layout == "pre-opener-token":
+        before = b"var p0=({1:2})[e];"
+    contents = tail_contents(suffix, before=before, map_body=body, after=after)
+    starts = write_coquery_archive(resources, contents)
+    old = bundled_plugin_lifecycle(bundle, runtime_context_policy="tail-v1")
+    new = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    previous = old["runtime_symbol_key_getter_tail_capture"]
+    cap = new["runtime_symbol_key_getter_other_span_capture"]
+    [obs] = new["sources"][0]["runtime_symbol_key_getter_other_span_observations"]
+    assert cap["key_span_before_other_span"] is (layout in ("ordered", "pre-opener-token"))
+    assert cap["lookup_candidate_span_start"] == previous["lookup_candidate_span_start"]
+    assert (
+        cap["key_span_between_opener_and_lookup"] == previous["key_span_between_opener_and_lookup"]
+    )
+    if layout == "early-and-late":
+        assert cap["lookup_other_count"] == 2
+        assert obs["context"].count("})[e]") == 2
+        assert obs["lookup_candidate_in_context"] is None
+    elif layout not in ("ordered", "pre-opener-token"):
+        assert cap["key_span_between_opener_and_lookup"] is False
+        assert obs["lookup_candidate_span_start"] is obs["lookup_candidate_in_context"] is None
+    if layout == "pre-opener-token":
+        assert cap["lookup_other_count"] == 1
+        assert cap["lookup_other_span_start"] > starts["candidate.js"] + contents[
+            "candidate.js"
+        ].index(b"})[e]")
+    assert obs["lookup_other_span_in_context"] is True
+    assert obs["definitions_resolved"] is obs["runtime_binding_established"] is False
+
+
+@pytest.mark.parametrize(
+    "suffix,complete,other",
+    [
+        (b";", True, 0),
+        (b'})[e]+".css",', True, 0),
+        (b"})[e]", False, 0),
+        (b'})[e]+".c', False, 0),
+        (b'})[e];x=({1:2})[e]+".c', False, 1),
+        (b"})[ e ];", True, 0),
+    ],
+)
+def test_runtime_span_empty_or_incomplete_inventory_has_no_complete_span_or_context(
+    tmp_path, suffix, complete, other
+):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(resources, tail_contents(suffix))
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["lookup_other_count"] == other
+    assert cap["lookup_other_span_complete"] is complete
+    for key in (
+        "lookup_other_span_start",
+        "lookup_other_span_end",
+        "lookup_other_span_bytes",
+        "lookup_other_span_within_limit",
+        "key_span_before_other_span",
+    ):
+        assert cap[key] is None
+    assert cap["context_bytes_read"] == 0
+    assert source["runtime_symbol_key_getter_other_span_observations"] == []
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        b'/* })[e]; */"})[e];"',
+        b"})[e]+'.css';x=({1:2})[e] +\".css\";",
+        b'})[e]+".css"+".public";x=({1:2})[e];',
+    ],
+)
+def test_runtime_span_keeps_exact_css_shapes_and_comments_strings_unverified(tmp_path, suffix):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(resources, tail_contents(suffix))
+    old = bundled_plugin_lifecycle(bundle, runtime_context_policy="tail-v1")
+    new = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    previous = old["runtime_symbol_key_getter_tail_capture"]
+    cap = new["runtime_symbol_key_getter_other_span_capture"]
+    for key in (
+        "lookup_raw_token_match_count",
+        "lookup_other_count",
+        "lookup_known_css_shape_count",
+        "lookup_continuation_unclassified_count",
+        "lookup_classification_byte_checks",
+    ):
+        assert cap[key] == previous[key]
+    [obs] = new["sources"][0]["runtime_symbol_key_getter_other_span_observations"]
+    for key in (
+        "lexical_context_verified",
+        "runtime_binding_established",
+        "mapping_resolved",
+        "definitions_resolved",
+    ):
+        assert obs[key] is False
+
+
+@pytest.mark.parametrize("damage", ["invalid", "start", "end"])
+def test_runtime_span_utf8_fails_once_without_smaller_span_or_focus_fallback(tmp_path, damage):
+    bundle, resources = resources_for(tmp_path)
+    contents = span_contents(100, padding=60000)
+    body = contents["candidate.js"]
+    a = body.index(b"})[e]")
+    z = a + 100
+    target = a - 100 if damage == "invalid" else a - 16335 if damage == "start" else z + 16333
+    replacement = b"\xff" if damage == "invalid" else "π".encode()
+    contents["candidate.js"] = body[:target] + replacement + body[target + len(replacement) :]
+    write_coquery_archive(resources, contents)
+    assert (
+        bundled_plugin_lifecycle(bundle, runtime_context_policy="getter-v1")[
+            "runtime_symbol_key_getter_capture"
+        ]["captured_count"]
+        == 1
+    )
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["lookup_other_span_bytes"] == 100
+    assert cap["lookup_other_span_within_limit"] is True
+    assert cap["context_bytes_read"] == cap["total_runtime_context_bytes_read"] == 32768
+    assert cap["reason"] == "context_utf8_unavailable"
+    assert source["runtime_symbol_key_getter_other_span_observations"] == []
+
+
+@pytest.mark.parametrize("edge", ["whole-small-entry", "entry-end"])
+def test_runtime_span_clipping_never_rebalances_unused_bytes(tmp_path, edge):
+    bundle, resources = resources_for(tmp_path)
+    contents = span_contents(100, padding=0 if edge == "whole-small-entry" else 40000, after=b"")
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")["sources"]
+    [obs] = source["runtime_symbol_key_getter_other_span_observations"]
+    assert obs["context_bytes"] == (
+        len(contents["candidate.js"]) if edge == "whole-small-entry" else 16435
+    )
+    assert (
+        obs["context_start"] + obs["context_bytes"] == obs["entry"]["offset"] + obs["entry"]["size"]
+    )
+    assert obs["lookup_other_span_in_context"] is True
+    if edge == "whole-small-entry":
+        assert obs["context_start"] == obs["entry"]["offset"]
+        assert (
+            obs["getter_candidate_in_context"]
+            is obs["member_span_in_context"]
+            is obs["key_span_in_context"]
+            is True
+        )
+
+
+@pytest.mark.parametrize("aliases", [2, 3])
+def test_runtime_span_alias_ownership_blocks_all_span_work_and_identity(tmp_path, aliases):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(
+        resources,
+        span_contents(),
+        aliases={f"alias-{i}.js": "candidate.js" for i in range(aliases - 1)},
+    )
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["reason"] == "ambiguous_entry_range"
+    assert cap["logical_candidate_entries"] == aliases and cap["physical_candidate_entries"] == 1
+    assert cap["lookup_scan_performed"] is False
+    assert cap["lookup_other_span_complete"] is cap["lookup_other_span_start"] is None
+    assert source["runtime_symbol_key_getter_other_span_observations"] == []
+
+
+@pytest.mark.parametrize("sources", [2, 3])
+@pytest.mark.parametrize("first_fits", [False, True])
+def test_runtime_span_later_global_ambiguity_discards_only_new_span_and_never_rescans(
+    tmp_path, sources, first_fits
+):
+    bundle, resources = resources_for(tmp_path)
+    for i in range(sources):
+        write_coquery_archive(
+            resources, span_contents(100 if i or first_fits else 50000), filename=f"{i}.asar"
+        )
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    root = report["runtime_symbol_key_getter_other_span_capture"]
+    assert root["reason"] == "global_entry_ambiguity"
+    assert root["lookup_other_count"] == 2 and root["lookup_other_span_complete"] is True
+    assert (
+        root["context_bytes_read"]
+        == root["total_runtime_context_bytes_read"]
+        == (32768 if first_fits else 0)
+    )
+    for key in (
+        "lookup_other_span_start",
+        "lookup_other_span_end",
+        "lookup_other_span_bytes",
+        "lookup_other_span_within_limit",
+        "key_span_before_other_span",
+        "lookup_candidate_span_start",
+        "getter_candidate_span_start",
+    ):
+        assert root[key] is None
+    for i, source in enumerate(report["sources"]):
+        cap = source["runtime_symbol_key_getter_other_span_capture"]
+        assert cap["lookup_scan_performed"] is (i == 0)
+        assert cap["lookup_other_span_start"] is cap["lookup_other_span_end"] is None
+        assert cap["context_bytes_read"] == (32768 if first_fits and i == 0 else 0)
+        assert source["runtime_symbol_key_getter_other_span_observations"] == []
+        assert source["runtime_symbol_member_capture"]["shared_runtime_context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("priority", ["rpc", "modules", "loader", "entry-prefix"])
+def test_runtime_span_last_slot_gate_precedes_any_new_probe_or_aggregation(tmp_path, priority):
+    bundle, resources = resources_for(tmp_path)
+    base = (
+        entry_prefix_body(rpc_count=16)
+        if priority == "rpc"
+        else public_loader_body(b"{}") + b"var m={P27Z(e,t,n){}};"
+        if priority == "modules"
+        else public_loader_body()
+        if priority == "loader"
+        else entry_prefix_body()
+    )
+    contents = span_contents()
+    if priority == "loader":
+        contents = tail_contents(
+            b"})[e];x=({1:2})[e];", before=base, map_body=b"1:2", after=b" " * 60000
+        )
+    elif priority == "entry-prefix":
+        contents["baseline.js"] = base + b" " * (60000 - len(base))
+    else:
+        contents["candidate.js"] = base + contents["candidate.js"]
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["reason"] == "observation_budget" and cap["budget_omitted"] is True
+    assert cap["probe_performed"] is cap["lookup_scan_performed"] is False
+    assert cap["lookup_other_span_complete"] is None and cap["context_bytes_read"] == 0
+    assert (
+        sum(
+            len(source[k])
+            for k in (
+                "references",
+                "module_observations",
+                "loader_observations",
+                "entry_prefix_observations",
+                "runtime_symbol_observations",
+                "runtime_symbol_member_observations",
+            )
+        )
+        == 16
+    )
+
+
+@pytest.mark.parametrize("stage", ["broad", "member"])
+@pytest.mark.parametrize("bad_utf8", [False, True])
+def test_runtime_span_spent_old_runtime_read_prevents_all_new_work(tmp_path, stage, bad_utf8):
+    bundle, resources = resources_for(tmp_path)
+    body = (b"\xff" if bad_utf8 else b"") + member_runtime_body()
+    if stage == "member":
+        body += b";__rspack_esm_ids;"
+    write_coquery_archive(resources, {"prior.js": body}, filename="0.asar")
+    write_coquery_archive(resources, span_contents(), filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    cap = report["sources"][1]["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["reason"] == "runtime_window_already_read"
+    assert cap["probe_performed"] is cap["lookup_scan_performed"] is False
+    assert cap["lookup_other_span_complete"] is None
+    assert cap["context_bytes_read"] == 0
+    assert (
+        report["runtime_symbol_key_getter_other_span_capture"]["total_runtime_context_bytes_read"]
+        > 0
+    )
+
+
+@pytest.mark.parametrize("guard", ["key-span", "member-span", "old-ambiguity"])
+def test_runtime_span_keeps_key_and_all_member_length_guards(tmp_path, guard):
+    bundle, resources = resources_for(tmp_path)
+    contents = span_contents()
+    if guard == "key-span":
+        contents["candidate.js"] += b";var m={525659:2};"
+    elif guard == "member-span":
+        contents["candidate.js"] += member_runtime_body()
+    else:
+        contents = {"candidate.js": entry_prefix_body(rpc_count=16) + contents["candidate.js"]}
+    write_coquery_archive(resources, contents)
+    [source] = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["reason"] == (
+        "key_span_limit"
+        if guard == "key-span"
+        else "member_span_limit"
+        if guard == "member-span"
+        else "old_ambiguities_required"
+    )
+    assert cap["probe_performed"] is cap["lookup_scan_performed"] is False
+    assert cap["lookup_other_span_start"] is None
+
+
+def test_runtime_span_partial_entry_and_unavailable_earlier_map_never_reopen(tmp_path):
+    from tests.integration.utils.codex_handoff import _plugin_source_references
+
+    bundle, resources = resources_for(tmp_path)
+    body = span_contents()["candidate.js"]
+    contents = {f"other-{i}.js": member_runtime_body() for i in range(3)}
+    contents["candidate.js"] = body
+    starts = write_coquery_archive(resources, contents)
+    mapped = body.index(b"})[e]") + 5
+    source = _plugin_source_references(
+        resources,
+        resources / "app.asar",
+        starts["candidate.js"] + mapped,
+        runtime_context_policy="span-v1",
+    )
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["probe_scan_complete"] is False and cap["lookup_scan_performed"] is False
+    assert cap["lookup_other_span_complete"] is cap["lookup_other_span_start"] is None
+    (resources / "app.asar").unlink()
+    write_coquery_archive(
+        resources, {"candidate.js": entry_prefix_body(rpc_count=16) + body}, filename="0.asar"
+    )
+    write_coquery_archive(
+        resources, {f"other-{i}.js": member_runtime_body() for i in range(3)}, filename="1.asar"
+    )
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    assert (
+        report["runtime_symbol_key_getter_other_span_capture"]["reason"]
+        == "candidate_map_unavailable"
+    )
+    assert (
+        report["runtime_symbol_key_getter_other_span_capture"]["lookup_other_span_complete"] is None
+    )
+    assert report["runtime_symbol_key_getter_other_span_capture"]["context_bytes_read"] == 0
+
+
+def test_runtime_span_separate_entry_prefix_budget_survives_later_ambiguity(tmp_path):
+    bundle, resources = resources_for(tmp_path)
+    contents = span_contents()
+    baseline = entry_prefix_body(rpc_count=14).replace(b"var modules={fGFs(e,t,n){}};", b"")
+    contents["prefix.js"] = baseline + b" " * 60000
+    write_coquery_archive(resources, contents, filename="0.asar")
+    write_coquery_archive(resources, span_contents(), filename="1.asar")
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    first = report["sources"][0]
+    assert len(first["references"]) == 14 and len(first["entry_prefix_observations"]) == 1
+    assert first["entry_prefix_capture"]["prefix_bytes_read"] == 32768
+    assert first["runtime_symbol_key_getter_other_span_capture"]["context_bytes_read"] == 32768
+    assert first["runtime_symbol_key_getter_other_span_observations"] == []
+    assert (
+        report["runtime_symbol_key_getter_other_span_capture"]["total_runtime_context_bytes_read"]
+        == 32768
+    )
+
+
+def test_runtime_span_reuses_single_real_open_map_parse_and_only_selected_offsets(
+    tmp_path, monkeypatch
+):
+    from tests.integration.utils import codex_handoff
+
+    bundle, resources = resources_for(tmp_path)
+    contents = span_contents()
+    contents["other-0.js"] += b";x=({1:2})[e];y=({3:4})[e];"
+    contents["private.bin"] = b"PRIVATE_OTHER_SPAN })[e];"
+    files, payload = {}, b""
+    for name, body in contents.items():
+        files[name] = {"offset": str(len(payload)), "size": len(body)}
+        payload += body
+    files["nonjs-alias.bin"] = dict(files["candidate.js"])
+    files["unpacked.js"] = {"size": 1, "unpacked": True}
+    files["linked.js"] = {"link": "unpacked.js"}
+    raw = canonical_asar({"files": files}, payload)
+    path = resources / "app.asar"
+    path.write_bytes(raw)
+    original_open, original_map, original_json = Path.open, codex_handoff.mmap.mmap, json.loads
+    opened, mapped, parsed = [], [], []
+
+    def observe_open(target, *args, **kwargs):
+        assert target == path
+        opened.append(target)
+        return original_open(target, *args, **kwargs)
+
+    def observe_map(*args, **kwargs):
+        mapped.append(args[1])
+        return original_map(*args, **kwargs)
+
+    def observe_json(*args, **kwargs):
+        parsed.append(1)
+        return original_json(*args, **kwargs)
+
+    # Observe real file/mapping/parser boundaries, never substitute primary matching/data.
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", observe_open)
+        boundary.setattr(codex_handoff.mmap, "mmap", observe_map)
+        boundary.setattr(codex_handoff.json, "loads", observe_json)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    assert opened == [path] and mapped == [len(raw)] and parsed == [1]
+    [source] = report["sources"]
+    cap = source["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["probe_bytes_searched"] == len(contents["candidate.js"])
+    assert cap["lookup_other_count"] == 2 and cap["lookup_other_span_bytes"] == 100
+    [obs] = source["runtime_symbol_key_getter_other_span_observations"]
+    assert obs["entry"]["relative_path"] == "candidate.js"
+    assert "PRIVATE_OTHER_SPAN" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "nonasar", "unsafe", "overlap"])
+def test_runtime_span_unparsed_states_keep_all_new_unknowns_null(tmp_path, state):
+    bundle, resources = resources_for(tmp_path)
+    if state == "empty":
+        (resources / "app.asar").write_bytes(b"")
+    elif state == "nonasar":
+        (resources / "app.js").write_bytes(b"PRIVATE_SPAN_NONASAR })[e];")
+    elif state != "missing":
+        files = {"target.js": {"offset": "0", "size": 9}}
+        if state == "unsafe":
+            files = {"../target.js": {"offset": "0", "size": 9}}
+        else:
+            files["other.js"] = {"offset": "1", "size": 8}
+        (resources / "app.asar").write_bytes(canonical_asar({"files": files}, b"p.u=xxxx;"))
+    report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    for cap in [report["runtime_symbol_key_getter_other_span_capture"]] + [
+        s["runtime_symbol_key_getter_other_span_capture"] for s in report["sources"]
+    ]:
+        assert len(cap) == 70
+        for key in (
+            "lookup_other_span_start",
+            "lookup_other_span_end",
+            "lookup_other_span_bytes",
+            "lookup_other_span_within_limit",
+            "lookup_other_span_complete",
+            "key_span_before_other_span",
+        ):
+            assert cap[key] is None
+        assert cap["probe_performed"] is cap["lookup_scan_performed"] is False
+        assert cap["context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("policy", [None, "key-v1", "member-v1", "getter-v1", "tail-v1"])
+def test_runtime_span_existing_selections_have_no_span_fields_or_family(tmp_path, policy):
+    bundle, resources = resources_for(tmp_path)
+    write_coquery_archive(resources, span_contents())
+    report = bundled_plugin_lifecycle(
+        bundle, **({"runtime_context_policy": policy} if policy else {})
+    )
+    assert "runtime_symbol_key_getter_other_span_capture" not in report
+    [source] = report["sources"]
+    assert "runtime_symbol_key_getter_other_span_capture" not in source
+    assert "runtime_symbol_key_getter_other_span_observations" not in source
+    family = (
+        "runtime_symbol_key_getter_tail"
+        if policy == "tail-v1"
+        else "runtime_symbol_key_getter"
+        if policy == "getter-v1"
+        else "runtime_symbol_key_member"
+        if policy == "member-v1"
+        else "runtime_symbol_key"
+    )
+    assert "lookup_other_span_complete" not in source[family + "_capture"]
+    if policy == "tail-v1":
+        assert source[family + "_capture"]["reason"] == "lookup_other_ambiguous"
+        assert source[family + "_capture"]["context_bytes_read"] == 0
+
+
+@pytest.mark.parametrize("policy", ["SPAN-v1", "span-v2", "UNTRUSTED_SPAN_POLICY"])
+def test_runtime_span_invalid_policy_rejects_before_io_without_echo(tmp_path, monkeypatch, policy):
+    bundle, _ = resources_for(tmp_path)
+
+    def forbidden_stat(*args, **kwargs):
+        raise AssertionError("Invalid policy must precede filesystem IO")
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "stat", forbidden_stat)
+        with pytest.raises(ValueError, match="^Unsupported runtime context policy$"):
+            bundled_plugin_lifecycle(bundle, runtime_context_policy=policy)
+
+
+def test_runtime_span_real_map_cap_never_aggregates_partial_entry_or_opens_later_source(
+    tmp_path, monkeypatch
+):
+    bundle, resources = resources_for(tmp_path)
+    other = member_runtime_body()
+    selected = span_contents()["candidate.js"]
+    files = {f"other-{i}.js": {"offset": str(i * len(other)), "size": len(other)} for i in range(3)}
+    files["candidate.js"] = {"offset": str(3 * len(other)), "size": BYTE_LIMIT + 256}
+    framed = canonical_asar({"files": files})
+    path = resources / "app.asar"
+    with path.open("wb") as stream:
+        stream.write(framed + other * 3 + selected)
+        stream.seek(BYTE_LIMIT + 1)
+        stream.write(b"PRIVATE_SPAN_AFTER_MAP })[e];")
+        stream.truncate(len(framed) + 3 * len(other) + BYTE_LIMIT + 256)
+    later = resources / "later.asar"
+    write_coquery_archive(resources, span_contents(), filename=later.name)
+    original_open = Path.open
+
+    def bounded_open(target, *args, **kwargs):
+        assert target != later
+        return original_open(target, *args, **kwargs)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    first, unread = report["sources"]
+    cap = first["runtime_symbol_key_getter_other_span_capture"]
+    assert first["bytes_scanned"] == BYTE_LIMIT
+    assert cap["probe_bytes_searched"] == BYTE_LIMIT - len(framed) - 3 * len(other)
+    assert cap["probe_scan_complete"] is False and cap["lookup_scan_performed"] is False
+    assert cap["lookup_other_span_complete"] is cap["lookup_other_span_start"] is None
+    assert cap["context_bytes_read"] == 0 and unread["read_status"] == "byte_budget"
+    assert "PRIVATE_SPAN_AFTER_MAP" not in json.dumps(report)
+
+
+def test_runtime_span_source_cap_does_not_open_seventeenth_candidate(tmp_path, monkeypatch):
+    bundle, resources = resources_for(tmp_path)
+    for i in range(16):
+        write_coquery_archive(
+            resources, {"public.js": b"export const __rspack_esm_ids=[1];"}, filename=f"{i:02}.asar"
+        )
+    later = resources / "16.asar"
+    write_coquery_archive(resources, span_contents(), filename=later.name)
+    original_open = Path.open
+
+    def bounded_open(target, *args, **kwargs):
+        assert target != later
+        return original_open(target, *args, **kwargs)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "open", bounded_open)
+        report = bundled_plugin_lifecycle(bundle, runtime_context_policy="span-v1")
+    assert report["source_limit_reached"] is True and len(report["sources"]) == 16
+    cap = report["runtime_symbol_key_getter_other_span_capture"]
+    assert cap["lookup_other_span_complete"] is None and cap["context_bytes_read"] == 0

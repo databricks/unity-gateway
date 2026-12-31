@@ -555,3 +555,61 @@ executed component cases/source remain unchanged; no485-byte-prefix claim.
 New real canonical fixtures cover complete early-hit/CSS/OTHER/order classification,
 raw work bounds/partial/UTF8/privacy/aliases/global/shared budgets, one real open/
 map/parse and strict refusals. These observations do not establish native acceptance.
+
+
+`span-v1` adds an explicit ALL-OTHER-span alternative to the final runtime window.
+Only this mode enables private `collect_other_span=True` on the existing tail
+probe; its default stays False. Same HEAD/prefix/suffix matcher/classifier and
+all entry/key-length/ALLmember-length/read/monotonic/slot/map guards remain.
+Dedicated O(1) min/max offsets include EVERY already-classified OTHER token in
+the existing loop. No new grammar/.js filter/matching pass/data-byte check/source
+copy/candidate bag/alias rescan/I/O/parse. Numeric endpoint arithmetic is added
+new-mode work bounded by OTHER count; original byte-work metrics keep meaning.
+
+Complete suffix classification precedes any complete span. OTHER0 or unclassified
+means no excerpt. Nonempty L=max_end-min_start<=32768 funds ONE context containing
+ENTIRE span/all tokens; L>32768 retains exact numeric endpoints/length/fitfalse,
+fixed lookup_other_span_limit and read0. No subset/first/nearest/count clamp.
+Actual current ALL-OTHER width remains UNKNOWN until future approved collection;
+wide metadata-only refusal is legitimate. KnownCSS/OTHER are still lexical,
+including comments/strings/nesting/shadowing/omissions; no semantic closer/map/
+filename/target predicate/runtime/readiness claim.
+
+Key ordering is INFORMATIONAL ONLY in this version: key_span_before_other_span
+records opener_end<=key_start && key_end<=min_OTHER_start. Early/between-key OTHER
+stays in fullspan/context if all fit, never filtered. All existing modes preserve
+strict behavior. Inherited unique lookup_candidate_span/order keep complete
+exact1OTHER+oldorder semantics; OTHER2 leaves them null even on fullspan capture.
+A unique pre-key OTHER has oldorderfalse/candidateNULL and may be observed by new
+span mode. getter_candidate_span remains HEAD; inherited ambiguous means ENTRY
+ownership. New lookup_other_span fields never relabel those legacy fields.
+
+New family runtime_symbol_key_getter_other_span_capture(root/source) and source
+observations use context_focus=span-v1. Root marker labels key/member/getter/tail
+not_requested BEFORE any funded final read. Fixed70 capture fields reuse64 exact
+meanings plus span start/end/bytes/within_limit/key relation/complete. Unperformed
+new unknowns null; complete may be true for empty set with null endpoints. Source
+observation has actual OTHER count/all-span bounds/fullspan containment; legacy
+unique-candidate containment is null when absent, HEAD/key/member booleans literal.
+Status unresolved and lexical/binding/mapping/definitions flags remain false.
+
+SAME total runtime32KiB/16 combined slots/<=16KiB padding/side/old-prefix separate
+32KiB. Balanced padding around fullspan, entry/map clipping retaining all tokens,
+strict UTF8 once, no rebalance/shift/retry/fallback/secondread/reopen. Later global
+entry ambiguity discards only new provisional/identity/unique+all-span/order
+endpoints, retains actual work/read and never probes another entry. No cap raise,
+heap/RSS/walltime guarantee or semantic filtering. HEAD+suffix matcher spans<=2N,
+manual checks remain HEAD<=68*raw/prefix<=31/CSS<=7*raw, numeric updates separate.
+
+ENTIRE omitted/explicitkey/member/getter/tail reports AND serialized bytes remain
+EXACT; no span fields/aggregation/query in old modes. Prior RPC/module/loader/
+prefix/broad/member arrays, counts/priority/coverage/TWOstage counters unchanged.
+Native edits ONLY two existing quoted policy VALUES tail-v1->span-v1 (same7chars,
+no formatting). Restore values =>whole prior AST/bytes, all47 native assertion
+bodies/outsidevalue bytes/baseline/prompts/commands/settings/guards/deadlines exact;
+remaining7 protected hashes exact. ONE old caller-contract test rename from
+...one_getter_tail_report to ...one_getter_span_report plus expected literal ONLY,
+all assertions/body retained; other567 current executed cases/source exact.
+No568-byte-prefix claim. New canonical multi/early/32767-32768-32769/UTF8/budget/
+global/privacy/caps/noextraIO cases plus entire existing-selection compatibility
+verify observation policy; no native acceptance claim follows.
