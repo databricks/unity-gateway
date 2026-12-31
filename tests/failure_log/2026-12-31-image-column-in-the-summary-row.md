@@ -3,4 +3,4 @@
 - kind: change detector
 - PR: #2851
 
-The summary table has a new "Image tool result" column after "Multi-turn". The expected row gets one more `NOT RUN` cell for it, since this test does not run the image check.
+The summary table has a new "Image tool result" column after "Streaming". The expected row gets one more `NOT RUN` cell for it, since this test does not run the image check.
