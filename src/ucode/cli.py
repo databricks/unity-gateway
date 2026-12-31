@@ -151,6 +151,7 @@ from ucode.managed_config import (
     get_managed_config,
     get_model_recommendation,
     is_unsupported_spec_reason,
+    last_read_cache_hit,
     load_managed_state,
     managed_config_absence_confirmed,
     managed_launch_workspace,
@@ -5029,6 +5030,19 @@ def _fetch_managed_config(state: dict, *, allow_reauth: bool = False) -> Managed
         return refresh_managed_config(state, allow_reauth=allow_reauth)
 
 
+def _record_managed_config_applied(tool: str, *, cache_hit: bool) -> None:
+    """One ``managed_config_applied`` for this launch; no sha or ids ride on it.
+
+    ``cache_hit`` comes from the read that produced the launch's config, captured right after it:
+    configuring an agent can read the config again (Claude's does), which would replay the copy
+    the first read just saved and report a fresh read as a cache hit."""
+    from ucode.managed_files import config_scope
+
+    metrics.record_managed_config_applied(
+        agent=tool, config_scope=config_scope(), cache_hit=cache_hit
+    )
+
+
 def _note_recommended_agent(recommendation: dict | None, tool: str) -> None:
     """Say when the budget tier points at a different agent than the one being launched.
 
@@ -5445,6 +5459,7 @@ def _launch_tool(
     routing_already_chosen: bool = False,
     routing_unsupported: bool = False,
     recommendation_fetched: bool = False,
+    managed_cache_hit: bool = False,
 ) -> None:
     previous = {}
     try:
@@ -5503,12 +5518,14 @@ def _launch_tool(
         # a blocked launch never downloads the agent first. Reading the config needs a known
         # workspace and credentials; a first run without them is gated after setup instead.
         early_managed: ManagedConfigResult | None = None
+        early_cache_hit = False
         if (
             managed is None
             and existing.get("workspace")
             and (databricks_cli_installed() or external_bearer_configured())
         ):
             early_managed = _fetch_managed_config(existing)
+            early_cache_hit = last_read_cache_hit()
         gate_managed = managed
         if gate_managed is None and early_managed is not None:
             gate_managed, _ = early_managed
@@ -5585,8 +5602,10 @@ def _launch_tool(
             # replaced the credentials that read used.
             if early_managed is not None and not needs_auto_configure:
                 managed, coding_agent_config_feature_disabled = early_managed
+                managed_cache_hit = early_cache_hit
             else:
                 managed, coding_agent_config_feature_disabled = _fetch_managed_config(state)
+                managed_cache_hit = last_read_cache_hit()
         # Must precede both managed-config rejections, which would otherwise block the launch.
         if _launches_self_managed(managed, state, tool):
             managed = None
@@ -6130,6 +6149,9 @@ def _launch_tool(
                 parent_schema=parent_schema,
                 models_by_api=models_by_api,
             )
+        if managed is not None:
+            # Counted once the agent's config is written: a failed apply raised above.
+            _record_managed_config_applied(tool, cache_hit=managed_cache_hit)
         if first_codex_launch:
             state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
             save_state(state)
@@ -6428,11 +6450,13 @@ def _launch_managed_default(
     coding_agent_config_feature_disabled = False
     if dry_run:
         managed = load_managed_state(state_workspace_key(state))
+        managed_cache_hit = True  # a replay of the saved copy, no control-plane read
     else:
         with spinner("Loading..."):
             managed, coding_agent_config_feature_disabled = refresh_managed_config(
                 state, allow_reauth=True
             )
+        managed_cache_hit = last_read_cache_hit()
     if coding_agent_config_feature_disabled:
         print_note(
             "Run `ug configure` to set up your coding agents, then launch one with "
@@ -6462,6 +6486,7 @@ def _launch_managed_default(
         managed=managed,
         recommendation=recommendation,
         recommendation_fetched=True,
+        managed_cache_hit=managed_cache_hit,
     )
 
 

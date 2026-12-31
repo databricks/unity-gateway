@@ -1377,6 +1377,16 @@ def _managed_policy_source(workspace: str) -> Literal["published", "user", "mach
     return "machine"
 
 
+# Whether the last `refresh_managed_config` replayed a saved read rather than reading the control
+# plane; the `cache_hit` label on `managed_config_applied`.
+_last_read_cache_hit = False
+
+
+def last_read_cache_hit() -> bool:
+    """True when the last :func:`refresh_managed_config` made no coding-agent-configs call."""
+    return _last_read_cache_hit
+
+
 def refresh_managed_config(
     state: dict,
     *,
@@ -1406,12 +1416,15 @@ def refresh_managed_config(
     ``allow_login=False`` (a non-interactive Sandbox probe) never re-auths and raises
     :class:`ManagedCredentialUnavailable` for a credential it cannot use, instead of falling back.
     """
+    global _last_read_cache_hit
+    _last_read_cache_hit = False
     selected = state_workspace_key(state)
     workspace = selected if force_refresh else managed_launch_workspace(selected)
     if not workspace:
         return ManagedConfigResult(None, False)
     source = _managed_policy_source(workspace)
     if source == "published":
+        _last_read_cache_hit = True
         # The managed run fetched the policy and saved a copy; per-user runs read that copy, so the
         # per-user settings follow the same policy as the machine-wide files, with no request.
         saved = load_managed_state(workspace)
@@ -1434,6 +1447,7 @@ def refresh_managed_config(
             allow_login=allow_login,
         )
     if config_io.is_dry_run() and not force_refresh:
+        _last_read_cache_hit = True
         return ManagedConfigResult(load_managed_state(workspace), False)
     include_opt_in = force_agent_config_enabled()
     if not force_refresh:
@@ -1446,6 +1460,7 @@ def refresh_managed_config(
                     allow_login=allow_login,
                     use_pat=state.get("use_pat") is True,
                 )
+            _last_read_cache_hit = True
             return cached
     try:
         token = _policy_read_token(host, state, allow_reauth=may_reauth, allow_login=allow_login)
@@ -1609,6 +1624,8 @@ def _refresh_user_cache(
                     allow_login=allow_login,
                     use_pat=state.get("use_pat") is True,
                 )
+            global _last_read_cache_hit
+            _last_read_cache_hit = True
             return cached
     try:
         token = _policy_read_token(host, state, allow_reauth=allow_reauth, allow_login=allow_login)

@@ -1976,6 +1976,31 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert observed == [_version_routing_env(smart_routing_config.SUBAGENT_ONLY_V0, "claude")]
 
+    @pytest.mark.parametrize("read_cache_hit", [False, True])
+    def test_bare_launch_counts_the_cache_state_of_its_own_read(self, monkeypatch, read_cache_hit):
+        # Bare `ug` reads the config, then hands it to _launch_tool; configuring the agent
+        # re-reads and flips the read-state global, which must not reach the count.
+        managed = {"enabled_agents": {"claude": {}}}
+        monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda *a, **k: None)
+
+        def read(_state, **_kwargs):
+            monkeypatch.setattr(managed_config_mod, "_last_read_cache_hit", read_cache_hit)
+            return (managed, False)
+
+        def reread(_tool, configured, *_args, **_kwargs):
+            monkeypatch.setattr(managed_config_mod, "_last_read_cache_hit", not read_cache_hit)
+            return configured
+
+        monkeypatch.setattr("ucode.cli.refresh_managed_config", read)
+        record = MagicMock()
+        monkeypatch.setattr(cli_mod, "_record_managed_config_applied", record)
+        with _launch_policy_patches(managed) as calls:
+            calls["configure"].side_effect = reread
+            result = runner.invoke(app, [])
+
+        assert result.exit_code == 0, result.output
+        record.assert_called_once_with("claude", cache_hit=read_cache_hit)
+
     def test_bare_launch_policy_read_may_reauth(self, tmp_path, monkeypatch):
         # Bare `ug` launches an unsaved policy read that may re-authenticate: the expired
         # session signs in through `auth login --no-browser` and the read carries the fresh
@@ -3355,19 +3380,39 @@ class TestManagedClaudeModelDiscovery:
     }
 
     @staticmethod
-    def _invoke(monkeypatch, managed, *, relayed=False, catalog_error=None):
+    def _invoke(
+        monkeypatch,
+        managed,
+        *,
+        relayed=False,
+        catalog_error=None,
+        configure_error=None,
+        fetch_cache_hit=None,
+        configure_side_effect=None,
+    ):
         state = {
             **MINIMAL_STATE,
             "claude_models": {},
             "provider_services": {"claude": "main.developer.provider"},
         }
         shared = MagicMock(return_value=state)
-        configure = MagicMock(side_effect=lambda _tool, configured, *_args, **_kwargs: configured)
+        configure = MagicMock(
+            side_effect=configure_error
+            or configure_side_effect
+            or (lambda _tool, configured, *_args, **_kwargs: configured)
+        )
+
+        def fetch(_state):
+            # What the launch's own read leaves behind: a fresh control-plane read or a replay.
+            if fetch_cache_hit is not None:
+                monkeypatch.setattr(managed_config_mod, "_last_read_cache_hit", fetch_cache_hit)
+            return (managed, False)
+
         launch = MagicMock()
         monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "load_state", lambda: state)
         monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda *_a: state)
-        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda _state: (managed, False))
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", fetch)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a: "token")
         monkeypatch.setattr(cli_mod, "configure_shared_state", shared)
         resolve_provider = MagicMock(return_value=(None, None, relayed))
@@ -3396,6 +3441,66 @@ class TestManagedClaudeModelDiscovery:
             "list_anthropic_model_catalog": list_anthropic_model_catalog,
             "resolve_model": resolve_model,
         }
+
+    def test_applied_config_counts_one_managed_config_applied(self, monkeypatch):
+        record = MagicMock()
+        monkeypatch.setattr(cli_mod, "_record_managed_config_applied", record)
+        calls = self._invoke(monkeypatch, self.UC_CONFIG, fetch_cache_hit=False)
+        assert calls["result"].exit_code == 0, calls["result"].output
+        record.assert_called_once_with("claude", cache_hit=False)
+
+    @staticmethod
+    def _rereading_configure(monkeypatch):
+        """Claude's configure reads the config again (claude.py write_tool_config), which replays
+        the copy the launch's read just saved and leaves the read-state global at True."""
+
+        def configure(_tool, configured, *_args, **_kwargs):
+            saved = managed_config_mod.ManagedConfigResult(
+                {"update_time": "2026-09-11T16:09:31Z"}, False
+            )
+            monkeypatch.setattr(managed_config_mod, "managed_launch_workspace", lambda ws: ws)
+            monkeypatch.setattr(managed_config_mod, "_managed_policy_source", lambda ws: "machine")
+            monkeypatch.setattr(managed_config_mod.config_io, "is_dry_run", lambda: False)
+            monkeypatch.setattr(managed_config_mod, "_saved_result", lambda ws, **_: saved)
+            managed_config_mod.refresh_managed_config(
+                {"workspace": "https://dbc-test.cloud.databricks.com"}
+            )
+            assert managed_config_mod.last_read_cache_hit() is True
+            return configured
+
+        return configure
+
+    @pytest.mark.parametrize("fetch_cache_hit", [False, True])
+    def test_cache_hit_comes_from_the_launch_read_not_the_configure_reread(
+        self, monkeypatch, metrics_recorder, fetch_cache_hit
+    ):
+        calls = self._invoke(
+            monkeypatch,
+            self.UC_CONFIG,
+            fetch_cache_hit=fetch_cache_hit,
+            configure_side_effect=self._rereading_configure(monkeypatch),
+        )
+        assert calls["result"].exit_code == 0, calls["result"].output
+        applied = [
+            p[3] for p in metrics_recorder.pending if p[1] == metrics_mod.MANAGED_CONFIG_APPLIED
+        ]
+        assert [a["cache_hit"] for a in applied] == [fetch_cache_hit]
+
+    def test_failed_apply_counts_nothing(self, monkeypatch):
+        record = MagicMock()
+        monkeypatch.setattr(cli_mod, "_record_managed_config_applied", record)
+        calls = self._invoke(
+            monkeypatch, self.UC_CONFIG, configure_error=RuntimeError("write failed")
+        )
+        assert calls["result"].exit_code != 0
+        record.assert_not_called()
+
+    def test_no_config_counts_nothing(self, monkeypatch):
+        record = MagicMock()
+        monkeypatch.setattr(cli_mod, "_record_managed_config_applied", record)
+        calls = self._invoke(monkeypatch, None)
+        calls["configure"].assert_called_once()  # the launch got as far as writing the config
+        record.assert_not_called()
 
     @pytest.mark.parametrize(
         ("managed", "expected_provider", "expected_parent", "expected_picker"),
