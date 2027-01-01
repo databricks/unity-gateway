@@ -1208,16 +1208,17 @@ class TestV2Launch:
         return refresh
 
     @pytest.mark.parametrize(
-        ("mode", "catalog_source"),
+        ("mode", "catalog_source", "orchestration"),
         [
-            ("subagent", "provider"),
-            ("first_prompt", "provider"),
-            ("print", "provider"),
-            ("subagent", "static"),
+            ("subagent", "provider", False),
+            ("first_prompt", "provider", False),
+            ("print", "provider", False),
+            ("subagent", "static", False),
+            ("subagent", "provider", True),
         ],
     )
     def test_relayed_routing_preserves_proxy_auth_and_catalog(
-        self, tmp_path, monkeypatch, mode, catalog_source
+        self, tmp_path, monkeypatch, mode, catalog_source, orchestration
     ):
         if mode == "first_prompt" and sys.platform == "win32":
             pytest.skip("First-prompt PTY routing is POSIX-only")
@@ -1259,6 +1260,7 @@ class TestV2Launch:
             else v2.ENABLE_SMART_ROUTING_ENV_VAR,
             "1",
         )
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, str(int(orchestration)))
         server = Mock(server_address=("127.0.0.1", 12345))
         cache, client = Mock(), Mock()
         monkeypatch.setattr(
@@ -1282,6 +1284,13 @@ class TestV2Launch:
             client.close.assert_not_called()
             assert "--setting-sources" not in argv
             assert "--mcp-config" not in argv
+            project = Path(argv[argv.index("--add-dir") + 1])
+            skills = project / ".claude" / "skills"
+            assert (skills / "smart-router" / "SKILL.md").is_file()
+            assert (skills / "smart-router-orchestrator" / "SKILL.md").is_file() is orchestration
+            # The default setting sources stay on, so the user-scope copy reaches Claude too.
+            user_skills = v2.config_io.APP_DIR.parent / ".claude" / "skills"
+            assert (user_skills / "smart-router" / "SKILL.md").is_file()
             settings_file = Path(argv[argv.index("--settings") + 1])
             assert all("private-oauth-token" not in arg for arg in argv)
             if os.name != "nt":
@@ -1943,6 +1952,7 @@ class TestV2Launch:
             }
             assert (plugin_dir / "hooks/register.ts").is_file()
             assert "--agents" not in argv
+            assert "--add-dir" not in argv
             captured["routed_model"] = kwargs["route_prompt"]("fix the parser")
             generated = Path(argv[argv.index("--settings") + 1])
             captured["settings"] = json.loads(generated.read_text())

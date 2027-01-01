@@ -4,6 +4,7 @@ CLAUDE_TEST_MODEL = "system.ai.claude-haiku-4-5"
 # How Copilot CLI's picker and footer name CLAUDE_TEST_MODEL.
 CLAUDE_TEST_MODEL_LABEL = "Claude Haiku 4.5"
 CLAUDE_RELAY_TEST_MODEL = "claude-haiku-4-5-20251001"
+MANAGED_MOD_WARNING_MARKER = "requires the current UG managed mods"
 CODEX_TEST_MODEL = "system.ai.gpt-6-luna"
 COPILOT_GPT_TEST_MODEL = "system.ai.gpt-6-luna"
 # Open models Copilot calls on Chat Completions, one per family ug registers.

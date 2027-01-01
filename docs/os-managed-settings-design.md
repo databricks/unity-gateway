@@ -30,7 +30,8 @@ denied, the agent does not launch.
 | OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json` | Admin keys, plus each `provider.databricks-*` `whitelist` when the managed config lists models. Linux: `/etc/opencode/opencode.json`; macOS: `/Library/Application Support/opencode/opencode.json`; Windows: `C:\ProgramData\opencode\opencode.json` |
 
 The local file is always written. The OS-managed file is additionally reconciled during interactive
-configuration, except for Claude subscription relay.
+configuration. A non-fixed Claude subscription relay writes only its managed mod registrations
+and, when adding them, the parent-policy merge setting there.
 
 ## Machine-wide Only
 
@@ -38,8 +39,8 @@ An explicit `ug configure --global` writes only the OS-managed files: the Claude
 config files, user MCP registrations, skills, Databricks AI Tools, Claude Desktop, Cowork, and the
 Codex app settings are left unchanged. The run backs up a pre-existing per-user file under
 `~/.ucode` as usual, so `ug revert` restores it rather than deleting it. Agents without OS-managed
-files are skipped, so a run naming only them is a no-op. A subscription relay, Codex older than
-0.134.0, `UG_SKIP_OS_SETTINGS`, and platforms without managed files fail. So does an installation
+files are skipped, so a run naming only them is a no-op. A Codex subscription relay, Codex older
+than 0.134.0, `UG_SKIP_OS_SETTINGS`, and platforms without managed files fail. So does an installation
 whose `ug` or Python, as given or with symlinks resolved, is in the current user's home folder or the
 folder holding every user's home (`/home`, `/Users`, `%SystemDrive%\Users`): the managed settings run
 that installation for every user. Each user's later launch
@@ -265,8 +266,15 @@ Claude relay has two modes.
 The ad-hoc relay, started by `ucode claude --provider` on one session, is local-only. It routes
 through a loopback refresh proxy whose address and lifetime belong to that session. Persisting that
 address in OS-managed settings would break bare `claude` launches and future sessions. The ad-hoc
-relay never creates or updates the managed file. It allows an absent file or unrelated enterprise
-settings, but blocks these higher-precedence conflicts:
+relay never creates or updates the managed file.
+
+Explicit `ug configure` for a relay that keeps a per-user loopback port installs and registers the
+managed header and recipe mods, without writing the relay URL, auth, picker, or other gateway
+settings into that file. When mod registrations change, it defaults `parentSettingsBehavior` to
+`merge`, preserving any admin-set value. Launches never install the mods.
+
+Both allow an absent file or unrelated enterprise settings, but block these higher-precedence
+conflicts:
 
 - `apiKeyHelper`;
 - `env.ANTHROPIC_BASE_URL`;

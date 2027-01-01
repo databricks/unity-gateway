@@ -3084,8 +3084,10 @@ def _reconcile_managed_settings(
             f"Refusing to use Claude Code managed settings through symlink {path}. Replace it "
             "with a regular file or contact your administrator."
         )
+    relay_mods_only = relayed and state.get("claude_relay_fixed_port") != CLAUDE_RELAY_FIXED_PORT
+    unwritten_scope = "relay-compatible" if relay_mods_only else "local-compatible"
     if relayed:
-        fixed_relay = state.get("claude_relay_fixed_port") == CLAUDE_RELAY_FIXED_PORT
+        fixed_relay = not relay_mods_only
         conflicts = _managed_relayed_conflicts(
             path, fixed_relay=fixed_relay, expected_headers=expected_relay_headers
         )
@@ -3096,8 +3098,8 @@ def _reconcile_managed_settings(
                 "those entries or use standard Databricks authentication. If ucode previously "
                 "created them, run `ug revert` first."
             )
-        if not fixed_relay:
-            mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
+        if relay_mods_only and not _explicit_configure:
+            mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
             return False
 
     current_text = read_managed_file(path)
@@ -3126,8 +3128,13 @@ def _reconcile_managed_settings(
         installed = wants_mod and _install_header_mod(
             header_mod_root, managed_file_exists=current_text is not None
         )
-    desired_settings = _enable_header_mod(compose(existing), header_mod_root if installed else None)
-    if auto_picker or not _explicit_configure:
+    if relay_mods_only:
+        desired_settings = existing
+        owned_paths = []
+    else:
+        desired_settings = compose(existing)
+    desired_settings = _enable_header_mod(desired_settings, header_mod_root if installed else None)
+    if not relay_mods_only and (auto_picker or not _explicit_configure):
         from ucode.agents.claude_auto import (
             AUTO_CUSTOM_MODEL_ENV_KEYS,
             add_picker_entry,
@@ -3169,15 +3176,21 @@ def _reconcile_managed_settings(
                     if key in before_env and key not in desired_env
                 ],
             ]
-    # Only the explicit `ug configure` path adds the blanks.
-    _settle_blank_env_keys(desired_settings, managed_before, add=_explicit_configure)
-    if _explicit_configure:
+    if not relay_mods_only:
+        # Only the explicit `ug configure` path adds the blanks.
+        _settle_blank_env_keys(desired_settings, managed_before, add=_explicit_configure)
+        _preserve_permission_denies(
+            managed_before, desired_settings, withdrawn=withdrawn_denies or []
+        )
+    adds_parent_merge = _explicit_configure and (
+        not relay_mods_only or desired_settings != managed_before
+    )
+    if adds_parent_merge:
         desired_settings.setdefault(
             CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH[0], CLAUDE_PARENT_SETTINGS_BEHAVIOR
         )
     if header_mod_root is not None:
         owned_paths = [*owned_paths, *CLAUDE_HEADER_MOD_PATHS]
-    _preserve_permission_denies(managed_before, desired_settings, withdrawn=withdrawn_denies or [])
     conflicts = _managed_settings_conflicts(managed_before, desired_settings, owned_paths)
     if preserve_sessions():
         mod_has_changes = bool(
@@ -3199,12 +3212,18 @@ def _reconcile_managed_settings(
         if mod_has_changes and header_mod_root is not None:
             record_preserve_sessions_skip("claude", str(header_mod_root))
         return False
+    if relay_mods_only and desired_settings == managed_before:
+        mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
+        return False
     if not managed_writes_allowed() and not conflicts:
         warn_managed_write_skipped(path, managed_before, desired_settings)
-        mark_managed_file_verified(state, "claude", path, scope="local-compatible")
         # A headless configure enables only the mod it installed, repairing the file in place.
-        mod_only = _enable_header_mod(
-            copy.deepcopy(managed_before), header_mod_root if installed else None
+        mod_only = (
+            desired_settings
+            if relay_mods_only
+            else _enable_header_mod(
+                copy.deepcopy(managed_before), header_mod_root if installed else None
+            )
         )
         if mod_only != managed_before:
             try:
@@ -3218,6 +3237,7 @@ def _reconcile_managed_settings(
                 )
             except ManagedFileWriteUnavailable as exc:
                 print_warning(str(exc))
+        mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
         return False
     try:
         outcome = reconcile_managed_file(
@@ -3229,15 +3249,17 @@ def _reconcile_managed_settings(
             parser=_parse_managed_settings,
         )
     except ManagedFileWriteUnavailable:
-        # `ug configure` must leave the machine-wide file correct, so it never degrades silently.
-        if conflicts or explicit_managed_writes():
+        if conflicts or (explicit_managed_writes() and not relay_mods_only):
             raise
         print_warning(
             f"Claude Code OS-managed settings could not be updated at {path}; continuing with "
             f"local settings at {CLAUDE_SETTINGS_PATH}."
         )
-        mark_managed_file_verified(state, "claude", path, scope="local-compatible")
+        mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
         return False
+    if relay_mods_only:
+        mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
+        return outcome in ("created", "written") and not is_dry_run()
     mark_managed_file_verified(state, "claude", path)
     record_ug_picker("claude", {key: desired_settings[key] for key in picker_keys})
     record_ug_tracing(

@@ -30,7 +30,7 @@ from .evidence import (
     read_jsonl,
 )
 
-SELECTED = "[›❯>]"
+SELECTED = "[›❯>\ufffd]"
 
 
 def claude_workspace_trust_dialog_shown(screen: str, cwd: PurePath) -> bool:
@@ -51,7 +51,7 @@ def codex_trust_dialog_shown(screen: str, cwd: PurePath) -> bool:
         bool(re.search(r"(?m)^\s*Folder access\s*$", screen))
         and bool(re.search(rf"(?m)^\s*{re.escape(str(cwd))}\s*$", screen))
         # Windows ConPTY captures the selection marker as U+FFFD.
-        and bool(re.search(r"(?m)^\s*[›❯>\ufffd]\s*1[.)]\s+Trust and continue\s*$", screen))
+        and bool(re.search(rf"(?m)^\s*{SELECTED}\s*1[.)]\s+Trust and continue\s*$", screen))
     )
 
 
