@@ -193,11 +193,20 @@ def cached_copilot_api_host(cache_file: Path | None = None) -> str | None:
         payload = json.loads("\n".join(lines))
     except ValueError:
         return None
+    if not isinstance(payload, dict):
+        return None
+    # Copilot CLI 1.0.127+ wraps the entries in `copilotUserCache` and nests each GitHub response
+    # under `response`; earlier versions keep `endpoints` on top-level entries. Read both.
+    wrapped = payload.get("copilotUserCache")
+    entries = [*payload.values(), *(wrapped.values() if isinstance(wrapped, dict) else ())]
     best: tuple[float, str] | None = None
-    for entry in payload.values() if isinstance(payload, dict) else ():
+    for entry in entries:
         if not isinstance(entry, dict):
             continue
-        endpoints = entry.get("endpoints")
+        response = entry.get("response")
+        endpoints = entry.get("endpoints") or (
+            response.get("endpoints") if isinstance(response, dict) else None
+        )
         host = copilot_api_host(endpoints.get("api")) if isinstance(endpoints, dict) else None
         if host and (best is None or _retrieved_at(entry) > best[0]):
             best = (_retrieved_at(entry), host)
