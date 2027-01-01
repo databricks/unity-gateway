@@ -336,6 +336,11 @@ a launch never installs or rewrites machine-wide configuration.
 
 ### Adding a parameter
 
+An improvement changes the revision `DEFAULT_ENABLED_VERSION` points at, in the same PR; do
+not add a new revision for it. Delete any opt-in revision the change makes redundant. Other
+revisions keep their behavior. A new non-default revision is only for a named experiment
+being measured; its PR must state what measurement would fold it into the default or retire it.
+
 1. Define its environment-variable constant in `src/ucode/constants.py` and add it to
    `SMART_ROUTING_ENV_KEYS`.
 2. Set an explicit value for it in **every** `_VERSIONS` entry, including existing versions.
@@ -369,6 +374,8 @@ If a new parameter needs nonbinary values, add parameter-specific validation and
 ### Adding a config type or revision
 
 1. Add a complete mapping to `_VERSIONS` with an explicit suffix, such as `new_mode_v0`.
+   An improvement never gets a new revision: it changes the default revision in place (see
+   "Adding a parameter"). The next line applies only to non-default modes.
    For a changed existing mode, add `existing_mode_v1` rather than changing its `_v0` behavior.
    Do not add unsuffixed names or version aliases.
 2. Define every key in `SMART_ROUTING_ENV_KEYS`; never rely on the caller's
