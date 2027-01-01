@@ -732,16 +732,6 @@ def read_code(png: bytes, digits: int) -> str:
         if down < 10:
             found += "?"
             continue
-        if 3 * across < down:  # A bare upright stroke, too narrow to grid; it must run unbroken.
-            fifths = [
-                range(top + down * part // 5, top + down * (part + 1) // 5) for part in range(5)
-            ]
-            shares = [
-                sum(ink(x, y) for y in ys for x in range(left, right)) / (across * len(ys))
-                for ys in fifths
-            ]
-            found += "1" if min(shares) > 0.5 else "?"
-            continue
         cells = []
         for row in range(5):
             for column in range(3):
@@ -759,20 +749,7 @@ def mirrored(png: bytes, *, across: bool) -> bytes:
     width, height, pixels = read_png(png)
     rows = [bytes(pixels[y * width : (y + 1) * width]) for y in range(height)]
     turned = [row[::-1] for row in rows] if across else rows[::-1]
-    scanlines = zlib.compress(b"".join(b"\x00" + row for row in turned))
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-        )
-
-    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", scanlines)
-        + chunk(b"IEND", b"")
-    )
+    return tool_server._png_file(width, height, b"".join(b"\x00" + row for row in turned))
 
 
 @pytest.mark.parametrize("code", ["4821", "9876", "0123456789"])
