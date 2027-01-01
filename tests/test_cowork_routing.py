@@ -1273,12 +1273,13 @@ def test_spawn_validation_timeout_is_not_retried(
 ):
     requests, url, stalls = stallable_router
     # Only SessionStart's hook budget covers a second deadline, so a spawn gives up after one.
-    stalls["validations"] = [0.05, 0.05]
+    # Each validate response trickles for seconds, so only the spawn budget ends the wait.
+    stalls["validations"] = [0.2, 0.2]
     config = _real_transport_config(configured, monkeypatch, url)
     # The spawn validates with the budget it has left, so a shortened budget stands in here.
-    # The validation outlives that budget, so the spawn reports the timeout and makes no
-    # second validation request.
-    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
+    # It leaves auth and worker startup ample time on a busy runner, so validation starts,
+    # and stays strictly below the validation deadline.
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 1.0)
     existing_threads = set(threading.enumerate())
     started = time.monotonic()
     output = cowork_routing.hook_output(spawn(), config)
@@ -1298,7 +1299,10 @@ def test_spawn_validation_timeout_is_not_retried(
         for _, labels in metric_observations(metrics_recorder, routing.metrics.HTTP_RETRY_COUNT)
         if labels.get("api_operation") == "routes_validate"
     ]
-    assert len([path for path in requests if path.endswith("routes:validate")]) <= 1
+    # The budget ran out during the one validation attempt, not before it began.
+    received = [t for event, t in stalls["validation_events"] if event == "request_received"]
+    assert len(received) == 1 and received[0] < returned, stalls["validation_events"]
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
     # A check the budget cut short caches no verdict, so no later spawn is disabled by it.
     assert not verdict_path.exists(), _safe_spawn_validation_diagnostics(
         verdict_path,
@@ -1969,6 +1973,8 @@ def test_managed_routing_defaults_and_explicit_workspace_controls(cowork_cli):
         assert not cowork.configure_cowork(saved, [])
 
     publish(True)
+    status = runner.invoke(cli.app, ["smart-router", "status"])
+    assert "Cowork: on (managed default)" in status.output
     assert cowork.configure_cowork(saved, [])
     config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
     assert config["models"] == [HAIKU, SONNET]
@@ -2577,3 +2583,216 @@ def test_plugin_workflow_skill_cannot_trigger_on_its_own(configured, tmp_path):
     assert "Use by default" not in frontmatter
     # Users type /smart-router on|off; no other skill may share that prefix.
     assert [p.name for p in (tmp_path / "skills").glob("smart-router*")] == ["smart-router"]
+
+
+def test_unified_smart_router_controls_cowork(cowork_cli):
+    runner, root, _ = cowork_cli
+    enabled = runner.invoke(cli.app, ["smart-router", "enable", "--all"])
+    assert enabled.exit_code == 0, enabled.output
+    assert "Not yet supported" in enabled.output and "codex" in enabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    status = runner.invoke(cli.app, ["smart-router", "status"])
+    assert status.exit_code == 0, status.output
+    assert "Claude Desktop Cowork: on" in status.output
+    assert "Codex CLI: not yet supported" in status.output
+    disabled = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
+    assert disabled.exit_code == 0, disabled.output
+    assert "Not yet supported" not in disabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_rejects_unsupported_or_invalid_selections(cowork_cli):
+    from rich.text import Text
+
+    runner, root, _ = cowork_cli
+    for args, reason in (
+        (["--agents", "cowork,codex"], "codex"),
+        (["--agents", "cowork,unknown"], "unknown"),
+        (["--agents", "cowork", "--all"], "--all"),
+        (["--agents", ""], "target"),
+        (["--agents", "cowork,"], "target"),
+    ):
+        result = runner.invoke(cli.app, ["smart-router", "enable", *args])
+        assert result.exit_code == 2 and reason in Text.from_ansi(result.output).plain.lower(), (
+            result.output
+        )
+        assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+        assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_interactive_applies_only_changes(cowork_cli, monkeypatch):
+    from ucode.smart_routing import controls
+
+    runner, root, _ = cowork_cli
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: ["cowork"])
+    enabled = runner.invoke(cli.app, ["smart-router"])
+    assert enabled.exit_code == 0, enabled.output
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    with monkeypatch.context() as unchanged:
+        unchanged.setattr(
+            cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected refresh")
+        )
+        assert runner.invoke(cli.app, ["smart-router"]).exit_code == 0
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: None)
+    cancelled = runner.invoke(cli.app, ["smart-router"])
+    assert cancelled.exit_code == 0, cancelled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: [])
+    disabled = runner.invoke(cli.app, ["smart-router"])
+    assert disabled.exit_code == 0, disabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+
+
+@pytest.mark.parametrize("command", [["smart-router"], ["smart-router", "enable"]])
+def test_unified_smart_router_picker_aborts_when_the_workspace_changes(
+    cowork_cli, monkeypatch, command
+):
+    from ucode.smart_routing import controls
+
+    runner, root, _ = cowork_cli
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    shown = state.load_state()
+
+    def switch_workspace(*args, **kwargs):
+        # Another terminal selects a different workspace while this picker is open.
+        other = state.load_state()
+        other["workspace"] = "https://other.example.com"
+        other["workspace_id"] = "other-id"
+        state.save_state(other)
+        return ["cowork"]
+
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", switch_workspace)
+    monkeypatch.setattr(
+        cowork, "configure_cowork", lambda *a, **kw: pytest.fail("refreshed another workspace")
+    )
+    result = runner.invoke(cli.app, command)
+    assert result.exit_code == 1, result.output
+    assert "workspace changed" in result.output
+    after = state.load_state()
+    assert after["workspace"].startswith("https://other.example.com")
+    assert after[cowork_routing.ENABLED_STATE_KEY] is shown[cowork_routing.ENABLED_STATE_KEY]
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_disable_all_is_a_noop_without_cowork(cowork_cli, monkeypatch):
+    runner, root, _ = cowork_cli
+    saved = state.load_state()
+    saved.pop("profile", None)
+    state.save_state(saved)
+    before = state.load_state()
+    assert before[cowork_routing.ENABLED_STATE_KEY] is False
+    with monkeypatch.context() as untouched:
+        untouched.setattr(cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected"))
+        result = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
+    assert result.exit_code == 0, result.output
+    assert "already off" in result.output
+    assert "profile" not in result.output
+    assert state.load_state() == before
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    # Naming Cowork, or picking it, is the same no-op when it is already off.
+    named = runner.invoke(cli.app, ["smart-router", "disable", "--agents", "cowork"])
+    assert named.exit_code == 0, named.output
+    assert "already off" in named.output
+    assert "profile" not in named.output
+    from ucode.smart_routing import controls
+
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *a, **kw: ["cowork"])
+    picked = runner.invoke(cli.app, ["smart-router", "disable"])
+    assert picked.exit_code == 0, picked.output
+    assert "already off" in picked.output
+    assert state.load_state() == before
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_empty_picker_says_nothing_changed(cowork_cli, monkeypatch):
+    from ucode.smart_routing import controls
+
+    runner, _, _ = cowork_cli
+    saved = state.load_state()
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *a, **kw: [])
+    monkeypatch.setattr(cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected"))
+    result = runner.invoke(cli.app, ["smart-router", "enable"])
+    assert result.exit_code == 0, result.output
+    assert "Nothing changed" in result.output
+    assert state.load_state() == saved
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["kept", "unchecked"])
+def test_unified_smart_router_picker_managed_default_cowork(cowork_cli, monkeypatch, keep):
+    from ucode.smart_routing import controls
+
+    runner, root, _ = cowork_cli
+    saved = state.load_state()
+    saved.pop(cowork_routing.ENABLED_STATE_KEY)
+    state.save_state(saved)
+    managed_config.save_managed_state(
+        WORKSPACE,
+        {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CLAUDE_CODE",
+                    "config": {"smart_routing": {"enabled": True}},
+                }
+            ]
+        },
+    )
+    assert (
+        "Cowork: on (managed default)" in runner.invoke(cli.app, ["smart-router", "status"]).output
+    )
+    assert cowork.configure_cowork(state.load_state(), [])
+    shown = {}
+
+    def pick(prompt, options, preselected=None):
+        shown["preselected"] = preselected
+        return ["cowork"] if keep else []
+
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", pick)
+    result = runner.invoke(cli.app, ["smart-router"])
+    assert result.exit_code == 0, result.output
+    assert shown["preselected"] == {"cowork"}
+    assert "Unchecking it saves an override" in result.output
+    after = state.load_state()
+    if keep:
+        # Keeping the managed default checked saves no preference.
+        assert cowork_routing.ENABLED_STATE_KEY not in after
+    else:
+        assert after[cowork_routing.ENABLED_STATE_KEY] is False
+        assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+        status = runner.invoke(cli.app, ["smart-router", "status"])
+        assert "Cowork: off (preference)" in status.output
+
+
+def test_smart_router_noninteractive_help():
+    result = CliRunner().invoke(cli.app, ["smart-router"])
+    assert result.exit_code == 0, result.output
+    assert "demo" in result.output and "status" in result.output
+
+
+@pytest.mark.parametrize(("stdin_tty", "stdout_tty"), [(True, False), (False, True)])
+def test_smart_router_prints_help_without_a_full_terminal(monkeypatch, stdin_tty, stdout_tty):
+    # `ug smart-router | cat` has a keyboard but no screen, so it must not open the picker.
+    from types import SimpleNamespace
+
+    from ucode.smart_routing import controls
+
+    monkeypatch.setattr(
+        controls,
+        "sys",
+        SimpleNamespace(
+            stdin=SimpleNamespace(isatty=lambda: stdin_tty),
+            stdout=SimpleNamespace(isatty=lambda: stdout_tty),
+        ),
+    )
+    assert not controls.has_terminal()
+    monkeypatch.setattr(
+        "ucode.ui.prompt_for_multi_selection", lambda *a, **kw: pytest.fail("picker opened")
+    )
+    result = CliRunner().invoke(cli.app, ["smart-router"])
+    assert result.exit_code == 0, result.output
+    assert "status" in result.output
