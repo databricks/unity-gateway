@@ -23,8 +23,10 @@ Without `UG_CLOUD_IT_PROFILE` every test is skipped. Other settings:
 | `UG_CLOUD_IT_RELEASE` | release the explicit `--ug-version` test pins (default `0.2.5`) |
 | `UG_CLOUD_IT_DATABRICKS_CONFIG` | CLI config holding the profile (default `~/.databrickscfg`) |
 
-A whole run takes about 5 minutes and creates 4 Sandboxes: one shared by the launch-option tests, and
-one each for the headless round trip, the failed-task cleanup and the lifecycle test.
+A whole run creates 6 Sandboxes: one shared by the launch-option tests, and
+one each for the headless round trip, the failed-task cleanup and the lifecycle test, plus one
+per agent for detached sessions. The last two tests resume from a fresh HOME, verify the
+answer and a follow-up, then use UG to delete the Sandbox and its saved session records.
 
 ## Isolation and cleanup
 
