@@ -1188,7 +1188,10 @@ def _read_databricks_cli_version(path: str) -> tuple[int, int, int] | None:
     place — every other caller reads a version through ``databricks_cli_path()``.
     """
     try:
-        result = run([path, "--version"], check=False, capture_output=True, text=True, timeout=10)
+        with metrics.probe(metrics.DATABRICKS_CLI_VERSION_OPERATION):
+            result = run(
+                [path, "--version"], check=False, capture_output=True, text=True, timeout=10
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     raw = result.stdout or result.stderr or ""
@@ -1222,12 +1225,13 @@ def _discover_databricks_clis(
 
     seen_real: set[str] = set()
     discovered: list[tuple[str, tuple[int, int, int] | None]] = []
-    for path in _iter_databricks_executables():
-        real = os.path.realpath(path)
-        if real in seen_real:
-            continue
-        seen_real.add(real)
-        discovered.append((path, _read_databricks_cli_version(path)))
+    with metrics.measure(metrics.DATABRICKS_CLI_DISCOVERY_DURATION_MS):
+        for path in _iter_databricks_executables():
+            real = os.path.realpath(path)
+            if real in seen_real:
+                continue
+            seen_real.add(real)
+            discovered.append((path, _read_databricks_cli_version(path)))
 
     # Best-first: highest version wins. A stable sort keeps PATH order among equal
     # versions, and the None-version sentinel (unparseable) sinks below every real one.

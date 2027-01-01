@@ -31,6 +31,7 @@ import sys
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 
+from ucode import metrics
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
 from ucode.os_compatibility import subprocess_cross_os
 
@@ -68,13 +69,14 @@ def agent_version(binary: str, *, timeout: float = 2) -> str:
     token from stdout (then stderr) so the same parser handles all of them.
     """
     try:
-        result = subprocess_cross_os.run(
-            [binary, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        with metrics.probe(metrics.AGENT_VERSION_CHECK_OPERATION):
+            result = subprocess_cross_os.run(
+                [binary, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return "unknown"
     for stream in (result.stdout, result.stderr):

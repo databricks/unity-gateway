@@ -20,6 +20,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ucode import metrics
 from ucode.agents.copilot import (
     SYSTEM_AI_PREFIX,
     CopilotModel,
@@ -76,6 +77,7 @@ from ucode.ui import print_kv, print_note, print_success, print_warning
 from ucode.workspace import workspace_headers, workspace_id_args
 
 
+@metrics.timed(metrics.CLAUDE_DESKTOP_CONFIGURE_DURATION_MS)
 def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -> None:
     if sys.platform not in ("darwin", "win32", "linux"):
         return

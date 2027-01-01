@@ -31,6 +31,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from ucode import metrics
 from ucode.config_io import APP_DIR, apply_json_mcp_diff, read_json_safe, write_json_file
 from ucode.custom_oauth import create_custom_oauth_config, state_cli_profile
 from ucode.launcher import exec_or_spawn
@@ -68,13 +69,14 @@ def cursor_cli_version(binary: str | None = None) -> tuple[int, int, int] | None
     """Return the installed ``cursor-agent`` date version, or ``None`` if unavailable."""
     cmd = binary or shutil.which(CURSOR_BINARY) or CURSOR_BINARY
     try:
-        result = subprocess_cross_os.run(
-            [cmd, "--version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        with metrics.probe(metrics.CURSOR_CLI_VERSION_OPERATION):
+            result = subprocess_cross_os.run(
+                [cmd, "--version"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:

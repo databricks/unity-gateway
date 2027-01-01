@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import threading
 import time
 from collections import deque
@@ -67,6 +68,20 @@ PROXY_UPSTREAM_HEADERS_DURATION_MS = "proxy_upstream_headers_duration_ms"
 PROXY_FIRST_BYTE_DURATION_MS = "proxy_first_byte_duration_ms"
 PROXY_AUTH_RETRY_COUNT = "proxy_auth_retry_count"
 PROXY_RESPONSE_BYTES = "proxy_response_bytes"
+PUBLISHED_AGENT_CONFIG_DURATION_MS = "published_agent_config_duration_ms"
+MANAGED_SKILLS_CONFIGURE_DURATION_MS = "managed_skills_configure_duration_ms"
+MCP_RESTORE_DURATION_MS = "mcp_restore_duration_ms"
+CLAUDE_DESKTOP_CONFIGURE_DURATION_MS = "claude_desktop_configure_duration_ms"
+CLAUDE_COWORK_PLUGIN_SYNC_DURATION_MS = "claude_cowork_plugin_sync_duration_ms"
+DATABRICKS_CLI_DISCOVERY_DURATION_MS = "databricks_cli_discovery_duration_ms"
+# Best-effort probes that fall back silently. `probe` times each one and reports a timeout as a
+# continued-with-fallback failure; the operation names double as the duration metric prefixes.
+DATABRICKS_CLI_VERSION_OPERATION = "databricks_cli_version"
+CURSOR_CLI_VERSION_OPERATION = "cursor_cli_version"
+CURSOR_IDE_VERSION_OPERATION = "cursor_ide_version"
+AGENT_VERSION_CHECK_OPERATION = "agent_version_check"
+WORKSPACE_CIMD_PROBE_OPERATION = "workspace_cimd_probe"
+OAUTH_CLIENT_PROBE_OPERATION = "oauth_client_probe"
 
 MAX_OBSERVATIONS = 1000
 MAX_HANDOFF_BYTES = 2 * 1024 * 1024
@@ -97,6 +112,18 @@ DURATION_METRICS = frozenset(
         PROXY_UPSTREAM_HEADERS_DURATION_MS,
         PROXY_FIRST_BYTE_DURATION_MS,
         PROXY_REQUEST_DURATION_MS,
+        PUBLISHED_AGENT_CONFIG_DURATION_MS,
+        MANAGED_SKILLS_CONFIGURE_DURATION_MS,
+        MCP_RESTORE_DURATION_MS,
+        CLAUDE_DESKTOP_CONFIGURE_DURATION_MS,
+        CLAUDE_COWORK_PLUGIN_SYNC_DURATION_MS,
+        DATABRICKS_CLI_DISCOVERY_DURATION_MS,
+        f"{DATABRICKS_CLI_VERSION_OPERATION}_duration_ms",
+        f"{CURSOR_CLI_VERSION_OPERATION}_duration_ms",
+        f"{CURSOR_IDE_VERSION_OPERATION}_duration_ms",
+        f"{AGENT_VERSION_CHECK_OPERATION}_duration_ms",
+        f"{WORKSPACE_CIMD_PROBE_OPERATION}_duration_ms",
+        f"{OAUTH_CLIENT_PROBE_OPERATION}_duration_ms",
     }
 )
 COUNTER_METRICS = frozenset({HTTP_RETRY_COUNT, PROXY_AUTH_RETRY_COUNT, UG_CLI_ERROR})
@@ -529,6 +556,32 @@ def failure(
             continued_with_fallback=continued_with_fallback,
             **labels,
         )
+
+
+@contextmanager
+def probe(operation: str) -> Iterator[None]:
+    """Time a best-effort probe whose caller falls back on failure.
+
+    Records `<operation>_duration_ms` when the probe returns, and a timeout as a
+    continued-with-fallback failure. Other errors (such as a missing binary) propagate
+    unrecorded, since nothing ran.
+    """
+    started = time.perf_counter()
+    try:
+        yield
+    except Exception as exc:
+        # urllib wraps connect timeouts as URLError(reason=TimeoutError), which is an OSError.
+        reason = getattr(exc, "reason", None)
+        if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
+            cause = exc
+        elif isinstance(reason, TimeoutError):
+            cause = reason
+        else:
+            raise
+        record(f"{operation}_duration_ms", (time.perf_counter() - started) * 1000)
+        failure(operation, cause, continued_with_fallback=True)
+        raise
+    record(f"{operation}_duration_ms", (time.perf_counter() - started) * 1000)
 
 
 @contextmanager

@@ -31,7 +31,7 @@ from pathlib import Path
 import tomlkit
 from rich.markup import escape
 
-from ucode import managed_files, ownership
+from ucode import managed_files, metrics, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents import opencode_family
@@ -1748,6 +1748,7 @@ def _next_state(
     }
 
 
+@metrics.timed(metrics.PUBLISHED_AGENT_CONFIG_DURATION_MS)
 def run(
     *,
     key: str,
