@@ -135,9 +135,10 @@ def change(*, enabled: bool, agents: str | None, all_agents: bool) -> None:
             typer.echo("No agents selected. Nothing changed.")
             return
     if not enabled:
-        # Turning off a target that is already off is a no-op, not a setup error.
+        # Turning off Cowork when it is already off is a no-op, not a setup error. Other
+        # targets always run their off path, which keeps an opt-out a stale policy hides.
         current = _enabled()
-        names = [name for name in names if name in current]
+        names = [name for name in names if name != "cowork" or name in current]
         if not names:
             typer.echo("Smart Router is already off. Nothing changed.")
             return
