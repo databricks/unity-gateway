@@ -4904,6 +4904,28 @@ class TestStatus:
         assert cli_mod._status_default_model("claude", MINIMAL_STATE, ["cached"]) is None
         assert "Tracing: disabled" in output
 
+    @pytest.mark.parametrize(
+        ("target", "path", "status"),
+        [
+            ("ucode.agents.claude.managed_settings_status", Path("/etc/claude.json"), "current"),
+            ("ucode.agents.codex.managed_config_status", Path("/etc/codex.toml"), "drifted"),
+            ("ucode.agents.claude.managed_settings_status", None, "unsupported"),
+        ],
+    )
+    def test_status_shows_os_managed_settings(self, target, path, status):
+        # str(path), because Windows prints it with backslashes.
+        expected = f"OS-managed settings: {status}" + (f" ({path})" if path else "")
+        with (
+            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.load_managed_state", return_value=None),
+            patch(target, return_value=(path, status, "none")),
+        ):
+            result = runner.invoke(app, ["status"])
+
+        output = re.sub(r"\s+", " ", _strip_ansi(result.output))
+        assert result.exit_code == 0, result.output
+        assert expected in output
+
 
 class TestStatusLiveModels:
     def test_refreshes_models_with_the_saved_profile_without_persisting(self):
