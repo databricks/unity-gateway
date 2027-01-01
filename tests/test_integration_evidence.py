@@ -1570,7 +1570,14 @@ def test_codex_compacted_prompt_uses_adjacent_native_spawn():
     )
 
 
-def test_codex_skill_confirmation_allows_only_guarded_duplicates_after_success():
+@pytest.mark.parametrize(
+    "denial",
+    [
+        "Use $smart-router off to turn Smart Router off. Routing is unchanged.",
+        "Use $smart-router off. Select $smart-router from the menu before typing off. Routing is unchanged.",
+    ],
+)
+def test_codex_skill_confirmation_allows_only_guarded_duplicates_after_success(denial):
     successful = {
         "type": "DynamicToolCall",
         "tool": "ug_smart_router",
@@ -1583,13 +1590,7 @@ def test_codex_skill_confirmation_allows_only_guarded_duplicates_after_success()
         **successful,
         "status": "failed",
         "success": False,
-        "content_items": [
-            {
-                "type": "inputText",
-                "text": "Use $smart-router off. Select $smart-router from the menu "
-                "before typing off. Routing is unchanged.",
-            }
-        ],
+        "content_items": [{"type": "inputText", "text": denial}],
     }
 
     def records(*items):
