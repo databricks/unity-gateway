@@ -15,8 +15,27 @@ from types import SimpleNamespace
 import pytest
 
 from tests import windows_uia_diagnostics
+from tests.integration.utils.harness import stop_process
 from tests.integration.utils.windows_app import UIA_CLIENT, WindowsUIAProcess
 from tests.windows_uia_diagnostics import capture_native_environment as _capture_native_environment
+from ucode.os_compatibility.file_lock_cross_os import (
+    acquire_exclusive_file_lock,
+    release_file_lock,
+)
+
+
+@pytest.fixture
+def exclusive_native_uia_input(tmp_path_factory, worker_id):
+    directory = tmp_path_factory.getbasetemp()
+    if worker_id != "master":
+        directory = directory.parent
+    with (directory / "windows-uia-input.lock").open("a+b") as lock:
+        acquire_exclusive_file_lock(lock, timeout=240)
+        try:
+            yield
+        finally:
+            release_file_lock(lock)
+
 
 STUB_TYPES = r"""
 using System;
@@ -522,7 +541,9 @@ def test_native_diagnostics_keep_window_facts_when_uia_inspection_fails(monkeypa
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation requires native Windows")
-def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_property):
+def test_powershell_uia_commands_drive_a_real_windows_form(
+    tmp_path, record_property, exclusive_native_uia_input
+):
     powershell = shutil.which("powershell.exe")
     assert powershell, "Windows PowerShell is required for the UIA helper contract"
     marker = tmp_path / "clicked.txt"
@@ -543,6 +564,7 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             $button.Content = 'Press'
             $button.Add_Click({ [IO.File]::WriteAllText($env:UIA_TEST_MARKER, 'clicked') })
             $edit = [Windows.Controls.TextBox]::new()
+            [Windows.Automation.AutomationProperties]::SetName($edit, 'Composer')
             $search = [Windows.Controls.TextBox]::new()
             [Windows.Automation.AutomationProperties]::SetName($search, 'Search')
             [void]$panel.Children.Add($button)
@@ -563,7 +585,9 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
                     $replacementButton = [Windows.Controls.Button]::new()
                     $replacementButton.Content = 'Press'
                     [void]$replacementPanel.Children.Add($replacementButton)
-                    [void]$replacementPanel.Children.Add([Windows.Controls.TextBox]::new())
+                    $replacementEdit = [Windows.Controls.TextBox]::new()
+                    [Windows.Automation.AutomationProperties]::SetName($replacementEdit, 'Composer')
+                    [void]$replacementPanel.Children.Add($replacementEdit)
                     $replacementSearch = [Windows.Controls.TextBox]::new()
                     [Windows.Automation.AutomationProperties]::SetName($replacementSearch, 'Search')
                     [void]$replacementPanel.Children.Add($replacementSearch)
@@ -627,7 +651,7 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
                 time.sleep(0.05)
             assert marker.read_text() == "clicked"
             helper.request("invoke", "ControlType.Button", "Press")
-            helper.request("click", "ControlType.Edit", "", "30")
+            helper.request("click", "ControlType.Edit", "Composer", "30")
             other = WindowsUIAProcess(
                 [
                     powershell,
@@ -647,9 +671,9 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             helper.request("type", "first", "")
             assert int(helper.request("wait", "ControlType.Edit", "first", "30")) >= 1
             tree = helper.request("tree").splitlines()
-            assert "ControlType.Edit\t\tfirst" in tree
+            assert "ControlType.Edit\tComposer\tfirst" in tree
             assert "ControlType.Edit\tSearch\t" in tree
-            helper.request("click", "ControlType.Edit", "", "30")
+            helper.request("click", "ControlType.Edit", "Composer", "30")
             replace_request.touch()
             deadline = time.monotonic() + 10
             while not replaced.exists() and time.monotonic() < deadline:
@@ -661,7 +685,7 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             assert helper.last_metrics["composer_matching_edits"] == 1
             assert int(helper.request("wait", "ControlType.Edit", "hello", "30")) >= 1
             tree = helper.request("tree").splitlines()
-            assert "ControlType.Edit\t\thello" in tree
+            assert "ControlType.Edit\tComposer\thello" in tree
             assert "ControlType.Edit\tSearch\t" in tree
             image = tmp_path / "screenshot.png"
             helper.request("screenshot", str(image))
@@ -708,3 +732,154 @@ def test_powershell_uia_commands_drive_a_real_windows_form(tmp_path, record_prop
             app.terminate()
         app.wait(timeout=10)
         form_stderr.close()
+
+
+@pytest.mark.flaky(reruns=0)
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation requires native Windows")
+@pytest.mark.parametrize(
+    ("caller_name", "replacement_name", "extra_name", "matching"),
+    [
+        ("", "Replacement composer", "", 1),
+        ("Original composer", "original composer", "", 0),
+        ("", "Replacement composer", "Other editor", 2),
+        ("Original composer", "Original composer", "Original composer", 2),
+    ],
+    ids=["unnamed-renamed", "explicit-renamed", "unnamed-ambiguous", "explicit-ambiguous"],
+)
+def test_native_composer_replacement_preserves_caller_name_predicate(
+    tmp_path,
+    record_property,
+    caller_name,
+    replacement_name,
+    extra_name,
+    matching,
+    exclusive_native_uia_input,
+):
+    assert sys.platform == "win32", "Native Windows is required for the UIA helper contract"
+    powershell = shutil.which("powershell.exe")
+    assert powershell, "Windows PowerShell is required for the UIA helper contract"
+    replace_request = tmp_path / "replace-request.txt"
+    replaced = tmp_path / "replaced.txt"
+    form = tmp_path / "form.ps1"
+    form.write_text(
+        textwrap.dedent(
+            """\
+            Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+            $form = [Windows.Window]::new()
+            $form.Title = 'UG UIA contract'
+            $form.Topmost = $true
+            $form.Width = 400
+            $form.Height = 200
+            $panel = [Windows.Controls.StackPanel]::new()
+            $button = [Windows.Controls.Button]::new()
+            $button.Content = 'Press'
+            [void]$panel.Children.Add($button)
+            $edit = [Windows.Controls.TextBox]::new()
+            [Windows.Automation.AutomationProperties]::SetName($edit, 'Original composer')
+            [void]$panel.Children.Add($edit)
+            $disabled = [Windows.Controls.TextBox]::new()
+            $disabled.IsEnabled = $false
+            [void]$panel.Children.Add($disabled)
+            $hidden = [Windows.Controls.TextBox]::new()
+            $hidden.Visibility = [Windows.Visibility]::Collapsed
+            [void]$panel.Children.Add($hidden)
+            $form.Content = $panel
+            $timer = [Windows.Threading.DispatcherTimer]::new()
+            $timer.Interval = [TimeSpan]::FromMilliseconds(50)
+            $timer.Add_Tick({
+                if ([IO.File]::Exists($env:UIA_TEST_REPLACE_REQUEST)) {
+                    $timer.Stop()
+                    [void]$panel.Children.Remove($edit)
+                    $replacement = [Windows.Controls.TextBox]::new()
+                    [Windows.Automation.AutomationProperties]::SetName($replacement, '__REPLACEMENT_NAME__')
+                    [void]$panel.Children.Add($replacement)
+                    $extraName = '__EXTRA_NAME__'
+                    if ($extraName) {
+                        $extra = [Windows.Controls.TextBox]::new()
+                        [Windows.Automation.AutomationProperties]::SetName($extra, $extraName)
+                        [void]$panel.Children.Add($extra)
+                    }
+                    [IO.File]::WriteAllText($env:UIA_TEST_REPLACED, 'replaced')
+                }
+            })
+            $timer.Start()
+            $form.Show()
+            [Windows.Threading.Dispatcher]::Run()
+            """
+        )
+        .replace("__REPLACEMENT_NAME__", replacement_name)
+        .replace("__EXTRA_NAME__", extra_name),
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "UIA_TEST_REPLACE_REQUEST": str(replace_request),
+        "UIA_TEST_REPLACED": str(replaced),
+    }
+    with tempfile.TemporaryFile() as stderr:
+        app = subprocess.Popen(
+            [powershell, "-NoProfile", "-STA", "-File", str(form)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        try:
+            helper = WindowsUIAProcess(
+                [
+                    powershell,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-STA",
+                    "-File",
+                    str(UIA_CLIENT),
+                    "session",
+                    str(app.pid),
+                ]
+            )
+            try:
+                _wait_for_form_shown(app, helper, timeout=30)
+                helper.request("click", "ControlType.Edit", caller_name, "30")
+                replace_request.touch()
+                deadline = time.monotonic() + 10
+                while not replaced.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert replaced.read_text() == "replaced"
+                value = "replacement-value"
+                if matching == 1:
+                    helper.request("type", value, "")
+                    assert helper.last_metrics["composer_focus_at_first_key"] == 1
+                    assert helper.last_metrics["composer_replacements"] == 1
+                else:
+                    with pytest.raises(AssertionError):
+                        helper.request("type", value, "")
+                    assert helper.last_metrics["composer_replacements"] == 0
+                assert helper.last_metrics["composer_visible_edits"] == 1 + bool(extra_name)
+                assert helper.last_metrics["composer_matching_edits"] == matching
+                record_property(
+                    "native_replacement_counts",
+                    json.dumps(
+                        {
+                            key: helper.last_metrics[key]
+                            for key in (
+                                "composer_visible_edits",
+                                "composer_matching_edits",
+                                "composer_replacements",
+                            )
+                        }
+                    ),
+                )
+                edits = [
+                    row.split("\t", 2)[1:]
+                    for row in helper.request("tree").splitlines()
+                    if row.startswith("ControlType.Edit\t")
+                ]
+                expected = [[replacement_name, value if matching == 1 else ""]]
+                if extra_name:
+                    expected.append([extra_name, ""])
+                assert sorted(edits) == sorted(expected)
+            finally:
+                helper.close()
+        finally:
+            stop_process(app)

@@ -52,6 +52,7 @@ def inline_feedback(tmp_path, monkeypatch):
     monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", "0")
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", "direct")
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.delenv(SMART_ROUTER_USAGE_BASE_URL_ENV_VAR, raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "0")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     controls = tmp_path / "session" / "env.json"
@@ -355,6 +356,64 @@ def native_call(router, action, *, manual_model_selection=False, **kwargs):
         {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": action, **kwargs}},
         manual_model_selection=manual_model_selection,
     )
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("validation_disabled", [None, False, True])
+def test_native_status_reads_effective_state_without_changing_session(
+    native_router, inline_feedback, enabled, validation_disabled
+):
+    controls, run, popen, _ = inline_feedback
+    controls.write_text(json.dumps({} if enabled else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    validation_path = session_env.validation_result_path(controls)
+    dismissed_path = session_env.validation_dismissed_path(controls)
+    dismissed_path.touch()
+    if validation_disabled is not None:
+        validation_path.write_text(
+            json.dumps(
+                {
+                    "routing_disabled": validation_disabled,
+                    "validation_failed": validation_disabled,
+                    "validation_diagnostics": "private diagnostics",
+                }
+            )
+        )
+    before = {path.name: path.read_bytes() for path in controls.parent.iterdir()}
+
+    def must_not_validate():
+        raise AssertionError("Reading status must not validate or authenticate")
+
+    native_router.validate = must_not_validate
+    result = native_call(native_router, "status")
+
+    assert result["enabled"] is (enabled and validation_disabled is not True)
+    if validation_disabled is not None:
+        assert result["validation"] == {
+            "routing_disabled": validation_disabled,
+            "validation_failed": validation_disabled,
+        }
+    else:
+        assert "validation" not in result
+    assert {path.name: path.read_bytes() for path in controls.parent.iterdir()} == before
+    assert not native_router.pending_feedback and not native_router.uploads
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
+def test_native_status_reports_unreadable_controls_without_repairing_them(
+    native_router, inline_feedback
+):
+    controls, run, popen, _ = inline_feedback
+    controls.write_text("not json")
+    result = asyncio.run(
+        native_router.call(
+            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "status"}}
+        )
+    )
+    assert result["success"] is False
+    assert controls.read_text() == "not json"
+    run.assert_not_called()
+    popen.assert_not_called()
 
 
 def test_native_usage_binds_report_to_the_calling_root_and_turn(native_router, inline_feedback):
@@ -712,7 +771,7 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
 
 # A fixed id keeps collection identical across pytest-xdist workers.
 @pytest.mark.parametrize("thread_id", ["5b0f6c1e-2d47-4b8e-9a3c-7e1d2f4a6b90", None, {}])
-@pytest.mark.parametrize("action", ["off", "usage"])
+@pytest.mark.parametrize("action", ["off", "status", "usage"])
 def test_native_rejects_unbound_sessions(native_router, inline_feedback, thread_id, action):
     controls, run, popen, _ = inline_feedback
     with pytest.raises(ValueError, match="only to this session's root"):

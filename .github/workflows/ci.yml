@@ -274,6 +274,10 @@ jobs:
       UG_TEST_SHARD: ${{ matrix.shard }}/24
       VENV_BIN: .venv/bin
     steps:
+      - &unit-deadline
+        name: Reserve time for unit diagnostics
+        shell: bash
+        run: echo "UG_UNIT_DEADLINE=$(($(date +%s) + 480))" >> "$GITHUB_ENV"
       - *budget-start
       - *checkout
       - *python-cache
@@ -296,10 +300,10 @@ jobs:
         with:
           name: quarantine-list
           path: ${{ runner.temp }}/quarantine
-      - &unit-run
-        name: Run this shard
+      - &unit-launch
+        name: Launch this shard and freeze a checkpoint
+        timeout-minutes: 2
         shell: bash
-        # Only this shard's files, so it imports and collects only what it runs.
         run: |
           mapfile -t files < "$RUNNER_TEMP/files.txt"
           # Skips quarantined tests (tests/quarantine.py); every event type applies the skips,
@@ -310,10 +314,30 @@ jobs:
           fi
           UG_UNIT_LIFECYCLE_PATH="$RUNNER_TEMP/unit-lifecycle.jsonl" \
             UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" \
-            "$VENV_BIN/python" -m pytest "${files[@]}" --junitxml="$RUNNER_TEMP/junit.xml"
+            "$VENV_BIN/python" scripts/ci_unit_shard.py launch --directory "$RUNNER_TEMP/unit-private" -- "${files[@]}" -o faulthandler_timeout=60 --junitxml="$RUNNER_TEMP/junit.xml"
+      - &unit-checkpoint
+        name: Upload this shard's diagnostic checkpoint
+        if: ${{ always() }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: unit-diagnostic-checkpoint-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/unit-checkpoint/
+      - &unit-run
+        name: Run this shard
+        if: ${{ always() }}
+        timeout-minutes: 9
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/ci_unit_shard.py wait --directory "$RUNNER_TEMP/unit-private"'
+      - &unit-snapshot
+        name: Freeze final unit diagnostics before cleanup
+        if: ${{ always() }}
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/ci_unit_shard.py snapshot --directory "$RUNNER_TEMP/unit-private" --destination "$RUNNER_TEMP/unit-final-diagnostics"'
       - &unit-report
         name: Upload this shard's timings
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
+        timeout-minutes: 1
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: unit-shard-${{ runner.os }}-${{ matrix.shard }}
@@ -321,6 +345,19 @@ jobs:
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/shard-report.json
             ${{ runner.temp }}/unit-lifecycle.jsonl
+            ${{ runner.temp }}/unit-final-diagnostics/
+      - &unit-cleanup
+        name: Clean up this shard's owned processes
+        if: ${{ always() }}
+        timeout-minutes: 1
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/ci_unit_shard.py cleanup --directory "$RUNNER_TEMP/unit-private"'
+      - &unit-replay
+        name: Replay retained unit console output
+        if: ${{ always() }}
+        timeout-minutes: 1
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/ci_unit_shard.py replay --directory "$RUNNER_TEMP/unit-private"'
       - *budget-check
 
   unit-windows:
@@ -342,6 +379,7 @@ jobs:
       UG_TEST_SHARD: ${{ matrix.shard }}/64
       VENV_BIN: .venv/Scripts
     steps:
+      - *unit-deadline
       - *budget-start
       - *checkout
       - *python-cache
@@ -361,8 +399,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "UG_TEST_OS_TRUSTED_CA_DIR=$directory" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - *quarantine-download
+      - *unit-launch
+      - *unit-checkpoint
       - *unit-run
+      - *unit-snapshot
       - *unit-report
+      - *unit-cleanup
+      - *unit-replay
       - *budget-check
 
   windows-provisioning:
@@ -985,6 +1028,9 @@ jobs:
     needs: [security-gate, quarantine-list]
     # Integration needs CI secrets, so it runs only after the security gate passes.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/integration.yml
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 

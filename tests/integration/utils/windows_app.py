@@ -10,6 +10,8 @@ import tempfile
 import threading
 import time
 import tomllib
+from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,6 +25,202 @@ from .harness import (
 UIA_CLIENT = Path(__file__).with_name("windows_uia.ps1")
 # How long each screen gets to show the control a step waits for.
 STEP_TIMEOUT = 60
+BUNDLED_CODEX_ENTRY_LIMIT = 20_000
+BUNDLED_CODEX_CANDIDATE_LIMIT = 16
+BUNDLED_CODEX_CANDIDATE_PATH_LIMIT = 4096
+
+
+def windows_bundled_codex(
+    package_root: Path,
+    *,
+    record_inventory: Callable[[dict], None] | None = None,
+    resources: Path | None = None,
+) -> Path:
+    root = package_root.resolve(strict=True)
+    assert root.is_dir(), "Installed Desktop package directory is missing"
+
+    candidates = []
+    named_candidates = []
+    pending = [root]
+    visited = 0
+    while pending:
+        current = pending.pop()
+        assert current.resolve().is_relative_to(root), (
+            "Desktop package directory is outside its root"
+        )
+        with os.scandir(current) as entries:
+            for entry in entries:
+                visited += 1
+                assert visited <= BUNDLED_CODEX_ENTRY_LIMIT, (
+                    "Desktop package discovery limit exceeded"
+                )
+                path = Path(entry.path)
+                if entry.name.casefold() == "codex.exe":
+                    named_candidates.append(path)
+                if path.is_symlink() or path.is_junction():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                    continue
+                if entry.name.casefold() != "codex.exe" or not path.resolve().is_relative_to(root):
+                    continue
+                with path.open("rb") as stream:
+                    header = stream.read(64)
+                    if len(header) != 64 or header[:2] != b"MZ":
+                        continue
+                    offset = int.from_bytes(header[60:64], "little")
+                    if not 64 <= offset <= 1_048_576:
+                        continue
+                    stream.seek(offset)
+                    pe = stream.read(24)
+                    if len(pe) != 24 or pe[:4] != b"PE\0\0":
+                        continue
+                    machine = int.from_bytes(pe[4:6], "little")
+                    characteristics = int.from_bytes(pe[22:24], "little")
+                    if (
+                        machine in {0x14C, 0x8664, 0xAA64}
+                        and characteristics & 2
+                        and not characteristics & 0x2000
+                    ):
+                        candidates.append(path)
+    if record_inventory is not None:
+        paths = []
+        for candidate in candidates:
+            relative = candidate.relative_to(root).as_posix()
+            if len(relative) <= BUNDLED_CODEX_CANDIDATE_PATH_LIMIT:
+                paths.append(relative)
+                if len(paths) == BUNDLED_CODEX_CANDIDATE_LIMIT:
+                    break
+        record_inventory(
+            {
+                "scan_complete": True,
+                "entry_count": visited,
+                "entry_limit": BUNDLED_CODEX_ENTRY_LIMIT,
+                "candidate_count": len(candidates),
+                "eligible_candidate_paths": sorted(paths),
+                "candidate_paths_truncated": len(candidates) != len(paths),
+            }
+        )
+    if resources is None:
+        assert len(candidates) == 1, (
+            "Expected exactly one native codex.exe inside the installed Desktop MSIX package; "
+            f"found {len(candidates)}. Verify the installed pinned package/runtime layout."
+        )
+        return candidates[0]
+
+    assert ".." not in resources.parts, "Pinned resources path contains parent traversal"
+    location = resources.absolute()
+    assert location.is_relative_to(root), "Pinned resources must be inside the installed package"
+    relative = location.relative_to(root)
+    current = root
+    for part in relative.parts:
+        current /= part
+        assert not current.is_symlink() and not current.is_junction(), (
+            "Pinned resources cannot be linked"
+        )
+    assert current.resolve().is_relative_to(root), (
+        "Pinned resources must be inside the installed package"
+    )
+    assert current.is_dir(), "Installed Desktop resources directory is missing"
+    expected = (relative / "codex.exe").as_posix().casefold()
+    origins = [
+        path
+        for path in named_candidates
+        if path.relative_to(root).as_posix().casefold() == expected
+    ]
+    assert len(origins) == 1, (
+        "Expected exactly one canonical codex.exe in the pinned resources directory; "
+        f"found {len(origins)}"
+    )
+    selected = [
+        path for path in candidates if path.relative_to(root).as_posix().casefold() == expected
+    ]
+    assert len(selected) == 1, "Pinned resources codex.exe is not a PE-qualified native executable"
+    return selected[0]
+
+
+def _job_process_ids(job: WindowsJob) -> list[int]:
+    import ctypes
+
+    class ProcessIds(ctypes.Structure):
+        _fields_ = [
+            ("assigned", ctypes.c_uint32),
+            ("listed", ctypes.c_uint32),
+            ("ids", ctypes.c_size_t * 256),
+        ]
+
+    info = ProcessIds()
+    if not job._kernel32.QueryInformationJobObject(
+        job.handle, 3, ctypes.byref(info), ctypes.sizeof(info), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    assert info.assigned == info.listed <= 256, "Desktop job process inventory was truncated"
+    return list(info.ids[: info.listed])
+
+
+def _process_image(pid: int) -> Path | None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        if ctypes.get_last_error() == 87:
+            return None
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return Path(buffer.value)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _visible_window_process_ids() -> set[int]:
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    processes = set()
+
+    @callback_type
+    def visit(window, _):
+        if user.IsWindowVisible(window):
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+            if pid.value:
+                processes.add(pid.value)
+        return True
+
+    if not user.EnumWindows(visit, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return processes
+
+
+def _select_gui_pid(images: dict[int, Path], visible: set[int], executable: Path) -> int | None:
+    expected = str(executable.resolve()).casefold()
+    candidates = [
+        pid
+        for pid, image in images.items()
+        if pid in visible and str(image.resolve()).casefold() == expected
+    ]
+    assert len(candidates) <= 1, "Multiple owned Desktop GUI processes are visible"
+    return candidates[0] if candidates else None
 
 
 # The per-user AppX repository that Get-AppxPackage reads. Querying it through that cmdlet took
@@ -569,7 +767,15 @@ class WindowsUIAProcess:
 
 
 class WindowsApp:
-    def __init__(self, session, package: str, executable: str, name: str):
+    def __init__(
+        self,
+        session,
+        package: str,
+        executable: str,
+        name: str,
+        *,
+        launcher: list[str] | None = None,
+    ):
         self.session = session
         self.name = name
         self.log = session.home.parent / f"{name}.log"
@@ -579,7 +785,9 @@ class WindowsApp:
         self.setup_condition = threading.Condition()
         self.baseline_sampled = False
         self.version, location = _installed_package(package)
-        self.executable = str(Path(location) / executable)
+        self.package_root = Path(location).resolve()
+        self.executable = str(self.package_root / executable)
+        self.launcher = list(launcher or [])
 
     def __enter__(self):
         self.session.record(f"{self.name}-app.json", {"version": self.version})
@@ -593,8 +801,14 @@ class WindowsApp:
         self.job = WindowsJob() if os.name == "nt" else None
         start = self.job.popen if self.job else subprocess.Popen
         # Chromium exposes its web content to UI Automation only when asked.
+        launcher = getattr(self, "launcher", [])
+        arguments = (
+            [*launcher, self.executable]
+            if launcher
+            else [self.executable, "--force-renderer-accessibility"]
+        )
         self.proc = start(
-            [self.executable, "--force-renderer-accessibility"],
+            arguments,
             env={
                 **self.session.env,
                 **codex_desktop_diagnostic_environment(self.session.artifacts),
@@ -616,6 +830,14 @@ class WindowsApp:
         self.timings.append({"action": "app_spawn", "seconds": time.monotonic() - started})
         started = time.monotonic()
         try:
+            self.gui_pid = self._wait_for_gui() if launcher else self.proc.pid
+            self.session.record(
+                f"{self.name}-gui-process.json",
+                {
+                    "gui_matches_launcher": self.gui_pid == self.proc.pid,
+                    "public_launcher": bool(launcher),
+                },
+            )
             self.uia_process = WindowsUIAProcess(
                 [
                     str(self.powershell),
@@ -625,19 +847,154 @@ class WindowsApp:
                     "-File",
                     str(UIA_CLIENT),
                     "session",
-                    str(self.proc.pid),
+                    str(self.gui_pid),
                 ]
             )
-        except OSError:
-            stop_process(self.proc)
-            if self.job:
-                self.job.close()
-            self.reader.join(timeout=5)
+        except (OSError, AssertionError, subprocess.SubprocessError):
+            try:
+                stop_process(self.proc)
+            finally:
+                if self.job:
+                    self.job.close()
+                self.reader.join(timeout=5)
+                self.proc.stdout.close()
             raise
         self.timings.append({"action": "uia_spawn", "seconds": time.monotonic() - started})
         return self
 
+    def _wait_for_gui(self, timeout: float = STEP_TIMEOUT) -> int:
+        report = {
+            "success": False,
+            "stage": "entry",
+            "error_kind": "unexpected",
+            "attempt_count": 0,
+            "owned_count": 0,
+            "visible_count": 0,
+            "visible_owned_count": 0,
+            "image_query_count": 0,
+            "image_found_count": 0,
+            "missing_image_count": 0,
+            "owned_observed": False,
+            "visible_observed": False,
+            "counts_truncated": False,
+            "image_query_failed": False,
+            "failed_candidate_owned": False,
+            "failed_candidate_visible": False,
+            "winerror_present": False,
+            "winerror": 0,
+        }
+        owned, visible, candidate = set(), set(), None
+
+        def count(field, value, limit=65535):
+            report[field] = min(value, limit)
+            report["counts_truncated"] |= value > limit
+
+        try:
+            assert self.job is not None, "Public Desktop launcher requires an owned Windows job"
+            expected = Path(self.executable)
+            assert expected.is_file() and expected.resolve().is_relative_to(self.package_root), (
+                "Desktop executable must remain inside its installed MSIX package"
+            )
+            deadline = time.monotonic() + timeout
+            while True:
+                report.update(
+                    stage="launcher",
+                    owned_observed=False,
+                    visible_observed=False,
+                    owned_count=0,
+                    visible_count=0,
+                    visible_owned_count=0,
+                    image_found_count=0,
+                )
+                assert self.proc.poll() is None, (
+                    "Public Desktop launcher exited before GUI discovery"
+                )
+                count("attempt_count", report["attempt_count"] + 1)
+                report["stage"] = "owned"
+                owned = set(_job_process_ids(self.job))
+                report["owned_observed"] = True
+                count("owned_count", len(owned), 256)
+                report["stage"] = "visible"
+                visible = _visible_window_process_ids()
+                report["visible_observed"] = True
+                count("visible_count", len(visible))
+                candidates = owned & visible
+                count("visible_owned_count", len(candidates), 256)
+                images = {}
+                report["image_found_count"] = 0
+                for candidate in sorted(candidates):
+                    report["stage"] = "image"
+                    count("image_query_count", report["image_query_count"] + 1)
+                    image = _process_image(candidate)
+                    if image is None:
+                        count("missing_image_count", report["missing_image_count"] + 1)
+                    else:
+                        images[candidate] = image
+                        count("image_found_count", len(images), 256)
+                report["stage"] = "selection"
+                selected = _select_gui_pid(images, visible, expected)
+                if selected is not None:
+                    report.update(success=True, stage="return", error_kind="none")
+                    return selected
+                report["stage"] = "wait"
+                assert time.monotonic() < deadline, (
+                    "Public launcher never produced one owned Desktop GUI"
+                )
+                time.sleep(0.25)
+        except OSError as error:
+            code = getattr(error, "winerror", None)
+            if type(code) is int and -(2**31) <= code <= 2**32 - 1:
+                report.update(winerror_present=True, winerror=code)
+            report["error_kind"] = (
+                "access_denied" if isinstance(error, PermissionError) or code == 5 else "io_error"
+            )
+            raise
+        except AssertionError:
+            report["error_kind"] = "assertion"
+            raise
+        finally:
+            if report["stage"] == "image" and not report["success"]:
+                report.update(
+                    image_query_failed=True,
+                    failed_candidate_owned=candidate in owned,
+                    failed_candidate_visible=candidate in visible,
+                )
+            self.gui_discovery = dict(report)
+            if session := getattr(self, "session", None):
+                with suppress(OSError):
+                    session.record(f"{getattr(self, 'name', 'desktop')}-gui-discovery.json", report)
+
+    def adapter_process_ids(self) -> set[int]:
+        from .macos_app import codex_adapter_file_diagnostics
+
+        assert self.job is not None, "Adapter discovery requires an owned Windows job"
+        evidence = codex_adapter_file_diagnostics(self.session.home)
+        self.session.record(f"{self.name}-adapter-diagnostics.json", evidence)
+        assert not evidence["read_errors"] and not evidence["truncated"], (
+            "Desktop adapter records are incomplete"
+        )
+        owned = set(_job_process_ids(self.job))
+        found = {
+            process["pid"]
+            for process in evidence["processes"]
+            if process["pid"] in owned
+            and any(
+                row.get("event") == "dispatch" and row.get("mode") == "session"
+                for row in process["records"]
+            )
+        }
+        assert found, "No owned Desktop adapter session was observed"
+        return found
+
     def __exit__(self, *exc):
+        if getattr(self, "launcher", []):
+            from .macos_app import codex_adapter_file_diagnostics
+
+            with suppress(OSError, ValueError):
+                self.session.record(
+                    f"{self.name}-adapter-diagnostics.json",
+                    codex_adapter_file_diagnostics(self.session.home),
+                )
         try:
             self.uia("screenshot", str(self.session.artifacts / f"{self.name}.png"))
         except (AssertionError, subprocess.SubprocessError) as error:
@@ -788,7 +1145,7 @@ class WindowsApp:
                             "-File",
                             str(UIA_CLIENT),
                             "tree",
-                            str(self.proc.pid),
+                            str(getattr(self, "gui_pid", self.proc.pid)),
                         ],
                         stdin=subprocess.DEVNULL,
                         capture_output=True,

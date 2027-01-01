@@ -86,6 +86,7 @@ def test_header_flag_appends_to_ug_headers(monkeypatch):
         ["agy", "--help"],
         ["cursor", "--help"],
         ["cursor-ide", "--help"],
+        ["chatgpt-desktop", "--help"],
         [],
     ],
     ids=[
@@ -93,6 +94,7 @@ def test_header_flag_appends_to_ug_headers(monkeypatch):
         "alias command",
         "cursor (not in TOOL_ALIASES)",
         "cursor-ide (not in TOOL_ALIASES)",
+        "Codex Desktop launcher",
         "bare ug",
     ],
 )

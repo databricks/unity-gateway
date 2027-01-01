@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -38,12 +43,61 @@ BASE_STATE = {"workspace": WORKSPACE, "managed_configs": {}, "available_tools": 
 @pytest.fixture(autouse=True)
 def no_state_writes(monkeypatch):
     """Prevent tests from touching the real state file."""
+    # Import and patch the by-value alias before mocking its source so both undo to real functions.
     for target in (
+        "ucode.agents.desktop.codex_routing.save_state",
         "ucode.state.save_state",
         "ucode.cli.save_state",
         "ucode.agents.save_state",
     ):
         monkeypatch.setattr(target, MagicMock())
+
+
+@pytest.mark.flaky(reruns=0)
+@pytest.mark.parametrize(
+    "node",
+    [
+        "tests/test_agents_commands.py::TestConfigureSharedStateWorkspaceIsolation::"
+        "test_destination_does_not_inherit_source_list",
+        "tests/test_cli.py::TestConfigureSharedStateUsePat::test_ai_tools_off_by_default_no_flag",
+    ],
+    ids=["agents", "cli"],
+)
+def test_state_write_fixtures_restore_cold_desktop_alias(tmp_path, node):
+    environment = dict(os.environ)
+    for key in ("UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "UG_QUARANTINE_FILE", "PYTEST_ADDOPTS"):
+        environment.pop(key, None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json,pytest,sys; "
+            "code=pytest.main(['-n','0','--reruns','0','-q','--tb=no',sys.argv[1]]); "
+            "from ucode.agents.desktop import codex_routing; "
+            "from ucode import state; from unittest.mock import NonCallableMock; "
+            "print('STATE_ALIAS_RESULT='+json.dumps({'pytest_exit':int(code),"
+            "'restored':codex_routing.save_state is state.save_state,"
+            "'mock':isinstance(codex_routing.save_state,NonCallableMock)})); "
+            "raise SystemExit(code)",
+            node,
+        ],
+        cwd=Path(__file__).resolve().parent.parent,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    summaries = [
+        json.loads(line.removeprefix("STATE_ALIAS_RESULT="))
+        for line in result.stdout.splitlines()
+        if line.startswith("STATE_ALIAS_RESULT=")
+    ]
+    assert {"exit": result.returncode, "summaries": summaries} == {
+        "exit": 0,
+        "summaries": [{"pytest_exit": 0, "restored": True, "mock": False}],
+    }
 
 
 # ---------------------------------------------------------------------------

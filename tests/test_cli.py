@@ -81,7 +81,9 @@ def _jwt(expires_at: float) -> str:
 @pytest.fixture(autouse=True)
 def no_state_writes(monkeypatch):
     """Prevent any test from writing to the real state file on disk."""
+    # Import and patch the by-value alias before mocking its source so both undo to real functions.
     for target in (
+        "ucode.agents.desktop.codex_routing.save_state",
         "ucode.state.save_state",
         "ucode.cli.save_state",
         "ucode.agents.save_state",

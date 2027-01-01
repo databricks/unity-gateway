@@ -50,6 +50,7 @@ dependencies = [
 [project.scripts]
 ug = "ucode.entrypoint:main"
 ucode = "ucode.entrypoint:main"
+ug-codex-desktop = "ucode.agents.desktop.codex_app_server:main"
 
 [project.urls]
 Homepage = "https://github.com/databricks/unity-gateway"

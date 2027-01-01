@@ -3127,6 +3127,7 @@ def test_failed_new_request_write_never_reuses_old_user_task(
 def test_failed_root_write_returns_nonzero(monkeypatch, tmp_path):
     import io
 
+    monkeypatch.setenv(session_env.CLAUDE_SESSION_ID_ENV_VAR, "")
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "orchestrating", lambda _agent: True)
     monkeypatch.setattr(

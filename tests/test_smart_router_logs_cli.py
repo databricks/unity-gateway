@@ -338,6 +338,32 @@ def test_codex_harness_reads_codex_log_as_json(log_dir):
     assert [o["preview"] for o in json.loads(result.output)["decisions"]] == ["inspect parser"]
 
 
+@pytest.mark.parametrize("detail", [False, True])
+def test_codex_logs_fallback_reads_bound_history_while_off(log_dir, tmp_path, monkeypatch, detail):
+    controls = tmp_path / "controls.json"
+    controls.write_text('{"ENABLE_SUBAGENT_ROUTING":"0"}')
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    write_codex(task="current")
+    write_codex(session_id="other", task="foreign")
+    [record] = session_log.read_history("codex", "c1")
+    before = {path.name: path.read_bytes() for path in log_dir.iterdir()}
+    args = ["--decision", record["decision_id"][:8]] if detail else []
+    result = table(*args)
+    assert result.exit_code == 0, result.output
+    assert "current" in result.output
+    assert "foreign" not in result.output
+    assert {path.name: path.read_bytes() for path in log_dir.iterdir()} == before
+    assert controls.read_text() == '{"ENABLE_SUBAGENT_ROUTING":"0"}'
+
+
+def test_codex_logs_fallback_rejects_another_sessions_detail(log_dir):
+    write_codex(session_id="other")
+    [record] = session_log.read_history("codex", "other")
+    result = table("--decision", record["decision_id"][:8])
+    assert result.exit_code == 1
+    assert result.output == "error: decision not found\n"
+
+
 def test_table_shows_header_and_row_with_the_canonical_model(log_dir):
     write_codex(canonical_model="gpt-5-6-sol")
     result = table()

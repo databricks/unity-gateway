@@ -1,5 +1,599 @@
 # Test suites and user journeys
 
+`test_codex_desktop_controls_recovery.py` covers observer and owned-tool failures
+over real pipes, affected-thread isolation, clean shutdown with slow native exit,
+provisional-file cleanup, actionable capability/startup errors, and native preference
+writes. Provider, hook, catalog, metadata and project-override guards remain asserted.
+These are controlled component checks, without native UI or live inference.
+
+`test_codex_desktop_controls.py` covers per-thread Desktop on/off/on and status,
+unchanged controls, validation failures, exact off authorization, native parent
+binding for descendants, same-launch resume and fork isolation, caller-owned
+dynamic tools, model/permission preservation, static attribution conflicts, and
+macOS/Windows public launcher environment scoping. A real-pipe component test
+drives the stdio adapter and its native control responses through controlled
+app-server messages, including shutdown while GUI input remains open.
+Its logs dispatch case checks per-root overview/detail isolation, retained history after
+off, unchanged controls and log files, and no authentication or route validation during reads.
+`test_codex_desktop_routing.py` also checks explicit-model child stamps and off
+arriving during selection: the current child keeps its snapshot and the next
+spawn is off. These checks use controlled gateway responses and do not establish
+native Desktop UI, real outbound request fields, or live usage attribution.
+Protected-message cases stamp only a verified bound child's public task name,
+preserve the message and explicit model, and make no routing or authentication
+request. Invalid bindings, transcripts, tool namespaces and blank payloads still
+return no update. This does not establish task-aware routing for protected messages.
+
+`test_codex_desktop_evidence.py` checks that macOS runtime discovery stays within
+the pinned bundle, selects one executable native Codex file, and refuses missing,
+ambiguous, text or external candidates. These filesystem checks do not prove the
+bundle contains a compatible runtime or that its UI command journey passes.
+`test_codex_windows_commands.py` covers installed-MSIX runtime discovery, native PE
+validation, missing/ambiguous/link/incomplete/bounded inventories, owned visible GUI
+selection, direct-launch compatibility, launch-failure cleanup and owned adapter
+selection. Iterative MSIX traversal charges every file and directory to the unchanged
+20,000-entry budget, which also bounds depth without a shallow dependency-tree cutoff
+or recursive walk. Real nested-package cases retain whole-tree ambiguity checks;
+depth/width budget and unreadable-subtree cases still refuse incomplete discovery.
+Candidate inventory is recorded before the exact-one guard: only eligible package-relative
+paths, counts and completeness/omission flags, capped at 16 complete paths of 4096
+characters each. Diagnostic omissions never remove candidates from that guard.
+Windows public bundle-code capture uses `app/resources`; the shared reader keeps
+macOS's `Contents/Resources` default and existing source/reference/context caps.
+Windows-only semantic anchors cover `CODEX_WINDOWS_REGISTERED_CORE` and
+`codexWindowsAppContainedCore`, with at most 16 KiB before and after each anchor.
+Existing CLI/runtime references keep priority under the combined 16-reference cap;
+omissions, bounded context and unresolved definitions are explicit. The build flag
+remains `getter_mapping_not_established`; no package JSON location/value is guessed.
+Pinned public import bindings now target only numeric factory definitions for modules
+29805 and 8892. Each gets zero preceding context and at most 32 KiB after its short
+signature, explicitly labeled `public_module_observation` and unresolved. CLI/runtime
+references stay first, then these definitions, then broader semantic context under the
+same combined cap; imports, calls and other IDs do not satisfy the definition pattern.
+Absent, omitted and truncated definitions stay explicit. Existing Mac/semantic context
+windows are unchanged, and this capture never selects a native binary.
+Public manifest observation projects at most 16 validated Windows-relative executable
+declarations from a contained regular file of at most 256 KiB. It rejects drive/UNC,
+rooted/parent paths, invalid XML/DTDs and oversized values using fixed error labels.
+Manifest declarations never select a native binary. Real-file cases cover these
+boundaries, preservation of existing runtime context, caps and diagnostic privacy.
+Real-file cases cover inventory before refusal, caps, external resource rejection
+and unchanged macOS default selection. Generic discovery still requires exactly one
+eligible native file. The Windows command journey explicitly supplies the pinned
+package's `app/resources`, whose `codex.exe` origin is established by public module
+29805's WD/P/v path chain. Complete inventory and the 20,000-entry scan remain intact;
+the unrelated `app/Codex.exe` stays inventoried without a GUI/CLI role claim.
+The resource origin must be one unlinked canonical file and PE-qualified; missing,
+invalid, external, linked or case-ambiguous origins fail without falling back to another
+native. New real-file cases retain generic ambiguity, full-scan refusal and old guards.
+The native app may copy/relocate that source at runtime. Local selection checks do not
+establish native CLI compatibility, GUI acceptance or the runtime branch taken.
+Public-launch GUI discovery enumerates owned job IDs and visible window owners before
+querying images, and queries only their intersection. A visible owned candidate with
+an indeterminate image still fails; exact installed-image matching and uniqueness
+remain required. OS-boundary regressions exercise the real waiter with a nonvisible
+query-denied child, visible denial, foreign windows, duplicate images and exited processes.
+The bounded GUI-discovery artifact retains fixed counts/booleans/stage/error enums
+and numeric WinError, without IDs, paths, image values or exception text. Failed-image
+ownership/visibility refer to the same observed snapshot. Launch metadata uses booleans
+instead of persisted PIDs. These checks do not establish the live denied process's
+identity/visibility or prove Windows GUI acceptance.
+Filesystem checks use real temporary files; native Windows API boundaries
+use component replacements. The prepared Windows session-command journey reuses the
+same receipt/report/model/settings readers and strict on/off/on and chat-isolation
+checks as macOS. It launches installed `ug chatgpt-desktop --native-cli ... --app ...`
+and targets the owned GUI, not the launcher PID. Local collection and components do
+not establish native CLI compatibility, accessibility, navigation or a Windows pass.
+Publication and live Windows diagnosis remain parent-owned after review and retention
+of the current macOS run evidence. Final acceptance requires both platforms to pass;
+no live Windows command run was performed for this preparation.
+Native command failures retain focused turn/UI diagnostics while preserving the
+original receipt assertion. Evidence-reader tests exclude reasoning, developer
+context and uncorrelated tool output from the diagnostic projection.
+The macOS command journey reports routing, history-ID and settings checks as
+pytest subtests after native task completion, so later independent controls and
+chat isolation can still run. Exact saved settings are checked before and after
+chat isolation. Every failed check fails the run. Incomplete tasks
+and command receipts still stop immediately; missing history IDs fail their check
+and cannot count as a completed detail lookup.
+Chat isolation uses Desktop's visible Back/Forward buttons and requires fresh
+status receipts from the original thread and the independent chat.
+Task UI/completion failures reread the native rollouts at failure time. Bounded
+public parent/child results and delegation status metadata exclude prompts,
+reasoning, developer context, tool arguments and raw tool outputs. Inherited
+parent completions cannot count as completed child turns in that projection.
+Thread lookup uses the rollout's own first session metadata; copied parent
+metadata inside a child fork cannot replace the parent's live transcript.
+Command-journey task waits click the app's visible `Scroll to bottom` control
+before requiring the same exact result text. Scrolling does not satisfy the wait,
+replay a prompt or extend its deadline; other UI waiters retain their behavior.
+Settings-preservation failures retain only fixed file/root-key labels and equality
+flags; byte-for-byte preservation remains required and contents are not exported.
+Labels use 103 roots from the bundled CLI's exact `rust-v0.167.0-alpha.3.2`
+schema plus three published current-schema labels; unknown user keys stay `other`.
+Diagnostic vocabulary does not establish a pinned runtime capability.
+Before taking the command-journey settings baseline, the harness waits for native
+config/plugin write RPCs already in flight to finish. It requires complete bounded
+activity records from the observed adapter processes, and refuses missing, invalid
+or incomplete tracking. Later settings still require exact byte preservation;
+startup observations neither exempt roots nor replay commands.
+Usage-schema access and actual usage correlation require a separate read-only
+check with an explicitly selected readable profile in the same workspace as native
+CI traffic. The metadata-only query returns no rows; actual request attribution
+still requires both completed native journeys and their matching usage records.
+Native report transport retains literal Unicode and the exact decoded report;
+the UI journey still requires an unchanged fenced reply, including box spacing.
+The detail journey selects an ID from the actual native logs table, independently
+of routing-audit IDs. Component checks reject IDs outside the table's ID column.
+MacApp retains validated adapter startup metadata from the complete app log before
+truncating ordinary log text. Schema checks reject arbitrary strings, nested values
+and unknown fields; counts remain bounded across multiple adapter invocations.
+It also captures validated normal adapter log files, bounded by process count and
+bytes, without exporting raw contents or following external symlinks. File capture
+still works when Desktop does not forward child stderr; storage errors preserve
+the original UI failure.
+Preflight failures retain only approved reason codes and known root-setting
+labels, without exception text or configuration values. Baseline failures also
+capture the visible UI while the app remains open.
+Spawn-hook diagnostics accept only fixed stages and reasons, including stale-file
+categories; arbitrary values and exception text are rejected by the reader.
+Binding diagnostics preserve only fixed guard and file-role labels; reader tests
+reject private, nested, null and mistyped labels without exporting their contents.
+Binding regressions cover native notification, MCP and unrelated settings writes,
+while provider, hook, catalog, attribution, permission and policy changes still
+refuse before routing state or pending thread ownership changes.
+Integrated hook regressions verify a private root binding before accepting benign
+post-start user-config writes. They retain legacy stale-config rejection, other
+stale-file guards, exact child mapping, critical settings/catalog/policy checks
+and frozen off/explicit-child attribution without new authentication.
+State bindings compare the full saved workspace state before process-specific
+helper commands are derived. PATH and launcher differences preserve the binding;
+saved state changes still fail validation.
+Pinned executable-selection diagnostics read only app-bundle plaintext references.
+Runtime-override context includes a bounded following code section so selection
+helpers beyond the variable definition remain observable. Process capture runs
+before baseline and after baseline success or failure.
+A separate `bundled-plugin-lifecycle.json` report observes only exact single- or
+double-quoted `plugin/install` and `plugin/installed` literals in packaged public
+source. Real-file component tests cover prefix collisions, UTF-8 byte offsets,
+link/containment refusal, missing/unreadable sources, balanced reference limits,
+and source/context/shared-byte caps. Capture remains unresolved even when both
+literals are present; it establishes no UI control, callsite binding or readiness.
+It leaves executable-selection diagnostics and all native journey assertions unchanged.
+The same report additionally observes only exact compiled factory definitions for
+`P27Z` (public onboarding content) and `fGFs` (announcement state). RPC
+captures keep priority within a combined limit of 16 observations per source;
+modules get at most one slot each from the remainder. Real-file cases cover
+factory/import/call distinctions, duplicate definitions, full RPC-budget refusal,
+UTF-8 offsets and following-context/source/byte limits. Duplicate definitions are
+counted without selecting a binding. Missing, incomplete and omitted evidence
+stays explicit; both module summaries and observations remain unresolved.
+An additional chunk `525659` property-shaped candidate can use only a slot left
+after RPC/module observations, with at most one excerpt globally when unique in
+scanned eligible ranges. It never resolves a loader binding or chooses a filename.
+Canonical ASAR metadata follows the immutable official
+[disk reader/writer](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L324-L447)
+and [Pickle framing](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/pickle.ts#L120-L229).
+Real archive fixtures cover strict UTF-8/JSON/schema/path/range validation,
+header/node/depth caps, excluded link/unpacked/non-JavaScript payloads, duplicate
+candidates and unchanged observation priority. New archive context is clipped to
+validated packed JavaScript entries containing an existing public context and the
+existing mapped prefix. No members are opened/extracted; malformed or unsupported
+archives remain unresolved. Pinned archive compatibility is not proved locally.
+Separate eight-field `asar_preflight` metadata retains the raw declared UInt32
+header length, current limit, mapped length and raw archive/prefix fit flags
+even when parsing refuses. Fit flags imply no validity. Size/canonical Pickle
+validation flags follow their existing checks; JSON-attempt becomes true only
+after strict UTF-8 decoding and immediately before `json.loads`. Unopened or
+non-ASAR sources retain null. The reviewed serialized-header input limit is now
+8 MiB, based on measured declarations up to 5,366,112 bytes. This explicit eightfold
+increase permits 1–8 MiB headers to reach validation; other gates and limits remain.
+It is not a hard heap/RSS bound: `json.loads` allocates the tree before the
+node/frontier and depth checks. Separate `asar_validation` reports fixed stages,
+visited nodes, the current frontier lower bound, depth seen, a census-complete flag,
+entries seen and fixed check/kind enums with unexpected-field counts only. Budget
+failures still stop normal admission immediately; incomplete counts never claim totals.
+No header text, entry names or values are added. Real-file regressions cover both
+measured input sizes, the 8 MiB boundary, unchanged refusals and honest failure progress.
+After `node_limit` only, a separate numeric `asar_diagnostic_census` may restart at
+the decoded root. This explicitly permits additional diagnostic work after rejection,
+with at most 8,388,608 logical-node visits shared across the report and each pass
+limited to the smaller of remaining visits and validated JSON UTF-8 byte length.
+It uses lazy built-in iterators with O(depth) extra state and stops at depth 65
+or work exhaustion. Exact-budget completion uses known remaining-child counts,
+without advancing past the budget. Only a complete pass reports a total; partial
+passes retain null totals and the maximum depth actually seen. Source census stays
+null when not needed or unparsed. The root budget records authorized/actual visits;
+no names, keys, values or text are emitted. For a header refused by the current
+node cap, its `node_limit`, partial `asar_validation`, null loader count and zero
+loader observations remain unchanged even after a complete diagnostic census. No reparse or extra I/O occurs. The already
+allocated tree is held longer; neither heap/RSS nor wall time is guaranteed. Real
+JSON/archive cases cover exact/wide/nested counts, fresh-root accounting, zero/exact/
+exhausted budgets, depth refusal, the actual shared 8 MiB visit limit and privacy.
+Run 52896307475 completed the separate fresh census: Windows 178,845 JSON values
+with maximum depth 31; Mac 179,958 with maximum depth 41. The reviewed normal
+JSON-value/frontier cap is now fixed at 262,144, replacing 20,000: an explicit
+13.1072-fold traversal/frontier allowance with 82,186 values of headroom over the
+measured maximum. These are JSON values, not archive entries, and the cap does not
+bound prior JSON allocation. No limit adapts automatically. All other limits and
+guard ordering stay fixed, including depth 64 and the separate global diagnostic
+budget. Newly admitted trees must pass the entire normal walk and every existing
+root/entry/schema/path/offset/range/overlap check; diagnostic results never grant
+admission. Successful normal admission may intentionally replace a node refusal
+with validated index/loader evidence and a null diagnostic census. Real canonical
+fixtures cover both measured counts, 262,143/262,144/262,145 boundaries and remaining
+index refusals. Only policy-specific old refusal inputs/counts migrate; unrelated
+assertions remain. Actual pinned index validity, loader mapping and readiness are
+still unproved; synthetic compatibility checks establish none of those.
+Separate `asar_overlap_diagnostic` is null except at the first existing packed-range
+overlap refusal. It records exactly four endpoint integers (`previous_start/end`,
+`current_start/end`) and one fixed relation: `same_range`, `current_contained`,
+`previous_contained` or `crossing_overlap`. Endpoints are absolute byte offsets
+from the start of the archive, with half-open intervals, using the same existing
+8+header-size+entry-offset coordinates. Only the previous accepted nonempty range
+is tracked, with O(1) extra state. The original comparator/raise for genuine containment or crossing, empty-range
+handling and all prior fields/limits stay unchanged. Exact repeated nonempty ranges
+now validate under the official shared-content contract described below; touching
+and empty ranges retain acceptance. No pair identity/type/name/content is captured. Real
+canonical fixtures cover every relation, sorted-order ties, empty-range tracking,
+first refusal only, null states, bounds/privacy and one existing open/mapping.
+This observation neither admits a range nor resolves actual archive validity.
+The immutable official [filesystem writer](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/filesystem.ts#L215-L244)
+reuses offset/size for identical contents without advancing the data offset; the
+[packaging API](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/asar.ts#L205-L212)
+propagates that duplicate flag and the [disk writer](https://github.com/electron/asar/blob/41df55fdda06f4b9241e5486b9ebbea173908c2f/src/disk.ts#L225-L230)
+omits the repeated payload write. The observer therefore skips only an exactly
+equal previous nonempty `(start,end)` during overlap validation, retaining every
+logical entry. All earlier schema/path/type/offset/range guards still apply and
+any later genuine containment/crossing still fails. `packed_js_entries` counts
+logical JavaScript entries, not unique physical windows. The diagnostic remains
+for the first actually refused pair; legacy `same_range` remains a recognized
+relation but no longer marks supported exact sharing as a refusal.
+Before any loader regex matching, repeated exact ranges among eligible JavaScript
+entries stop that source with local reason `ambiguous_entry_range`, scan=false,
+candidate_count=null, captured0 and coverage=false. A set of numeric ranges uses
+O(eligible entries) space within the existing node bound. No path representative,
+range coalescing or candidate-count clamp is used; no extra I/O or cap is added.
+Non-JavaScript or ineligible aliases do not enter that set. Once it passes,
+remaining eligible windows are unique and disjoint under the existing overlap
+guard, so loader matching does not repeatedly scan an aliased physical window.
+Unique eligible ranges keep the original matcher/results/priorities. Root aggregation stays unchanged:
+if no source scans, its reason remains `not_scanned`; results from other scanned
+sources still describe only observed work, with incomplete overall coverage.
+Real canonical tests cover two/three eligible aliases without matching, mixed JS/
+non-JS and ineligible aliases, unique-range behavior, later genuine overlap and
+earlier malformed entries. No primary matcher mock or wall-clock assertion is used.
+This fixes ordinary format compatibility, not pinned index validity or readiness.
+A separate additive `entry_prefix_observations`/`entry_prefix_capture` observation
+uses only the exact source-grounded `n.e(525659).then(n.bind(n, same-quoted P27Z))`
+ASCII selector in the original exported RPC byte windows. No module context or
+other mapped region is searched for it. Absolute byte offsets deduplicate
+overlapping windows; decoded/reencoded prefixes never determine offsets. Exactly
+one observed selector and one logical validated packed JS entry containing an
+entire supporting context are required. Aliases stay distinct; no path is chosen
+when association is missing, ambiguous or unvalidated.
+Only after all original RPC/module/loader observations may one entry prefix use
+a remaining slot under the same combined16/source cap. It begins at the validated
+entry start and is clipped to the entry, existing map and32KiB. A single provisional
+window is permitted reportwide; later global ambiguity discards only the additive
+context, with no later prefix reads. Source-relative support indices and validated
+relative identity/range accompany the offset/length/truncation/limit metadata.
+Strict UTF-8 failure, including a cut code point at the cap, leaves no excerpt and
+a fixed reason. `support_windows_complete` covers only exported RPC windows;
+`coverage_complete=false` and unresolved/binding-false flags never imply a full
+package search, bootstrap/runtime identity, loader mapping or readiness.
+The validated private entry list is reused from the same parse; no new parse,
+open/map/member/outside-prefix read, filename parser or loader execution occurs.
+All old fields/contexts/counts/coverage/truncation/priorities remain identical after
+removing only additive fields. Real canonical fixtures cover before/after capture,
+quoted/near selectors, overlap-window byte dedup/mid-UTF8 starts, logical aliases,
+whole-context containment, global ambiguity,16-slot priority, entry/map/32KiB
+bounds, unavailable states and excluded payloads with one real open/mapping.
+Only at the existing zero-full-context containment failure, separate
+`source.entry_prefix_anchor_relation` metadata diagnoses the known34-byte anchor
+against the already validated logical JS entries. One bounded numeric pass counts
+full-anchor containers and POSITIVE intersections; empty entries do not intersect,
+and aliases remain distinct. Only exactly one full-anchor container permits its
+numeric bounds and at most16 original support-window rows with before/after
+overhangs. Otherwise unique bounds and rows are null. No path/type/name/text is
+recorded, and no first/nearest entry is chosen. Coordinates remain absolute
+half-open archive bytes. This explicit extra work after failure is O(entries+
+supports), O(1)counts/one entry reference plus the bounded rows, with no new
+candidate array, copied JS list, parse, search, context/prefix read or I/O.
+The original full-context count0/reason/return/read0 and all prior fields remain
+exact. A positive anchor container grants no eligibility or new prefix capture.
+Other states keep this field null. Real canonical tests cover each boundary,
+split/no-JS anchors, logical/zero/non-JS aliases, genuine-overlap rejection, null
+rows/states,16supports, existing-map bounds and privacy/no-extra-I/O.
+
+An additive public runtime-symbol candidate stage now searches the exact
+ASCII-identifier-bounded `__rspack_esm_ids` symbol in all already validated packed
+JavaScript ranges inside the existing map. This is a separate, explicitly broader
+search scope; old loader eligibility and its scoped zero result stay unchanged.
+The source-grounded producer shape is only the exact entry-start prefix
+`export const __rspack_esm_ids`. Every other bounded symbol occurrence is a lexical
+candidate, including appearances in comments or strings; no parser, consumer or
+runtime binding is claimed. Counts use physical byte positions. Exact physical
+ranges are searched once through a bounded range/owner map while logical aliases
+remain separate. A shared JS range can contribute one physical match but cannot
+provide an arbitrary entry identity or excerpt. Non-JS, linked and unpacked payloads
+are excluded, and no archive parse, file open, mapping or outside-prefix read is added.
+
+Only one observed OTHER occurrence reportwide, owned by exactly one logical
+validated JS entry, may use a remaining combined16/source slot after every old
+RPC/module/loader/entry-prefix observation. The new stage has its own explicit
+32KiB reportwide window allowance, separate from the existing entry-prefix32KiB
+allowance. Each side is at most16KiB, total at most32KiB, clipped to the validated
+entry and existing map. At most one provisional new window is read; a later
+physical candidate discards only that new context and permits no later context
+read. Strict UTF-8 failure produces a fixed reason without replacement or retry.
+Source `runtime_symbol_observations`/`runtime_symbol_capture` and root capture
+record physical/logical counts, bytes/ranges searched, partial coverage, uncertain
+identifier boundaries at the map edge, ambiguity, omitted slots and read budgets.
+All observations remain unresolved with lexical/runtime-binding/mapping/definition
+flags false. A uniquely observed candidate in incomplete mapped coverage is not a
+claim of global uniqueness, a loader mapping, setup readiness or native acceptance.
+All previous report fields remain identical after removing only these additive
+fields. Real canonical fixtures cover aliases, entry boundaries, UTF-8, partial and
+shared byte caps, source count, strict index refusals, all16-slot priorities and
+single real open/map/parse behavior. No native journey, baseline, first command,
+settings assertion, deadline, production code or pin changes.
+
+
+A further additive `runtime_symbol_member_capture` (root/source) and source
+`runtime_symbol_member_observations` refinement reuses ONLY the already accepted
+ASCII-bounded symbol matches in that same physical-range loop. It requires an
+immediate dot INSIDE the validated entry, without fixing the receiver identifier.
+No whitespace/bracket grammar, filename parser, source parse or additional scan
+is introduced. The immutable official Rspack
+[consumer template](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/runtime/module_chunk_loading.ejs#L1-L25)
+reads this member once normally and twice with optional HMR. Its bare local uses
+are different lexical shapes. The
+[ESM generator](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/module_chunk_format.rs#L162-L180)
+is consistent with the previously observed ESM output. Exact pinned compiler
+version/options and runtime binding remain UNKNOWN; comments/strings can match,
+and the existing OTHER occurrences are not classified by these references.
+
+O(1) counters/span per existing physical range retain all dot-member positions.
+Globally exactly one physical candidate ENTRY and one logical JS owner are required;
+multiple member reads within that entry, including optional HMR, form one candidate.
+Aliases never supply a representative identity. The full span includes every dot
+through the final symbol end; a span above32KiB yields no excerpt. With remaining
+budget R=32768-span, before=min(16384,R//2) and after=min(16384,R-before), the single
+window is clipped to entry/map while keeping the whole span. Strict UTF-8 is tried
+once without shifting, replacement or retry. Unavailable earlier maps are not reopened.
+
+This refinement runs LAST, using a free combined16/source slot. It can read only
+when the unchanged broad global candidate count is already>1 AND broad bytes
+read are0 AND refined bytes read are0. The broad total is monotonic: once>1, its
+existing ambiguity return prevents every later broad read. Any previous broad
+read, even discarded or UTF-8-failed, blocks refinement. Broad+refined therefore
+share ONE32KiB reportwide runtime window allowance; new shared-total metadata
+records actual broad+refined bytes without reusing old counters. The old entry-prefix
+32KiB allowance remains separate. Later entry/global ambiguity clears ONLY the new
+provisional context and never reads another window. Counts, span/nulls, fixed
+refusal reasons, coverage, slot omission and unresolved/false binding flags stay
+explicit. All old26 broad fields and every prior array/context/count/coverage/
+truncation value remain identical after removing only the new member fields.
+Real canonical fixtures cover normal/HMR spans, lexical forms, physical/logical
+ambiguity, whole-span limits, UTF-8/map/source/discovery boundaries, shared budget,
+all16-slot priorities, excluded payloads and one real open/map/parse. All prior277
+cases/assertions remain a byte-identical prefix. No mapping, readiness or native
+settings fix is established; baseline, first commands and strict native assertions
+stay unchanged.
+
+
+A separate additive `runtime_symbol_key_capture` (root/source) and source
+`runtime_symbol_key_observations` query now checks the UNCHANGED525659 property
+regex only after each existing deduplicated physical JS range's symbol loop,
+and only when that range had an accepted dot-member occurrence. This explicitly
+adds one bounded matching pass per such range, not per member/HMR use or alias.
+Searched bytes are recorded and remain a subset of the existing shared256MiB
+mapped prefix. O(1) key/member count and min/max state per range reuses the same
+validated owner/index/map. No candidate array, wider JS eligibility, parse, open,
+mapping, outside-prefix read, value parser or filename rule is added.
+
+The immutable Rspack
+[loading template](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/runtime/module_chunk_loading_with_loading.ejs#L10)
+passes chunkId to the reference filename resolver before importing/installing;
+its [generator helpers](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/utils.rs#L167-L268)
+can emit JSON-ID-keyed maps. The
+[filename generator](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/get_chunk_filename.rs#L371-L484)
+also supports literal/ternary/static/direct-ID forms and hoisted/separately
+exported mappings. Exact pinned compiler/options/render mode remain UNKNOWN.
+A scoped missing property is not disproof, and entry-local co-occurrence establishes
+no actual resolver binding, filename, mapping or readiness; strings/comments can match.
+
+Capture requires ONE observed physical co-occurrence entry globally and ONE logical
+JS owner. ALL matching key tokens, including quotes, form the key span; over32768B
+refuses instead of selecting a subset. The balanced key-centered32KiB window uses
+at most16KiB per side and entry/map clipping, retaining every key. Strict UTF-8 is
+attempted once without shifting/retry. ALL member uses/count/span describe ONLY
+that selected entry, not unrelated member entries. Member span stays numeric and
+may be outside context; `member_span_in_context` is literal bounds containment,
+not binding. Ambiguous candidates expose no selected identity or unique spans.
+
+This LAST-priority stage uses only a remaining combined16/source slot. It reads
+only when broad globalcount>1 AND old member physical-entrycount>1 AND BOTH old
+actual read counters0 AND newread0. Those monotonic old ambiguity counts prevent
+future original runtime reads. Any prior discarded/UTF-8-failed old window blocks
+capture. Broad+member+key actual reads share ONE32768B runtime budget. Old member
+`shared_runtime_context_bytes_read` retains its original TWO-stage meaning;
+NEW `total_runtime_context_bytes_read` reports all THREE actual stages. Old separate
+entry-prefix32KiB stays untouched. Later co-occurrence ambiguity discards ONLY new
+context/identity/spans and never reads another; earlier maps are never reopened.
+Every old23 member field,26 broad fields and old array/context/count/coverage/
+truncation value remains EXACT after removing only the new key-query fields.
+Current320 component cases/assertions remain a byte-identical prefix. New canonical
+cases cover four member entries/one key entry, selected HMR counts, distant members,
+all-key spans, aliases, hoisted/nonmember scoped zero, strict UTF-8/partial map,
+shared prior-read/slot gates, source/discovery/byte caps and one real open/map/parse.
+No native/UI/baseline/first-command/settings assertion/deadline or product change.
+
+
+`bundled_plugin_lifecycle` now accepts the explicit Python harness keyword
+`runtime_context_policy`, with fixed values `key-v1` (default), `member-v1`, `getter-v1`, `tail-v1`, `span-v1` and `pair-v1`.
+An omitted or explicit `key-v1` preserves the ENTIRE legacy report exactly:
+no policy marker, alternate empty fields, changed counters or replacement window.
+Unknown policies fail before I/O without echoing arbitrary input. This is not an
+app setting/environment/workflow option and is never inferred from a pin, hash,
+path or platform.
+
+`member-v1` is an ALTERNATIVE final co-occurrence window, chosen BEFORE its only
+read. Root `runtime_context_selection` labels policy/member-v1 and
+key_context/not_requested. Instead of the legacy key-focused field family, this
+mode emits `runtime_symbol_key_member_capture` (root/source) and source
+`runtime_symbol_key_member_observations`, with context_focus/member-v1 and a distinct
+reference kind. No key window is read then deleted or relabeled. One report still
+uses at most one final window/slot under the SAME32KiB total runtime budget and16
+observations/source. Capture read counts are actual selected-window bytes; the
+THREE-stage total and old TWO-stage shared counter retain their meanings.
+Original RPC/module/loader/prefix/broad/member fields/priorities are unchanged.
+Artifact readers must honor the explicit mode marker: absent legacy key fields
+mean not_requested in member-v1, not missing source or a failed key read.
+
+Selection reuses the same unique physical/logical key/member co-occurrence entry,
+all numeric counts/spans and matching passes. Every old eligibility guard remains,
+including the key-span limit. Member mode additionally requires ALL selected-entry
+member uses to fit32KiB; its balanced member-centered window keeps<=16KiB padding
+per side, clips to entry/map and decodes strict UTF-8 once, without rebalancing,
+retry, mode fallback or second read. `member_span_in_context` must be true;
+`key_span_in_context` is a literal containment bool and may be false. Neither
+establishes binding. Both old ambiguity thresholds/read0 gates, remaining-slot
+priority, alias/global/provisional/unavailable-map refusal and separate old
+entry-prefix32KiB allowance stay unchanged. Unused bytes never fund another read.
+No extra scan, parse, open, map, member access or filename/value parser occurs.
+
+The prior member-focus increment added ONLY a static member-v1 keyword at their existing
+prebaseline observation call, leaving call/artifact count and every native prompt,
+send, single baseline, first command, settings assertion, guard and deadline exact.
+macOS also has the approved whitespace/trailing-comma reflow of that existing
+outer record statement. Entire old journey ASTs recover after removing only the
+keyword; source outside the approved call/record spans and all assertion bodies
+remain byte-identical. Whole-file hashes intentionally change for these two files.
+That member-focus increment kept375 component cases/assertions as a byte-identical prefix. New real
+canonical cases verify default equality, single-window member mode, HMR/spans,
+clipping/UTF-8/no fallback, aliases/global/prior-read/slot/privacy/resource caps and
+one open/map/parse; no native acceptance or resolver/readiness claim follows.
+
+
+Getter-head focus adds explicit `getter-v1` as another final-window alternative.
+Omitted/explicit `key-v1` and explicit `member-v1` retain their entire reports and
+serialized bytes, without getter fields or an added getter query pass. Getter mode
+selects `runtime_symbol_key_getter_capture` (root/source) and source
+`runtime_symbol_key_getter_observations`; the root selection marker declares both
+key/member contexts `not_requested`. No earlier final-focus window is read first.
+The getter-focus increment changed only the existing static policy literal from
+`member-v1` to `getter-v1`; restoring that value recovers the entire prior journey
+AST and all bytes outside the two quoted literals. All47 native assertion bodies,
+baseline, commands, settings assertions, guards and deadlines remain unchanged.
+
+The accepted bounded public source showed `import("../"+p.u(e)).then(i,...)` and a
+local namespace installer. It did not show `p.u` initialization/origin, target
+predicate membership, JS filename assembly or association to the earlier target
+map. Immutable public Rspack commit
+`9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8`,
+[`get_chunk_filename.rs` lines456-484](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/get_chunk_filename.rs#L456)
+and [`utils.rs` lines167-218](https://github.com/web-infra-dev/rspack/blob/9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8/crates/rspack_plugin_runtime/src/runtime_module/utils.rs#L167),
+supports runtime-global/export/hoisted variations; actual pinned compiler/options
+remain unknown. The proposed direct-assignment spelling is a lexical subset,
+not an observed definition or a claim about the pinned generator.
+
+Only getter mode adds one exact `p.u` matching pass within the same globally
+unique validated physical/logical key/member co-occurrence entry/current map,
+AFTER unchanged key/member-span eligibility, old ambiguity/prior-read and last
+free-slot gates. ASCII identifier boundaries exclude near names and an immediate
+preceding dot. At most64 following ASCII whitespace bytes are skipped; single
+`=` excluding `==`/`=>` is an assignment-HEAD shape, `(` an invocation shape, and
+other forms remain other. Full selected-entry coverage/classification and exactly
+one assignment head are required before a window. Missing/multiple/incomplete
+shapes refuse without selecting first/nearest, expanding scope or falling back.
+Comments/strings/shadowing/Unicode can mimic the shape. Bracket/optional-chain,
+spaced/escaped identifiers, intervening comments, compound/alias/defineProperty,
+exported/hoisted/outside-entry definitions can be omitted. Scoped zero does not
+prove resolver absence or that target525659 takes the import branch.
+
+Getter-only metrics distinguish matcher span (`probe_bytes_searched`) from actual
+manual byte inspections (`classification_byte_checks`): raw exact-token matches,
+including rejected ASCII boundaries, cost work. `raw_token_match_count` equals
+`rejected_boundary_count + token_count`; accepted `token_count` sums the five
+assignment/invocation/other/boundary-unclassified/spacing-limit categories.
+Checks are bounded by68 times RAW matches, never accepted tokens. Span is bounded
+by the selected mapped range/shared256MiB; scalar classification uses O(1) state,
+no source copy, alias rescan, candidate bag, extra parse/open/map or member I/O.
+No hard walltime/heap/RSS promise follows from these work counters.
+
+The single balanced getter-head window uses the SAME total runtime32KiB and
+combined16-slot budget, <=16KiB padding/side, entry/map clipping and one strict
+UTF-8 decode. Old TWO-stage counters and separate entry-prefix32KiB stay exact.
+Unused bytes do not fund a second read; no retry/shift/fallback/reopen occurs.
+Later ambiguity discards only this provisional context/identity/span, retaining
+spent bytes. Numeric key/member spans may lie outside; containment booleans are
+literal bounds only. Status remains unresolved; lexical verification, binding,
+mapping and definitions flags remain false. No getter origin/filename/native
+readiness or settings-preservation acceptance is established.
+
+The only existing component-test migration is the native caller-contract function
+rename from `test_runtime_focus_both_native_callers_explicitly_select_one_member_report`
+to `test_runtime_focus_both_native_callers_explicitly_select_one_getter_report` and
+its expected policy literal. Every other assertion/body remains unchanged;415
+other existing executed cases retain their source. New canonical fixtures cover
+lexical/work boundaries, unique-or-refuse selection, old-mode byte equality,
+shared-read/slot/alias/global/UTF-8/privacy/resource guards and real I/O forwarding.
+
+Process-handoff diagnostics keep descendant identities, executable kinds and
+argument shape; they never export argument values, environment or unrelated
+processes. These observations do not replace native control receipts.
+Adapter dispatch uses the shared Codex option parser for global options before
+app-server, while preserving utility and non-stdio passthrough. Regression cases
+cover the observed config-prefixed shape and configuration values that look like
+commands or utility flags.
+
+Unit CI requests thread stacks after sixty seconds. Pytest runs in a job-scoped
+background worker with private file-backed output and status. After completion or
+sixty seconds, a distinct `unit-diagnostic-checkpoint-*` artifact retains validated
+lifecycle records and projected counts; it never substitutes for coverage. The
+foreground gate returns pytest's actual status or 124 at the existing eight-minute
+absolute deadline, charging setup time. The final `unit-shard-*` artifact preserves
+the original full shard report and JUnit before separate owned-process cleanup;
+console bytes replay afterwards. The nine-minute step fallback and ten-minute job
+ceiling remain unchanged. Snapshots expose invalid/partial/capped data explicitly,
+including both active and reported lifecycle phases. No raw logs or private PID
+state are uploaded. Constructor/host failures can still prevent a checkpoint;
+retained Windows artifacts do not establish the original stall's cause.
+Existing cleanup failures emit bounded GitHub Actions error annotations with the
+fixed `unit_cleanup` marker, child/worker target when known and a fixed refusal,
+query or termination reason. The existing public exception catch labels only the
+OS/value/key exception class. No PID, creation identity, path, arguments, environment
+or error text is emitted. One bounded, unbuffered annotation write keeps a broken
+stdout or interpreter shutdown flush from replacing cleanup status.
+Success stays silent, and ownership, process-group, termination deadlines and
+exception behavior remain unchanged. Run 52845225230 Windows shard 30 passed
+all 175 tests and its status gate before cleanup returned 1; its actual cleanup
+cause remains unknown until the new annotation is observed.
+Status readers allow Windows delete sharing, so an open reader does not block
+atomic worker updates. A failed atomic update records a failed worker status
+when the failure state can be saved, rather than leaving the gate waiting for
+the deadline. Real-file replacement and wrapped writer-error regressions cover
+these paths; Windows sharing behavior still requires the native runner.
+Selection, assertions and coverage gates remain enforced; diagnostics do not
+establish the cause of that timeout.
+The existing lifecycle artifact also records planned test module/class/function
+names with parameters removed and fixed setup/call/teardown phases. It caps test
+transitions at 4,096, concurrent active entries at 64 and planned names at 8,192;
+hitting a cap marks tracking unavailable. It exports no raw node parameters,
+locals or report text and adds no polling thread. Windows overhead remains unmeasured.
+
+`test_integration_contract.py` evaluates manual Codex Desktop platform selection and
+checks that ordinary PR, reusable, push and scheduled runs retain their full job set.
+The manual staging option preserves existing CI credentials. Only the two routing
+jobs receive OIDC permission for the approved JFrog Python/npm proxies; reusable callers
+forward that permission ceiling while other jobs retain read-only defaults.
+`test_integration_package_auth.py` checks destination restrictions, installation-only
+credential scope, ambient credential rejection, and cleanup on success/failure.
+These checks do not establish runner
+access to staging, a native UI pass, or live usage attribution.
+
 `test_compact_codex_hook.py` exercises the opt-in compact Codex prompt hook, its byte
 budget, owner contract, routing instructions, v3 capabilities and unchanged other revisions.
 It runs the registered hook command and checks Codex's byte-to-token spill threshold, including
@@ -144,6 +738,14 @@ The root pytest plugin `home_isolation.py` keeps the unit tests away from the de
 
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. The shared product-selector fixture isolates the prompt-route flag, including direct preset writes during Codex launch tests. Standalone live suites using `--confcutdir` do not load the root plugin.
 
+CLI and agents-command `no_state_writes` fixtures import and patch the Desktop
+`save_state` alias before mocking its source, on the same pytest monkeypatch stack.
+Both write paths remain mocked during each test and restore real functions at
+teardown. Fresh-process regressions run actual workspace-configuration tests with
+the fixture guard and check that the lazy Desktop import retains no Mock. A leak
+reported on a skipped final native test can belong to session teardown; it does
+not establish that the native test executed.
+
 `native_claude/mod_tests/background-wait.test.ts` covers the headless wait, native-limit precedence, authenticated inspection bounds, nested work, lookup failures, cleanup, and interactive child-completion notification forwarding without an inspection or wait override.
 `native_claude/mod_tests/register.test.ts` checks that the hint row shows only tool names while helpers work and clears each activity after completion or failure, including parallel calls and helpers stopped before or after a render, on the one-second refresh without per-tool redraws.
 `native_claude/mod_tests/subagent-routing.test.ts` checks that slow router replies and failures keep the routing spinner visible and release the original tool call, and that the spawn input is kept and the routed model is applied at agent.spawn. `fixtures/claude_nested_spawn_incident.json` is incident-shaped, redacted from the pr_review_30000281 transcript (agent and tool_use IDs kept). `test_claude_smart_routing_v2.py` reads it directly; `spawn-incident.test.ts` and `routing-failure.test.ts` receive it via fixtures generated by `test_mod.py`. These tests also use `fixtures/fork_resume_cases.json` to check predicate behavior.
@@ -214,6 +816,8 @@ without the full assignment.
 
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.
+Request-budget coverage freezes the monotonic clock at a rounding boundary and
+keeps outgoing timeouts within the configured limit without relaxing strict checks.
 Cache-eviction coverage uses a two-verdict limit and preserves explicit on/off controls
 after an open task's validation result is evicted, including subsequent child routing.
 Concurrent status initialization cannot undo `ug cowork-smart-routing off`. Invalid
@@ -1190,6 +1794,14 @@ not live agent, Windows, or gateway coverage.
 Record-shape assertions live here; missing/unreadable reader behavior is covered through
 the CLI tests below. Filesystem failure cases cover directory creation, opening, and locking.
 `test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader.
+Its Codex fallback cases also check retained overview/detail history while off and reject
+another session's detail ID. `test_codex_smart_router_logs.py` exercises the same local
+reader through the native session tool: empty history, exact CLI report parity, recorded
+model/source identities and literal content, saved validation failures, missing or invalid
+controls, malformed/unknown/ambiguous IDs, and root binding. Malformed IDs fail before
+any history read. Blocked local I/O cannot block or undo concurrent on/off controls.
+The existing usage action retains its report contract. These are component checks;
+they do not establish native Desktop UI behavior, skill-turn inference counts, or live usage.
 Python supplies `selected_model_display_name` for overview/detail selections and `display_name`
 for detail candidates and validation options through additive response fields. Component cases cover numeric and
 legacy aliases, context hints, custom names and malformed aliases without changing stored
@@ -1517,6 +2129,29 @@ of the full CLI import path and failure recovery guidance.
 literal argument preservation, and the shared `subprocess_cross_os.run` / `subprocess_cross_os.popen`
 entry points, including UTF-8 text decoding, explicit encoding/error overrides, and unchanged
 binary output. `test_launcher.py` covers terminal handoff and exit status.
+Its standalone process contract calls the real `launcher.exec_or_spawn`
+between real standard Python runtimes. Linux collects console controls only; Windows
+also requires its installed `pythonw.exe` GUI runtime, failing honestly if missing.
+A direct explicit-pipe runtime control validates the fixture before a handoff failure
+is attributed to the launcher.
+Fixed binary input must reach EOF, stdout/stderr must match exact bytes in separate
+and merged modes, and exit codes 0/7 must propagate. Separate cases close all three
+standard descriptors and require a no-I/O child to preserve status. Mixed cases
+close each nonempty proper subset of descriptors and require every remaining
+channel and exit status to survive; narrow OS-boundary cases require non-`EBADF`
+descriptor-query failures to propagate before launch. Process groups
+or owned Windows jobs bound cleanup; functional reruns are disabled. Receipts/assertions
+retain only synthetic byte counts, hashes, match/status flags and launcher source hash,
+without raw output or environment/argument values. Run 52842044610 established four
+Windows GUI handoff failures while direct console/GUI, console handoff and all-closed
+controls passed. Windows handoff now explicitly forwards validated raw descriptors;
+missing members use `DEVNULL` when another descriptor exists, and all-closed launches
+retain omitted stdio. Default restricted handle inheritance stays enabled. Existing
+binary/merged/status/closed assertions remain unchanged; mock call expectations add
+only the intended stdio arguments. Windows run 52853083645 at `6f58519f` passed
+all 54 launcher cases, including the real GUI runtime and mixed descriptors.
+That run also passed Desktop's unchanged setup-restart gate. These results do not
+establish task-aware routing or complete native command acceptance.
 Ruff rejects direct subprocess launches outside `os_compatibility/subprocess_cross_os.py` and tests.
 `test_system_cross_os.py` covers the administrator check on Windows and elsewhere and the
 Program Files lookup.
@@ -2777,6 +3412,23 @@ not require WPF's separate `ContentRendered` event. The native-Windows case is s
 A stub case requires the model picker's Enter to wait until the picker holds keyboard focus.
 Before typing, the helper re-focuses the clicked composer until it holds keyboard focus, and fails
 after 45 seconds so its own error, not the 60-second response timeout, is reported.
+Composer replacement retains the caller's name filter: an unnamed click may
+reacquire only one enabled, on-screen editor in the same owned process, regardless
+of its name. Explicit names keep the initial click's case-sensitive equality and
+whitespace normalization; no match or multiple matches still refuse typing.
+The existing two-editor WPF case now explicitly names its synthetic composer,
+retaining the search editor, exact typed values, focus and replacement-count
+assertions. Four additional real-driver WPF cases cover a uniquely renamed unnamed
+editor, explicit-name case-change refusal, unnamed ambiguity and duplicate explicit
+names, with disabled/hidden editors excluded. These use the existing Windows-only
+platform convention and require Windows PowerShell; missing native prerequisites
+fail on Windows. Linux collection or nonnative checks do not establish their pass.
+Native WPF typing cases share one bounded pytest-session input lock across workers,
+so separate forms cannot compete for the desktop keyboard and foreground focus.
+Windows run 52853083645 at `6f58519f` passed all five native WPF typing cases.
+Its Desktop command journey completed second-chat and Back/Forward status receipts
+and reached the final settings assertion. Routing, logs-detail prerequisites and
+both settings assertions still failed, so the native journey remains unaccepted.
 Both inference and skill journeys wait for the typed draft, click Send, and require the submitted user prompt
 in the rollout before waiting for an answer. Windows first completes its visible sandbox setup.
 The app's saved elevated sandbox mode proves completion even after its short-lived banner disappears;
@@ -3814,3 +4466,372 @@ Revision capability coverage checks the new preset grid and routed effort read f
 `test_attachment_context_routing.py` covers the attachment payload's revision gate, the exported-off, session-control-off and unreadable-controls privacy opt-outs on the Claude and Codex spawn hooks, the legacy no-selector opt-in, and the resolver's time coming out of the join budget.
 `test_smart_routing_config.py` covers the retired flag's notices, each shown once per notice kind (opt-out or retired) through a state-dir marker.
 `test_cowork_plugin.py` covers the Cowork attachment opt-out persisting across a routing-off rewrite and a revert removing it.
+
+
+Tail focus adds fixed `tail-v1` as another single final-window alternative. The
+accepted public getter clips showed exact `p.u=e=>"assets/async/"+e+"."+({`, while
+prior accepted member-source facts showed `})[e]+".css",`. Neither established the
+complete getter, target map association, JS suffix or filename. `tail-v1` reuses
+the existing full-entry unique HEAD probe numerically, without reading a getter
+window first. Only after unchanged candidate/key/member-span/old ambiguity/read/
+LAST-slot/current-map gates does it verify that exact31B prefix at the HEAD and
+add ONE literal `})[e]` matching pass over the ENTIRE suffix after its opener.
+All earlier occurrences count; none are skipped to choose a later/nearest hit.
+
+Each raw5B token gets at most7 scalar checks against immediate exact `+".css"`:
+full match is known_css_shape, first mismatch OTHER, boundary while still matching
+unclassified. Complete inventory/classification and EXACTLY ONE OTHER are required.
+Only then test opener_end<=key_span_start and key_span_end<=candidate_start. An
+early OTHER plus a later one stays ambiguous; a unique pre-key OTHER refuses.
+Ordering is numeric eligibility/provenance only, never map membership. CSS
+exclusion is lexical, not proof of a CSS resolver or correct getter closure;
+comments/strings/nesting/shadowing and unrelated later lookups can mimic shapes.
+Exact CSS-shaped exclusion can itself omit relevant source. Alternate quotes/
+whitespace become OTHER; escaped/spaced/other-index/hoisted/static/literal/ternary
+forms can be omitted. No body/brace/string/value/filename parser or .js selector.
+Cached immutable Rspack9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8 generator references
+cited above document variants, not pinned compiler/options or this query's
+universality. Source version/options and actual current lookup counts stay unknown
+until later approved collection; no query of an actual archive was performed here.
+
+Only this new mode emits `runtime_symbol_key_getter_tail_capture` root/source and
+source `runtime_symbol_key_getter_tail_observations`. Root selection marks key,
+member and getter contexts not_requested BEFORE the sole funded read. Fixed64
+capture fields reuse44 HEAD/base fields without redefining HEAD spans, adding20
+prefix/lookup metadata fields. New unperformed match counts/verification/scan and
+classification completeness/order are null, known work0; HEAD defaults unchanged.
+Root work counts aggregate actual attempts; root candidate/work-range spans stay
+null without a surviving unique entry, while source work ranges retain numeric
+provenance. No entry identity survives global ambiguity. Captured observations
+keep HEAD/key/member/prefix spans numeric with literal containment booleans;
+lookup_candidate_in_context must be true. All binding/mapping/definition flags
+stay false and status unresolved; no semantic closer or filename claim.
+
+Work is explicit: at most31 prefix byte checks, one suffix matcher span M<=entry
+N, and at most7 actual continuation checks per RAW token. Raw=CSS+OTHER+unclassified;
+matcher span and manual inspections are separate metrics. Original HEAD checks
+remain<=68*HEAD raw. Tail policy matcher spans N+M<=2N, not one traversal; each
+pass stays inside the same existing256MiB map. O(1) new counters/spans, no source
+copy/candidate bag/alias rescan/new open/map/parse/I/O; no heap/RSS/walltime promise.
+A unique5B token gets the SAME balanced32KiB runtime/16 combined slots, <=16KiB
+padding/side, entry/map clipping and strict UTF8 once. No fallback/retry/shift/
+reopen/second read; unused budget funds nothing else. Old entry-prefix32KiB is
+separate. Later ambiguity discards only new provisional/identity/candidate spans,
+retains spent work/read and never probes another candidate. All other caps/gates
+and old TWO-stage meanings remain unchanged.
+
+Omitted/explicit key-v1, member-v1 AND getter-v1 entire reports/serialized bytes
+remain EXACT, with no added prefix/lookup check or field in existing modes. Prior
+RPC/module/loader/prefix/broad/member arrays, counts, priorities and coverage stay
+exact. Native changes are ONLY the two existing quoted policy VALUES getter-v1
+to tail-v1; restoring values recovers whole prior AST/bytes. All47 assertions,
+baseline/prompts/sends/commands/settings/guards/deadlines and seven remaining
+protected hashes remain exact. The ONLY old test migration renames
+`test_runtime_focus_both_native_callers_explicitly_select_one_getter_report` to
+`test_runtime_focus_both_native_callers_explicitly_select_one_getter_tail_report`
+and changes its expected policy literal, preserving every assertion/body. Other484
+executed component cases/source remain unchanged; no485-byte-prefix claim.
+New real canonical fixtures cover complete early-hit/CSS/OTHER/order classification,
+raw work bounds/partial/UTF8/privacy/aliases/global/shared budgets, one real open/
+map/parse and strict refusals. These observations do not establish native acceptance.
+
+
+`span-v1` adds an explicit ALL-OTHER-span alternative to the final runtime window.
+Only this mode enables private `collect_other_span=True` on the existing tail
+probe; its default stays False. Same HEAD/prefix/suffix matcher/classifier and
+all entry/key-length/ALLmember-length/read/monotonic/slot/map guards remain.
+Dedicated O(1) min/max offsets include EVERY already-classified OTHER token in
+the existing loop. No new grammar/.js filter/matching pass/data-byte check/source
+copy/candidate bag/alias rescan/I/O/parse. Numeric endpoint arithmetic is added
+new-mode work bounded by OTHER count; original byte-work metrics keep meaning.
+
+Complete suffix classification precedes any complete span. OTHER0 or unclassified
+means no excerpt. Nonempty L=max_end-min_start<=32768 funds ONE context containing
+ENTIRE span/all tokens; L>32768 retains exact numeric endpoints/length/fitfalse,
+fixed lookup_other_span_limit and read0. No subset/first/nearest/count clamp.
+Actual current ALL-OTHER width remains UNKNOWN until future approved collection;
+wide metadata-only refusal is legitimate. KnownCSS/OTHER are still lexical,
+including comments/strings/nesting/shadowing/omissions; no semantic closer/map/
+filename/target predicate/runtime/readiness claim.
+
+Key ordering is INFORMATIONAL ONLY in this version: key_span_before_other_span
+records opener_end<=key_start && key_end<=min_OTHER_start. Early/between-key OTHER
+stays in fullspan/context if all fit, never filtered. All existing modes preserve
+strict behavior. Inherited unique lookup_candidate_span/order keep complete
+exact1OTHER+oldorder semantics; OTHER2 leaves them null even on fullspan capture.
+A unique pre-key OTHER has oldorderfalse/candidateNULL and may be observed by new
+span mode. getter_candidate_span remains HEAD; inherited ambiguous means ENTRY
+ownership. New lookup_other_span fields never relabel those legacy fields.
+
+New family runtime_symbol_key_getter_other_span_capture(root/source) and source
+observations use context_focus=span-v1. Root marker labels key/member/getter/tail
+not_requested BEFORE any funded final read. Fixed70 capture fields reuse64 exact
+meanings plus span start/end/bytes/within_limit/key relation/complete. Unperformed
+new unknowns null; complete may be true for empty set with null endpoints. Source
+observation has actual OTHER count/all-span bounds/fullspan containment; legacy
+unique-candidate containment is null when absent, HEAD/key/member booleans literal.
+Status unresolved and lexical/binding/mapping/definitions flags remain false.
+
+SAME total runtime32KiB/16 combined slots/<=16KiB padding/side/old-prefix separate
+32KiB. Balanced padding around fullspan, entry/map clipping retaining all tokens,
+strict UTF8 once, no rebalance/shift/retry/fallback/secondread/reopen. Later global
+entry ambiguity discards only new provisional/identity/unique+all-span/order
+endpoints, retains actual work/read and never probes another entry. No cap raise,
+heap/RSS/walltime guarantee or semantic filtering. HEAD+suffix matcher spans<=2N,
+manual checks remain HEAD<=68*raw/prefix<=31/CSS<=7*raw, numeric updates separate.
+
+ENTIRE omitted/explicitkey/member/getter/tail reports AND serialized bytes remain
+EXACT; no span fields/aggregation/query in old modes. Prior RPC/module/loader/
+prefix/broad/member arrays, counts/priority/coverage/TWOstage counters unchanged.
+Native edits ONLY two existing quoted policy VALUES tail-v1->span-v1 (same7chars,
+no formatting). Restore values =>whole prior AST/bytes, all47 native assertion
+bodies/outsidevalue bytes/baseline/prompts/commands/settings/guards/deadlines exact;
+remaining7 protected hashes exact. ONE old caller-contract test rename from
+...one_getter_tail_report to ...one_getter_span_report plus expected literal ONLY,
+all assertions/body retained; other567 current executed cases/source exact.
+No568-byte-prefix claim. New canonical multi/early/32767-32768-32769/UTF8/budget/
+global/privacy/caps/noextraIO cases plus entire existing-selection compatibility
+verify observation policy; no native acceptance claim follows.
+
+
+`pair-v1` explicitly changes resource accounting: at most16 serialized RECORDS
+per source, but up to17 physical context SEGMENTS on the sole pair source.
+A single structured entry group consumes1 record slot and contains2 excerpts;
+this is NOT the unchanged16-excerpt contract. Current15prior(14RPC+1module)+pair
+is16records/17segments. Globally at most1pair; unchanged16sources imply worst-case
+256records/257segments, not256segments. Old modes retain their original caps and
+entire reports/bytes. Native static policy now changes only span-v1->pair-v1.
+
+The final focus intentionally allows TWO distinct funded read/decode attempts,
+<=16384B EACH and actual sum<=32768B, not one window and not retry/fallback.
+Only pair-v1 has new family runtime_symbol_key_getter_other_pair_capture(root/
+source) and source observations. Explicit mode marker declares earlier focuses
+not_requested plus segment/attempt limits and pair_entry_group_exception_v1.
+Fixed88capture fields=70 preserved meanings+18pair/accounting fields; fixed2
+numeric work rows have no payload. captured_count counts GROUPS(0/1), while
+pair_captured_segment_count is0/2; attempts/decodes/actualbytes and exported
+records-vs-segments are separate. Root sums actual source counts, never treats
+per-source17 as a global limit. No hidden two-context grouping.
+
+Same unique validated entry/currentmap and old key+ALLmember LENGTH/read0/
+monotonic/LASTrecordslot/index guards and priorities. Reuse current HEAD/prefix/
+suffix classifier/minmax; require EXACT2OTHER, complete classification and
+fullspan>32768. Other counts or a narrow span refuse; no subset/firstnearest or
+span-mode fallback. Two5B token intervals derive NUMERICALLY from extrema; they
+have no semantic role. Each gets independent balanced16KiB context (8189before,
+8190after5Btoken), entry/map clipped, no rebalance/borrowing/shift. Both windows
+must be disjoint and include complete tokens; gap is NOT context-covered. No
+new grammar/.js filter/matcher/data-byte check/IO/parse/alias rescan/body/filename
+parser or execution. Legacy70 meanings retain wide fullspan fitFALSE, unique
+spans/orderNULL, HEAD unchanged and inherited ambiguous ENTRY ownership only.
+Key ordering remains informational; all flags unresolved/unverified/false.
+
+StrictUTF8 once per segment. Counters increment BEFORE each attempt. Failfirst
+means no second payload read; failsecond discards first decoded text and entire
+group. Neither exports a partial context/entry identity; actual bytes/attempts/
+decodes retained. Only both success commits1group/2segments. Later global entry
+ambiguity clears ONLY new group/identity/spans, retains work/read and never
+reads another pair or reopens an earlier map. Unused bytes do not fund retries
+or another focus. Shared runtime32KiB/old TWOstage meanings/old-prefix separate
+32KiB stay exact; two fixed buffers/metadata change object cardinality, no hard
+heap/RSS/walltime claim.
+
+ENTIRE omitted/explicitkey/member/getter/tail/span reports AND serialized bytes
+remain exact, no pair fields/planning/work in old modes. Native edits ONLY the
+two existing quoted span-v1->pair-v1 VALUES (both7chars/no formatting); reverting
+values recovers whole old AST/bytes/all47 native assertions/outsidevalues and
+remaining7protected hashes. One caller-contract ...one_getter_span_report to
+...one_getter_pair_report rename and expected literal only; all assertions/body
+retained, other635 current cases/source exact, no636-byte-prefix claim. Existing
+protected reader/workflow/assertion changes outside7 remain scope blockers.
+
+New canonical cases cover explicit16records/17segments, both funded attempts,
+first/second UTF8 failures/all-or-nothing export, per-segment clips/gap/count/wide
+requirements, budgets/global/refusal/privacy/realmap caps/noextraIO. They do not
+establish semantic closers, target map/filename/runtime/branch/readiness or native
+acceptance. Actual client pair source remains unobserved until later approval.
+
+
+### Current inline-table lexical observation (`map-v1`)
+
+The native packaged-plugin observer explicitly selects `map-v1`. This mode adds
+new parsing and mapped-source inspection work: after the existing complete HEAD
+and suffix inventories, an exact `+".js"` continuation is counted as a separate
+subset of the original OTHER matches. The complete subset must contain exactly
+one occurrence before any key-order test. The original 70 fields retain their
+OTHER counts, full-span limits, exact-one nulls and entry-ambiguity meanings.
+
+A new finite lexer validates the entire interval between the verified inline
+prefix and that unique JS-shaped tail. Its supported subset contains numeric or
+plain quoted ASCII data keys and plain quoted ASCII string values, separated by
+colons, commas, optional trailing comma and ASCII whitespace. It refuses comments,
+nested values, expressions, escapes, Unicode, computed/spread/method keys and
+`__proto__`. The new work is capped at 256 KiB, with one cached source-byte load
+per visited byte and at most `64 * (loaded + 1)` manual byte checks. Additional
+JS-continuation checks are separate and bounded by six times the existing raw
+lookup count. This is additional lexical parsing, not an unchanged single pass.
+
+Quoted key bodies are limited to 64 bytes, value bodies to 128, and maximal
+whitespace runs to 64. Numeric tokens are limited to 32 bytes and decimal
+exponents to two digits with absolute value at most 32, before arithmetic.
+Exact bounded rational normalization accepts only nonnegative integer values
+through `2^53 - 1`; no float, JavaScript or general number-to-string evaluator is
+used. Equivalent numeric target keys, including `5.25659e5` and `525659.0`, count
+as duplicate target properties and refuse the proof. Quoted `"525659"` matches;
+quoted `"0525659"` and `"5.25659e5"` remain distinct string keys. Unsupported or
+precision-sensitive forms refuse the entire validation. Every value byte is
+consumed; target-looking text inside values cannot establish a property.
+
+Only complete supported validation with exactly one semantic target property,
+whose raw key span equals the existing key span including quotes, permits one
+fresh key-focused context. The whole raw value token must fit that context; the
+lexer emits no parsed value and never reuses a historical value. This mode uses
+the existing single read site: at most one funded strict UTF-8 attempt and 32 KiB,
+16 records and 16 physical excerpts per source, 256 per report. The pair-only
+17-excerpt exception and two-read policy remain exclusive to `pair-v1`. Earlier
+observations keep their priority, and the old entry-prefix budget stays separate.
+
+The fixed root/source capture has 107 fields, including nine fixed lexer limits.
+The new marker and family describe only a local literal association. The outer
+comment/string state, JavaScript scope, getter identity, runtime binding, mapping,
+filename and native readiness remain unresolved; all legacy binding flags stay
+false. Partial scans and unsupported syntax are scoped refusals, not absence or
+invalid-client claims. Later global ambiguity discards only the new context and
+provenance while retaining actual work and read counts.
+
+Reference: immutable Rspack `9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8`,
+`utils.rs` 167–268, `get_chunk_filename.rs` 371–401 and 460–485, and
+`module_chunk_loading_with_loading.ejs`. These sources support chunk-ID map and
+loader patterns but currently hoist multi-entry maps. The actual pinned compiler,
+options and mode are unknown; observed inline syntax grounds this narrow subset,
+not a universal format claim. Synthetic canonical component coverage validates
+this policy; no native acceptance is established. Entire reports and serialized
+bytes for omitted/explicit `key-v1`, `member-v1`, `getter-v1`, `tail-v1`, `span-v1`
+and `pair-v1` must remain exact, with no new lexer work in those modes.
+
+
+### Conditional candidate entry prefix (`file-v1`)
+
+The native observer explicitly selects `file-v1`. It reuses the complete local
+HEAD/prefix/JS-subset/table proof, then derives a conditional candidate from the
+fresh value token. Only nonempty lowercase ASCII hex through 128 bytes is
+supported. Owner paths must pass a bounded ASCII segment check. The accepted
+`../` import literal and the ASAR-relative directory model remain explicit
+conditional premises: the current import site, runtime URL namespace, outer
+JavaScript scope, getter identity, binding and readiness are not established.
+No opaque value or application hash is hardcoded; unsupported forms refuse.
+
+This mode adds mapped-value inspection, bounded string construction and two
+metadata lookup passes. Before constructing a candidate or entering either new
+entry lookup loop, it obtains `J = len(validated_packed_js_entries)` without a
+counting pass and computes prospective ASCII path length `P`. Existing limits
+`J <= 262144` and `P <= 4096` remain. The report-wide comparison-work reservation
+is `W = J * (P + 2)`, capped at 8,388,608 abstract units. It bounds full path
+comparison work plus both endpoint comparisons per entry. These units are not
+CPU instructions, wall time, RSS, memory bytes or source-byte checks. An unfunded
+preflight constructs no path, visits no metadata entries and reads no context;
+already spent proof, value and owner checks remain reported.
+
+A funded preflight reserves all `W` before concatenation and never refunds it,
+even when the candidate is missing or later ambiguous. Prospective inputs,
+reservations and actual visits/comparisons have separate counters. Root remaining
+budget is mirrored into source captures without duplicating source reservations.
+The first complete pass requires one exact full path; the second requires one
+logical packed-JS owner of its physical range. Aliases, missing/excluded entries,
+empty entries or any target range outside the existing mapped prefix refuse.
+There is no directory listing, extra open/map/ASAR parse, target import or fallback.
+
+Only then does the original shared read site fund one contiguous candidate-entry
+prefix through 32 KiB, clipped to that entry. It uses one strict UTF-8 attempt,
+16 records and 16 physical contexts per source, 256 per report. There is no earlier
+key window, retry, second focus, redistribution or reopening. The pair-only
+17-context exception stays exclusive to `pair-v1`; the entry-prefix budget and
+old two-stage runtime counter keep their meanings. Later global ambiguity removes
+only the new context and provenance while retaining spent work and reservations.
+
+The new root/source capture has 155 fields, including 11 candidate limits. A file
+observation has 59 metadata fields plus its context. It uses `table_owner_entry`
+and `candidate_entry`, with explicit context/provenance roles; key, HEAD and table
+coordinates always describe the owner. Literal containment and candidate-prefix
+truncation are reported honestly. All legacy binding flags stay false and status
+unresolved: this observes a lexical conditional candidate, not actual mapping,
+filename execution, target-branch selection or native acceptance.
+
+Reference: cached immutable Rspack `9e2b13c9bbd4242fd6cfcff5a67543c2f89ebca8`,
+`get_chunk_filename.rs` 371–401 and 460–485, `utils.rs` 167–218, and
+`module_chunk_loading_with_loading.ejs`. The reference currently hoists maps and
+supports other forms; the pinned compiler/options are unknown. The supported
+subset is grounded in the accepted literal shapes and refuses other syntax.
+Synthetic canonical coverage validates the new resource and observation contract.
+Entire reports and serialized bytes for omitted/explicit `key-v1`, `member-v1`,
+`getter-v1`, `tail-v1`, `span-v1`, `pair-v1` and `map-v1` remain exact, with no new
+file-stage work or fields in those modes.
+
+
+### Same-fd candidate range (`read-v1`)
+
+The native observer explicitly selects `read-v1`. This mode adds one non-prefix
+source-I/O region on the same already-open archive descriptor. The original
+256 MiB prefix mapping, discovery, parsing and linear scan limits stay unchanged.
+The candidate must lie wholly outside that source's mapped prefix and its entire
+nonempty range must fit the opened raw file. Mapped and straddling candidates
+refuse; `file-v1` retains its original out-of-prefix refusal.
+
+The complete owner HEAD/prefix/suffix/unique-JS-shape/flat-table proof, fresh
+lowercase-hex value validation, exact conditional path and all range owners remain
+required. The report-wide `W = J * (P + 2)` comparison reservation still precedes
+construction/lookup and never refunds. Current import base, archive URL namespace,
+outer scope, getter identity and runtime binding remain conditional and unproved.
+No application hash, opaque value, path, offset or size is hardcoded.
+
+The new context pipeline reserves `N = min(candidate_size, 32768)` and latches one
+attempt before added descriptor calls. Initial/opened and before/after same-fd
+snapshots use distinct time roles. Initial path/opened identity compares device,
+inode, size and nanosecond mtime, then common integer `st_birthtime_ns` when both
+have it, or ctime only when both lack birthtime. Mixed availability, nonintegers
+and booleans refuse. Both same-fd pre/post checks retain device, inode, size,
+mtime and metadata ctime against the opened fd baseline. Added maxima remain two
+`fstat` calls, one seek, one `os.read`, and one strict UTF-8 decode. Compatible
+checks count five actual field equalities each, at most 15, plus three regular
+checks; incomparable initial time fields count four equalities and one regular
+check. Two optional-field attribute queries and fixed presence/type checks are
+separate scalar work, not paired-field comparisons, source bytes or CPU metrics. No descriptor, host path, device/inode or time values
+are serialized. Endpoint checks do not establish atomic immutable content.
+
+Post-stat runs after every returned buffer, including short reads and EOF; stat
+failure or source change takes precedence over short-read refusal. Only an exact
+read and matching post-snapshot permit decoding. Errors, short/invalid UTF-8 and
+later global ambiguity export no partial text or new provenance. Spent bytes,
+call counts and full `N`/`W` reservations remain; there is no retry, reopening,
+second focus, cursor restoration, earlier key window or budget redistribution.
+The new branch returns before the unchanged old mapped read site.
+
+Prefix `bytes_scanned`, additional API-requested bytes, returned bytes and decoder
+input are distinct. Returned bytes are charged even when discarded. Decoder
+examination has only a submitted-byte upper bound; internal checks are unmeasured.
+Call counts describe Python API invocations, not exact kernel calls, physical I/O,
+CPU or RSS. Allocation adds one bounded bytes object and its decoded string.
+The original shared 32 KiB runtime limit and last free record still apply:
+16 records and 16 physical contexts per source, 256 per report. The pair-only
+17-context exception remains exclusive to `pair-v1`.
+
+The new capture has 187 fields, including 14 range limits, 11 candidate limits and
+nine lexer limits. An observation has 91 metadata fields plus its single context;
+the explicit selection marker has 31 fields. The snapshot-kind value is
+`initial_common_birthtime_else_ctime_fd_ctime_v2`; the schema keys and limits are
+unchanged. `candidate_full_range_mapped` stays
+false on successful outside-prefix reads; separate raw-fit/snapshot flags describe
+eligibility. Owner key, HEAD, table and member coordinates retain their roles;
+containment against the candidate window is literal. All legacy binding flags
+stay false and status unresolved. No target branch, live filename, mapping,
+readiness or native acceptance follows from this diagnostic.
+
+Synthetic coverage uses real archives, maps, descriptors and primary observers,
+with labeled fault injection only at the OS boundary. Cases cover full-cap sparse
+and small partial maps, identity changes, short/EOF/errors, UTF-8, guards, aliases,
+reservations, record priority, later ambiguity and privacy. New parameter IDs are
+short semantic ASCII names; all component IDs plus pytest stage suffixes must
+stay below Windows's 32,767-character environment-value limit. The three earlier
+UTF-8 test IDs, payloads and assertions remain exact. Entire reports and serialized
+bytes for all nine previous invocations, including omitted/explicit `key-v1`
+through `file-v1`, remain unchanged with no new old-mode I/O or query work.

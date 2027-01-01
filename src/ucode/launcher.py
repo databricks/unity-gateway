@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import functools
 import json
 import os
@@ -376,9 +377,22 @@ def exec_or_spawn(argv: list[str]) -> None:
         os.execvp(argv[0], argv)
         return  # unreachable on POSIX; keeps type-checkers happy
 
+    standard_streams: dict[str, int] = {}
+    for name, descriptor in (("stdin", 0), ("stdout", 1), ("stderr", 2)):
+        try:
+            os.fstat(descriptor)
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise
+            standard_streams[name] = subprocess.DEVNULL
+        else:
+            standard_streams[name] = descriptor
+    if all(descriptor == subprocess.DEVNULL for descriptor in standard_streams.values()):
+        standard_streams.clear()
+    proc = subprocess_cross_os.popen(argv, **standard_streams)
     # Ctrl-C is delivered to the whole console group; let the child handle
     # it and report its own exit code rather than racing it.
-    sys.exit(wait_through_interrupts(subprocess_cross_os.popen(argv)))
+    sys.exit(wait_through_interrupts(proc))
 
 
 def spawn_detached(argv: list[str], *, env: Mapping[str, str] | None = None) -> None:

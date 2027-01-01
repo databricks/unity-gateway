@@ -161,7 +161,10 @@ function Find-UniqueComposer($name) {
     $candidates = @(foreach ($window in @(Get-Windows)) {
         foreach ($candidate in @($window.FindAll([Windows.Automation.TreeScope]::Subtree, $condition))) {
             $visibleEdits++
-            if ($candidate.Current.Name -ceq $name) { $candidate }
+            if (-not $name) { $candidate; continue }
+            $candidateName = "$($candidate.Current.Name)"
+            if ($name.Contains(' ')) { $candidateName = $candidateName -replace '[\t\r\n]', ' ' }
+            if ($candidateName -ceq $name) { $candidate }
         }
     })
     $script:metrics.composer_visible_edits = $visibleEdits
@@ -220,7 +223,7 @@ function Invoke-Action($action, $argsList) {
                 catch { $script:diagnostics.target_error = $_.Exception.GetType().Name }
                 $script:metrics.target_snapshot_ms = $snapshotClock.Elapsed.TotalMilliseconds
             }
-            if ($action -eq 'click' -and $first -eq 'ControlType.Edit') { $script:composerName = $target.Current.Name }
+            if ($action -eq 'click' -and $first -eq 'ControlType.Edit') { $script:composerName = $second }
             $clickClock = [Diagnostics.Stopwatch]::StartNew()
             try {
                 $pattern = $null

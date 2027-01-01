@@ -87,8 +87,13 @@ def test_integration_model_ledger_captures_before_session_cleanup():
 
 def test_windows_desktop_experiment_keeps_visible_setup_before_the_restart_gate():
     source = Path(__file__).parent / "integration/test_ug_codex_desktop_windows.py"
-    cases = source.read_text().split("    with WindowsApp(")[1:]
-    assert len(cases) == 4
+    text = source.read_text()
+    cases = [
+        ast.get_source_segment(text, node)
+        for node in ast.parse(text).body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+    ]
+    assert len(cases) == 5
     for case in cases:
         setup = case.index("wait_for_windows_setup(app)")
         assert setup < case.index('app.click("ControlType.Button", "Continue")', setup)
@@ -118,11 +123,174 @@ def test_windows_uia_observer_is_compiled_before_desktop_launch():
     assert "shell: powershell" in observer
 
 
-def test_unit_shards_upload_junit_evidence_even_when_a_test_fails():
+def test_unit_shards_retain_failure_and_timeout_diagnostics():
     workflow = _workflow("ci.yml")
-    report = workflow.split("      - &unit-report\n", 1)[1].split("\n\n  unit-windows:", 1)[0]
-    assert "if: ${{ !cancelled() }}" in report
-    assert "${{ runner.temp }}/junit.xml" in report
+    assert "unit-diagnostic-checkpoint-${{ runner.os }}-${{ matrix.shard }}" in workflow
+    report = workflow.split("      - &unit-report\n", 1)[1].split("      - &unit-cleanup\n", 1)[0]
+    assert "if: ${{ always() }}" in report
+    for path in ("junit.xml", "shard-report.json", "unit-lifecycle.jsonl"):
+        assert "${{ runner.temp }}/" + path in report
+    assert "timeout-minutes: 1\n" in report
+    assert "unit-private" not in report
+    launch = workflow.split("      - &unit-launch\n", 1)[1].split("      - &unit-checkpoint\n", 1)[
+        0
+    ]
+    run = workflow.split("      - &unit-run\n", 1)[1].split("      - &unit-snapshot\n", 1)[0]
+    assert "timeout-minutes: 9\n" in run
+    assert "ci_unit_shard.py wait" in run
+    assert "cleanup" not in run
+    assert "continue-on-error" not in launch + run
+    assert "|| true" not in launch + run
+    for job_name, next_job in (
+        ("unit-linux", "unit-windows"),
+        ("unit-windows", "windows-provisioning"),
+    ):
+        job = workflow.split(f"  {job_name}:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
+        assert "    timeout-minutes: 10\n" in job
+        marker = "&" if job_name == "unit-linux" else "*"
+        assert job.index(f"      - {marker}unit-deadline") < job.index("      - *checkout")
+        positions = [
+            job.index(f"      - {marker}unit-{phase}")
+            for phase in ("launch", "checkpoint", "run", "snapshot", "report", "cleanup", "replay")
+        ]
+        assert positions == sorted(positions)
+    assert "-o faulthandler_timeout=60" in launch
+    assert '"${files[@]}"' in launch
+    assert "faulthandler_exit_on_timeout" not in launch
+    assert "UG_UNIT_DEADLINE=$(($(date +%s) + 480))" in workflow
+
+
+def _unit_deadline_source():
+    return (Path(__file__).parent.parent / "scripts/ci_unit_shard.py").read_text()
+
+
+def _unit_deadline_runner(tmp_path):
+    from scripts import ci_unit_shard
+
+    def run(command, deadline):
+        directory = tmp_path / "private"
+        process = ci_unit_shard.launch(directory, command, deadline)
+        try:
+            ci_unit_shard.wait_status(directory, until=time.time() + 0.05)
+            ci_unit_shard.snapshot(directory, tmp_path / "checkpoint")
+            result = ci_unit_shard.wait_status(directory)
+            ci_unit_shard.snapshot(directory, tmp_path / "final")
+        finally:
+            ci_unit_shard.cleanup(directory)
+            if process is not None:
+                process.wait(timeout=3)
+        ci_unit_shard.replay(directory)
+        return result
+
+    return run
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("newline_mode", ["native", "crlf"])
+def test_unit_deadline_preserves_exit_status_and_output(tmp_path, capfd, exit_code, newline_mode):
+    run = _unit_deadline_runner(tmp_path)
+    newline_setup = (
+        "sys.stdout.reconfigure(newline='\\r\\n'); sys.stderr.reconfigure(newline='\\r\\n'); "
+        if newline_mode == "crlf"
+        else ""
+    )
+    code = (
+        f"import sys; {newline_setup}print('unit stdout', flush=True); "
+        "print('unit stderr', file=sys.stderr, flush=True); "
+        f"raise SystemExit({exit_code})"
+    )
+    assert run([sys.executable, "-c", code], time.time() + 10) == exit_code
+    captured = capfd.readouterr()
+    newline = "\r\n" if newline_mode == "crlf" else os.linesep
+    assert captured.out == f"unit stdout{newline}"
+    assert captured.err == f"unit stderr{newline}"
+
+
+def test_unit_deadline_exhausted_by_setup_fails_without_starting_tests(tmp_path, capfd):
+    run = _unit_deadline_runner(tmp_path)
+    marker = tmp_path / "started"
+    command = [
+        sys.executable,
+        "-c",
+        "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+        str(marker),
+    ]
+    assert run(command, time.time() - 1) == 124
+    assert not marker.exists()
+    assert "::error::Unit shard exceeded its diagnostics deadline." in capfd.readouterr().out
+
+
+def test_unit_deadline_kills_hanging_test_and_descendant(tmp_path, capfd):
+    run = _unit_deadline_runner(tmp_path)
+    heartbeat = tmp_path / "heartbeat"
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import sys, time\nfrom pathlib import Path\n"
+        "path = Path(sys.argv[1])\n"
+        "fixture_deadline = time.monotonic() + 10\n"
+        "while time.monotonic() < fixture_deadline:\n"
+        " path.write_text(str(time.monotonic_ns()))\n time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    parent = tmp_path / "parent.py"
+    parent_pid = tmp_path / "parent-pid"
+    parent.write_text(
+        "import os, subprocess, sys, time\nfrom pathlib import Path\n"
+        "Path(sys.argv[3]).write_text(str(os.getpid()))\n"
+        "subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\n"
+        "time.sleep(10)\n",
+        encoding="utf-8",
+    )
+    cleaned = False
+    try:
+        started = time.monotonic()
+        command = [sys.executable, str(parent), str(child), str(heartbeat), str(parent_pid)]
+        assert run(command, time.time() + 2) == 124
+        assert time.monotonic() - started < 20
+        assert heartbeat.exists()
+        stopped = heartbeat.read_bytes()
+        time.sleep(0.15)
+        assert heartbeat.read_bytes() == stopped
+        assert "::error::Unit shard exceeded its diagnostics deadline." in capfd.readouterr().out
+        cleaned = True
+    finally:
+        if not cleaned and parent_pid.exists():
+            process_id = int(parent_pid.read_text())
+            if os.name == "nt":
+                from ucode.os_compatibility.system_cross_os import windows_system32_dir
+
+                subprocess.run(
+                    [
+                        str(windows_system32_dir() / "taskkill.exe"),
+                        "/PID",
+                        str(process_id),
+                        "/T",
+                        "/F",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+            else:
+                import signal
+
+                try:
+                    os.killpg(process_id, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+def test_unit_deadline_preserves_pytest_selection_and_uses_bounded_tree_cleanup():
+    source = _unit_deadline_source()
+    assert '[sys.executable, "-m", "pytest", *command]' in source
+    for flag in ('"/PID"', '"/T"', '"/F"'):
+        assert flag in source
+    assert "timeout=10" in source
+    assert "os.killpg(" in source and "signal.SIGKILL" in source
+    assert "process.wait(timeout=2)" in source
+    assert "stdin=subprocess.DEVNULL" in source
 
 
 def test_quota_diagnostics_emit_only_rate_and_caller_permission_fields():
@@ -765,7 +933,7 @@ def test_managed_integration_ci_is_blocking():
     assert {"managed", "managed-smart"} <= {job.strip() for job in needs.group(1).split(",")}
     assert (
         "if: ${{ always() && (github.event_name != 'pull_request' || "
-        "github.event.pull_request.head.repo.full_name == github.repository) }}"
+        "github.event.pull_request.head.repo.full_name == github.repository)"
     ) in gate
     baseline = _collect_integration_cases(_ci_marker_expression(managed, "codex"))
     routing = _collect_integration_cases(_ci_marker_expression(smart, "codex"))
@@ -937,6 +1105,7 @@ def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
     ) == {
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_routes_a_completed_subagent",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent",
+        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_session_commands",
     }
 
 
@@ -963,6 +1132,7 @@ def test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app():
     ) == {
         "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_routes_a_completed_subagent",
         "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_personal_opt_in_routes_a_completed_subagent",
+        "test_ug_codex_desktop_windows.py::test_ug_codex_desktop_windows_session_commands",
     }
 
 
@@ -986,6 +1156,7 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_completes_a_gateway_turn",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_routes_a_completed_subagent",
+        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_session_commands",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_skill_calls_mcp",
     }
 
@@ -3291,10 +3462,7 @@ def test_cowork_ci_permissions_and_required_gate(job_name, matrix_input):
     assert needs is not None
     # The aggregator waits for the one Cowork caller job, which waits on every lane.
     assert "cowork" in {name.strip() for name in needs.group(1).split(",")}
-    for caller in ("ci.yml", "fork-integration.yml"):
-        integration = _workflow(caller).split("\n  integration:\n", 1)[1].split("\n  #", 1)[0]
-        integration = re.split(r"\n  [a-z-]+:\n", integration, maxsplit=1)[0]
-        assert "id-token:" not in integration
+    assert "id-token:" not in _integration_jobs()["cowork"]
 
 
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
@@ -4800,7 +4968,6 @@ def test_integration_dispatch_pins_every_tool_version():
 
 def test_manual_integration_dispatch_keeps_every_lane_input():
     workflow = WORKFLOW.read_text()
-    # One dispatch runs every lane.
     for name in (
         "ug_version",
         "entry_point",
@@ -4816,6 +4983,106 @@ def test_manual_integration_dispatch_keeps_every_lane_input():
             f"      {name}:\n"
             in workflow.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
         )
+
+
+@pytest.mark.parametrize(
+    ("event_name", "selection", "expected"),
+    [
+        ("workflow_dispatch", "macos", {"codex-routing-macos"}),
+        ("workflow_dispatch", "windows", {"codex-routing-windows"}),
+        ("workflow_dispatch", "all", None),
+        ("workflow_dispatch", "", None),
+        ("pull_request", "macos", None),
+        ("issue_comment", "windows", None),
+        ("push", "macos", None),
+        ("schedule", "windows", None),
+    ],
+)
+def test_desktop_manual_selection_preserves_required_event_coverage(
+    event_name, selection, expected
+):
+    from types import SimpleNamespace
+
+    jobs = _integration_jobs()
+    github = SimpleNamespace(
+        event_name=event_name,
+        repository="databricks/unity-gateway",
+        event=SimpleNamespace(
+            pull_request=SimpleNamespace(
+                head=SimpleNamespace(repo=SimpleNamespace(full_name="databricks/unity-gateway"))
+            )
+        ),
+    )
+    inputs = SimpleNamespace(desktop_routing_platform=selection)
+    selected = set()
+    for name, job in jobs.items():
+        condition = re.search(r"(?m)^    if: \$\{\{ (.*?) \}\}$", job)
+        expression = condition[1] if condition else "True"
+        expression = re.sub(r"needs\.[a-z0-9-]+\.result", "'success'", expression)
+        expression = re.sub(r"!(?!=)", "not ", expression)
+        expression = expression.replace("&&", " and ").replace("||", " or ")
+        if eval(
+            expression,
+            {"__builtins__": {}},
+            {
+                "github": github,
+                "inputs": inputs,
+                "cancelled": lambda: False,
+                "always": lambda: True,
+            },
+        ):
+            selected.add(name)
+    assert selected == (expected if expected is not None else set(jobs))
+
+
+def test_desktop_manual_runs_keep_workspace_and_package_choices_scoped():
+    jobs = _integration_jobs()
+    workflow = WORKFLOW.read_text()
+    dispatch = workflow.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert "options: [all, macos, windows]" in dispatch
+    assert "options: [default, eng-ml-inference-staging]" in dispatch
+    for platform in ("macos", "windows"):
+        routing = jobs[f"codex-routing-{platform}"]
+        assert "PACKAGE_AUTH: jfrog-oidc" in routing
+        assert (
+            "PACKAGE_INDEX: https://databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple"
+            in routing
+        )
+        assert "NPM_REGISTRY: https://databricks.jfrog.io/artifactory/api/npm/db-npm/" in routing
+        assert "EXPECTED_WORKSPACE:" in routing
+        steps = jobs[f"codex-desktop-{platform}"]
+        assert 'args=(--codex-version "$CODEX_VERSION" --npm-registry "$NPM_REGISTRY")' in steps
+        assert "inputs.desktop_routing_workspace == 'eng-ml-inference-staging'" in steps
+        assert "|| secrets.E2E_ADMIN_WORKSPACE" in steps
+        assert "DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}" in steps
+        assert "DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}" in steps
+
+
+def test_native_package_oidc_is_limited_to_routing_jobs_and_forwarded_by_callers():
+    jobs = _integration_jobs()
+    assert {name for name, job in jobs.items() if "id-token: write" in job} == {
+        "codex-routing-macos",
+        "codex-routing-windows",
+    }
+    assert "permissions:\n  contents: read\n" in WORKFLOW.read_text()
+    for platform in ("macos", "windows"):
+        steps = jobs[f"codex-desktop-{platform}"]
+        assert "if: ${{ env.PACKAGE_AUTH == 'jfrog-oidc' }}" in steps
+        assert "jfrog/setup-jfrog-cli@279b1f629f43dd5bc658d8361ac4802a7ef8d2d5" in steps
+        assert 'args+=(--package-auth "$PACKAGE_AUTH")' in steps
+        assert (
+            "UG_INTEGRATION_PACKAGE_TOKEN: ${{ steps.desktop-packages.outputs.oidc-token }}"
+            in steps
+        )
+        assert "if: ${{ always() && env.PACKAGE_AUTH == 'jfrog-oidc' }}" in steps
+    for workflow, job in (
+        ("ci.yml", "integration"),
+        ("fork-integration.yml", "integration"),
+        ("release.yml", "ci"),
+    ):
+        source = _workflow(workflow).split(f"\n  {job}:\n", 1)[1]
+        caller = re.split(r"\n  [a-z][a-z0-9-]*:\n", source, maxsplit=1)[0]
+        assert "id-token: write" in caller
 
 
 def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
