@@ -1437,15 +1437,14 @@ complete per-agent validation, session precedence, and preserving the preset sel
 until managed-default agent selection.
 They also cover the `subagent_orch_v2` alias of the V1 mapping, Claude's preserved V1
 mapping, unknown-selector no-op behavior, routing/environment restoration, and the distinct
-legacy and revision gates for per-prompt routing and routed effort. The v3 default tests check
-compact Claude root guidance, the summary flag and nested-launch isolation. A native test requires
-a routed child, decision row and no summary request with controlled upstream responses. A prior
-controlled A/B held routed children past the 30-second timer: the earlier root revision made one
-summary request and its successor made none; each recorded one delegated row. Codex hook tests
-cover compact delivery and its unavailable-context path. CLI component checks exercise the enable
-flag after bare, global and user configure.
-Non-Claude preset and dispatch tests cover cleanup before Gemini child and Codex preflight
-launches. This is not live inference.
+legacy and revision gates for per-prompt routing and routed effort. The v3 tests cover compact
+guidance, the summary flag and nested launches. With controlled responses, native v2 requires a
+summary and v3 completes a routed child before the timer. Both require a decision row. CLI tests
+check the saved scope at launch after bare, global and user configure, and that explicit disable
+wins over a preset. In an earlier controlled A/B, each revision recorded one delegated row.
+With the child active past 30 seconds, compact root v0 made one summary request and v1 made
+none. Non-Claude preset and dispatch tests cover
+cleanup before Gemini child and Codex preflight launches. This is not live inference.
 
 The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the
 forwarding instruction the orchestrator hook appends when the bundled skill carries

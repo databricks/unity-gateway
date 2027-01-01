@@ -1454,10 +1454,8 @@ def test_enabled_default_uses_compact_agent_guidance_and_disables_summaries():
     env = {}
     revision = config.with_default_version(env)[SMART_ROUTER_CONFIG_VERSION_ENV_VAR]
     config.apply_enabled_version(env, agent=AGENT_CLAUDE)
-    assert (
-        orchestrator.claude_agent_description(revision)
-        == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
-    )
+    description = orchestrator.claude_agent_description(revision)
+    assert description == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
     assert env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
 
 
@@ -1466,25 +1464,22 @@ def test_enabled_default_uses_compact_agent_guidance_and_disables_summaries():
 def test_retired_compact_selectors_use_default_on_plain_launch(suffix, agent):
     selector = f"subagent_orch_v0_router_policies_v3_{suffix}"
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: selector}
-    expected = config.resolve_environment(
-        {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}, agent=agent
-    )
+    default = config.DEFAULT_ENABLED_VERSION
+    preset = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: default}
+    expected = config.resolve_environment(preset, agent=agent)
     assert config.known_version(env)
     assert config.known_revision(selector)
-    assert config.selected_version(env) == config.DEFAULT_ENABLED_VERSION
+    assert config.selected_version(env) == default
     assert config.with_default_version(env) == env
     assert config.resolve_environment(env, agent=agent) == expected
     assert config.attachment_context_accepted(selector, {})
     assert config.routed_effort_accepted(selector, {})
     assert config.prompt_route_selected(agent, selector, {})
     assert config.progress_summary_revision_enabled(selector)
-    assert (
-        orchestrator.claude_agent_description(selector)
-        == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
-    )
-    assert orchestrator.active_context(
-        AGENT_CODEX, revision=selector
-    ) == orchestrator.active_context(AGENT_CODEX, revision=config.DEFAULT_ENABLED_VERSION)
+    description = orchestrator.claude_agent_description(selector)
+    assert description == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
+    context = orchestrator.active_context(AGENT_CODEX, revision=selector)
+    assert context == orchestrator.active_context(AGENT_CODEX, revision=default)
     previous = config.apply_config(env, agent=agent)
     assert env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
     if agent == AGENT_CLAUDE:
@@ -1502,7 +1497,5 @@ def test_saved_retired_selector_uses_default_capabilities(tmp_path):
     assert revision == config.DEFAULT_ENABLED_VERSION
     assert config.attachment_context_accepted(revision, {})
     assert config.routed_effort_accepted(revision, {})
-    assert (
-        orchestrator.claude_agent_description(revision)
-        == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
-    )
+    description = orchestrator.claude_agent_description(revision)
+    assert description == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION

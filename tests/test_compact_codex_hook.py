@@ -231,7 +231,9 @@ def test_routed_codex_hook_keeps_compact_context(
 
 
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
-@pytest.mark.parametrize("recorded", [REVISION, f"{REVISION}_compact_codex_v0"])
+@pytest.mark.parametrize(
+    "recorded", [REVISION, "subagent_orch_v0_router_policies_v3_compact_codex_v0"]
+)
 def test_compact_hook_supersedes_stale_context_when_unavailable(
     monkeypatch, tmp_path, event, recorded
 ):

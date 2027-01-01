@@ -780,6 +780,7 @@ def apply_config(
     target = os.environ if env is None else env
     if agent in (AGENT_CLAUDE, AGENT_CODEX):
         warn_retired_attachment_flag(target)
+    # Passing the mapping explicitly excludes the consumed selector, including for os.environ.
     version = selected_version(target)
     preset = _VERSIONS.get(version, {}).get(agent)
     inherited: dict[str, str | None] = {}

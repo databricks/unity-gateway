@@ -1449,6 +1449,12 @@ class TestSubcommandRouting:
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
+            (
+                ["--disable-smart-routing"],
+                {"SMART_ROUTER_CONFIG_VERSION": smart_routing_config.DEFAULT_ENABLED_VERSION},
+                None,
+                set(),
+            ),
         ],
         ids=[
             "managed-default",
@@ -1461,6 +1467,7 @@ class TestSubcommandRouting:
             "claude-only-version",
             "enable-flag",
             "disable-flag",
+            "disable-after-preset",
         ],
     )
     def test_managed_smart_routing_overrides_env_vars_but_not_the_flag_or_a_version(
@@ -10070,31 +10077,27 @@ class TestConfigureScopeFlags:
         configured, configure_workspace = self._configure([scope] if scope else [])
         assert configured.exit_code == 0, configured.output
         configure_workspace.assert_called_once()
-        assert managed_files.config_scope() == ("user" if scope == "--user" else "global")
+        expected = "user" if scope == "--user" else "global"
+        assert managed_files.config_scope() == expected
         monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-        observed = []
 
-        def capture(*_args, **_kwargs):
+        def check_launch(*_args, **_kwargs):
+            assert managed_files.config_scope() == cli_mod.load_config_scope() == expected
             revision = smart_routing_config.selected_version()
             if tool == "claude":
-                observed.append(
-                    (
-                        orchestrator.claude_agent_description(revision),
-                        os.environ.get("CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"),
-                    )
-                )
+                description = orchestrator.claude_agent_description(revision)
+                assert description == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
+                assert os.environ["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
             else:
-                observed.append(orchestrator.active_context("codex", revision=revision))
+                context = orchestrator.active_context("codex", revision=revision)
+                assert context and "Full workflow: " in context
+                assert orchestrator.CODEX_COMPACT_WORKFLOW in context
 
-        with patch("ucode.cli._launch_tool", side_effect=capture):
+        with _launch_policy_patches(None) as calls:
+            calls["launch"].side_effect = check_launch
             result = runner.invoke(app, [tool, "--enable-smart-routing"])
-        assert result.exit_code == 0, result.output
-        if tool == "claude":
-            assert observed == [(orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION, "1")]
-        else:
-            assert len(observed) == 1
-            assert "Full workflow: " in observed[0]
-            assert orchestrator.CODEX_COMPACT_WORKFLOW in observed[0]
+        assert result.exit_code == 0, (result.output, result.exception)
+        calls["launch"].assert_called_once()
 
     def test_default_is_global_and_not_persisted(self):
         result, _ = self._configure()
