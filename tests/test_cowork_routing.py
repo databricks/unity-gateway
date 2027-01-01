@@ -2678,14 +2678,84 @@ def test_unified_smart_router_picker_aborts_when_the_workspace_changes(
 
 
 def test_unified_smart_router_disable_all_is_a_noop_without_cowork(cowork_cli, monkeypatch):
-    runner, _, _ = cowork_cli
+    runner, root, _ = cowork_cli
     saved = state.load_state()
     saved.pop("profile", None)
     state.save_state(saved)
-    monkeypatch.setattr(cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected"))
-    result = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
+    before = state.load_state()
+    assert before[cowork_routing.ENABLED_STATE_KEY] is False
+    with monkeypatch.context() as untouched:
+        untouched.setattr(cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected"))
+        result = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
     assert result.exit_code == 0, result.output
+    assert "already off" in result.output
     assert "profile" not in result.output
+    assert state.load_state() == before
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    # Naming Cowork still asks for setup: only --all treats nothing-to-disable as a no-op.
+    named = runner.invoke(cli.app, ["smart-router", "disable", "--agents", "cowork"])
+    assert named.exit_code == 1, named.output
+    assert "profile" in named.output
+
+
+def test_unified_smart_router_empty_picker_says_nothing_changed(cowork_cli, monkeypatch):
+    from ucode.smart_routing import controls
+
+    runner, _, _ = cowork_cli
+    saved = state.load_state()
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *a, **kw: [])
+    monkeypatch.setattr(cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected"))
+    result = runner.invoke(cli.app, ["smart-router", "enable"])
+    assert result.exit_code == 0, result.output
+    assert "Nothing changed" in result.output
+    assert state.load_state() == saved
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["kept", "unchecked"])
+def test_unified_smart_router_picker_managed_default_cowork(cowork_cli, monkeypatch, keep):
+    from ucode.smart_routing import controls
+
+    runner, root, _ = cowork_cli
+    saved = state.load_state()
+    saved.pop(cowork_routing.ENABLED_STATE_KEY)
+    state.save_state(saved)
+    managed_config.save_managed_state(
+        WORKSPACE,
+        {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CLAUDE_CODE",
+                    "config": {"smart_routing": {"enabled": True}},
+                }
+            ]
+        },
+    )
+    assert (
+        "Cowork: on (managed default)" in runner.invoke(cli.app, ["smart-router", "status"]).output
+    )
+    assert cowork.configure_cowork(state.load_state(), [])
+    shown = {}
+
+    def pick(prompt, options, preselected=None):
+        shown["preselected"] = preselected
+        return ["cowork"] if keep else []
+
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", pick)
+    result = runner.invoke(cli.app, ["smart-router"])
+    assert result.exit_code == 0, result.output
+    assert shown["preselected"] == {"cowork"}
+    assert "Unchecking it saves an override" in result.output
+    after = state.load_state()
+    if keep:
+        # Keeping the managed default checked saves no preference.
+        assert cowork_routing.ENABLED_STATE_KEY not in after
+    else:
+        assert after[cowork_routing.ENABLED_STATE_KEY] is False
+        assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+        status = runner.invoke(cli.app, ["smart-router", "status"])
+        assert "Cowork: off (preference)" in status.output
 
 
 def test_smart_router_noninteractive_help():

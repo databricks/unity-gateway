@@ -135,6 +135,12 @@ def change(*, enabled: bool, agents: str | None, all_agents: bool) -> None:
         names = _select(f"Select agents to {'enable' if enabled else 'disable'}:")
         if names is None:
             return
+        if not names:
+            typer.echo("No agents selected. Nothing changed.")
+            return
+    if not names:
+        typer.echo("Smart Router is already off. Nothing changed.")
+        return
     _apply(names, enabled, shown=shown)
 
 
