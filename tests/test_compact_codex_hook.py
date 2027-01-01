@@ -59,8 +59,8 @@ WORKFLOW_FACTS = (
 
 
 def _execution_contract(workflow):
-    section = workflow.partition("<!-- EXECUTION_CONTRACT_BEGIN -->")[2]
-    return section.partition("<!-- EXECUTION_CONTRACT_END -->")[0].strip()
+    section = workflow.partition(orchestrator.EXECUTION_CONTRACT_BEGIN)[2]
+    return section.partition(orchestrator.EXECUTION_CONTRACT_END)[0].strip()
 
 
 def _run_hook(monkeypatch, tmp_path, revision, *, delegate):

@@ -537,6 +537,8 @@ def sync_hooks(doc: dict, *, agent: str, launch: dict | None = None) -> None:
 
 _OWNER_CONTRACT_BEGIN = "<!-- DELEGATED_OWNER_CONTRACT_BEGIN -->"
 _OWNER_CONTRACT_END = "<!-- DELEGATED_OWNER_CONTRACT_END -->"
+EXECUTION_CONTRACT_BEGIN = "<!-- EXECUTION_CONTRACT_BEGIN -->"
+EXECUTION_CONTRACT_END = "<!-- EXECUTION_CONTRACT_END -->"
 
 
 def bound_owner_contract(binding: Mapping[str, Any]) -> str | None:
@@ -721,8 +723,7 @@ def active_context(
         if appendix:
             contract = workflow.split(_OWNER_CONTRACT_BEGIN, 1)[1].split(_OWNER_CONTRACT_END, 1)[0]
             contract = f"\n\n{_OWNER_CONTRACT_BEGIN}{contract}{_OWNER_CONTRACT_END}"
-        after_begin = workflow.partition("<!-- EXECUTION_CONTRACT_BEGIN -->")[2]
-        execution, end, _ = after_begin.partition("<!-- EXECUTION_CONTRACT_END -->")
+        full_workflow = workflow
         workflow = CODEX_COMPACT_WORKFLOW + contract
     elif agent == AGENT_CODEX:
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
@@ -759,6 +760,8 @@ def active_context(
             "dispatch-first. If absent, require evidence, validation and gaps. Pass it and any "
             "marked owner contract in each brief."
         )
+        after_begin = full_workflow.partition(EXECUTION_CONTRACT_BEGIN)[2]
+        execution, end, _ = after_begin.partition(EXECUTION_CONTRACT_END)
         delivery = read_execution
         if end and execution.strip():
             delivery = f"Include this and any marked owner contract in each brief. Execution contract:\n{execution.strip()}"

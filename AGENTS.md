@@ -219,6 +219,8 @@ An unset or empty selector preserves legacy environment-flag behavior.
 A valid nonempty selector overrides every conflicting legacy value in that registry.
 Do not use `setdefault` or preserve inherited values for version-owned parameters.
 Resolve and materialize valid selectors at the CLI boundary before argument parsing or callbacks.
+The three retired compact names in `_REVISION_ALIASES` remain known selectors. They resolve to
+v3 even on plain launches so existing pins keep working. See "Adding a config type or revision".
 Unknown selectors are a no-op: do not apply a preset, mutate the inherited environment, or raise
 an error. Existing legacy flags and explicit launch/session controls retain their behavior.
 Restore the inherited environment on every exit.

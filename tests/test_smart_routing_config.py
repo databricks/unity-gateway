@@ -234,7 +234,15 @@ _HIDDEN_MODEL_DETAIL_AGENTS = {
 
 
 @pytest.mark.parametrize(
-    "selector", [None, "", "   ", "unsupported_version", " unsupported_version "]
+    "selector",
+    [
+        None,
+        "",
+        "   ",
+        "unsupported_version",
+        " unsupported_version ",
+        "subagent_orch_v0_router_policies_v3_compact_root_v99",
+    ],
 )
 def test_absent_or_unknown_selector_is_a_no_op(selector):
     applied = {
