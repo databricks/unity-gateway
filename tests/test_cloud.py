@@ -32,7 +32,11 @@ from typer.testing import CliRunner
 
 from ucode import cloud, cloud_compat, cloud_probe, cloud_remote, cloud_saved, cloud_version, ui
 from ucode import managed_config as managed_config_mod
-from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
+from ucode.constants import (
+    AI_GATEWAY_REQUEST_TAGS_ENV_VAR,
+    AI_GATEWAY_REQUEST_TAGS_HEADER,
+    UG_FORCE_AGENT_CONFIG_ENV_VAR,
+)
 from ucode.managed_files import OS
 
 SSH = "/usr/bin/ssh"
@@ -990,6 +994,9 @@ def test_resume_reattaches_without_starting_another_agent(fake, monkeypatch, age
     assert fake.find_names == []  # Onboarding can still be waiting for input.
     assert fake.created_names == fake.deleted == []
     assert terminal in resumed and terminal in started
+    # The live process keeps its original tags. Attach must not launch a new tagged process.
+    assert AI_GATEWAY_REQUEST_TAGS_ENV_VAR in started
+    assert AI_GATEWAY_REQUEST_TAGS_ENV_VAR not in resumed
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -1004,6 +1011,8 @@ def test_resume_after_normal_exit_uses_the_saved_conversation(fake, monkeypatch,
     assert result.exit_code == 0, result.output
     expected = f"--resume {session}" if agent == "claude" else "resume --last"
     assert expected in fake.session_argv[-1]
+    assert AI_GATEWAY_REQUEST_TAGS_ENV_VAR in fake.session_argv[-1]
+    assert '"sandbox_id":"existing"' in fake.session_argv[-1]
     assert "attach-session" not in fake.session_argv[-1]
 
 
@@ -4292,6 +4301,117 @@ def test_failed_remote_auth_repair_does_not_proceed(fake):
 # Remote startup: modern probe, quiet mode, compatibility path, and version skew.
 
 
+@_POSIX_ONLY
+@pytest.mark.parametrize(("agent", "flag"), [("claude", "-p"), ("codex", "exec")])
+@pytest.mark.parametrize("existing", [False, True])
+def test_cloud_gateway_request_tags(fake, monkeypatch, tmp_path, agent, flag, existing):
+    """Run the SSH command in an isolated shell, then inspect the agent's gateway headers."""
+    from ucode.agents import claude, codex
+    from ucode.ug_headers import ug_headers
+
+    interactive(monkeypatch, False)
+    monkeypatch.setenv(AI_GATEWAY_REQUEST_TAGS_ENV_VAR, '{"team":"local-only"}')
+    executable = tmp_path / "ug"
+    executable.write_text("#!/bin/sh\nprintenv AI_GATEWAY_REQUEST_TAGS\n")
+    executable.chmod(0o755)
+    fake.probe.update(executable=str(executable), python_executable=sys.executable)
+    monkeypatch.delenv("UG_CLOUD_LAUNCH_SOURCE", raising=False)
+    options = ["--id", "existing"] if existing else []
+    if existing:
+        monkeypatch.setenv("UG_CLOUD_LAUNCH_SOURCE", "ci")
+        row = _persistent(stopped=False)
+        row["spec"]["environment"] = {"image_uri": "private.team.project:v1"}
+        fake.rows = [_running("other"), row]
+    result = invoke(
+        "--profile", "test", "--directory", str(tmp_path), *options, agent, flag, "hello"
+    )
+    assert result.exit_code == 0, result.output
+    command = fake.child_commands[0]
+    assert "local-only" not in command
+    env = {"HOME": str(tmp_path), "PATH": os.defpath}
+    assert "private.team.project" not in command
+    expected = {
+        "ug_execution": "sandbox",
+        "sandbox_id": "existing" if existing else "test-sbx",
+        "sandbox_provider": "databricks",
+        "launch_source": "ci" if existing else "ug_cli",
+        "sandbox_image_type": "custom" if existing else "default",
+        "sandbox_persistence": "persistent" if existing else "ephemeral",
+    }
+    if existing:
+        expected["team"] = "R&D's $(echo example)"
+        env[AI_GATEWAY_REQUEST_TAGS_ENV_VAR] = json.dumps(
+            {
+                "team": expected["team"],
+                "ug_execution": "local",
+                "sandbox_id": "stale",
+                "sandbox_persistence": "ephemeral",
+            }
+        )
+    tags = subprocess.run(
+        shlex.split(command), env=env, capture_output=True, check=True, text=True, timeout=30
+    ).stdout.strip()
+    assert os.environ[AI_GATEWAY_REQUEST_TAGS_ENV_VAR] == '{"team":"local-only"}'
+    monkeypatch.setenv(AI_GATEWAY_REQUEST_TAGS_ENV_VAR, tags)
+    if agent == "claude":
+        overlay, _ = claude.render_overlay(WORKSPACE, "s4")
+        headers = ug_headers(overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"])
+    else:
+        overlay = codex.render_overlay(WORKSPACE)
+        headers = overlay["model_providers"]["Databricks"]["http_headers"]
+    assert json.loads(headers[AI_GATEWAY_REQUEST_TAGS_HEADER]) == expected
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("bad_tags", ["not-json", "[]", '{"nested":{}}'])
+def test_invalid_image_tags_do_not_block_cloud_attribution(tmp_path, bad_tags):
+    command = cloud.remote_command(
+        cloud.Target(WORKSPACE, None, None, str(tmp_path)),
+        ["printenv", AI_GATEWAY_REQUEST_TAGS_ENV_VAR],
+        prelude=cloud._request_tags_prelude("test-sbx", sys.executable, None),
+    )
+    result = subprocess.run(
+        shlex.split(command),
+        env={"HOME": str(tmp_path), "PATH": os.defpath, AI_GATEWAY_REQUEST_TAGS_ENV_VAR: bad_tags},
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=30,
+    )
+    assert json.loads(result.stdout) == cloud._sandbox_request_tags("test-sbx", None)
+    assert bad_tags not in result.stderr
+
+
+def test_headless_tags_are_best_effort_when_metadata_is_unavailable(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setenv("UG_CLOUD_LAUNCH_SOURCE", "untrusted-value")
+
+    def unavailable():
+        raise subprocess.TimeoutExpired("databricks", 5)
+
+    fake.on_list = unavailable
+    result = invoke("--profile", "test", "--id", "existing", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    command = fake.child_commands[0]
+    assert '"sandbox_image_type":"unknown"' in command
+    assert '"sandbox_persistence":"unknown"' in command
+    assert '"launch_source":"ug_cli"' in command
+    assert "untrusted-value" not in command
+    assert not fake.started and not fake.deleted
+
+
+def test_interactive_tags_use_existing_storage_and_default_image(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.rows = [_persistent(stopped=False)]
+    monkeypatch.setenv("UG_CLOUD_LAUNCH_SOURCE", "omnigent")
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 0, result.output
+    command = fake.session_argv[-1]
+    assert '"sandbox_image_type":"default"' in command
+    assert '"sandbox_persistence":"persistent"' in command
+    assert '"launch_source":"omnigent"' in command
+
+
 def test_modern_sandbox_starts_with_quiet_startup_and_absolute_ug(fake, monkeypatch):
     interactive(monkeypatch)
     invoke("--profile", "test", "claude")
@@ -4315,6 +4435,7 @@ def test_headless_stdout_holds_only_the_agent_output(fake, monkeypatch, capsys):
     # repair's captured ug configure output never reach it.
     assert out == ""
     assert "predates ug cloud-probe" in err
+    assert AI_GATEWAY_REQUEST_TAGS_ENV_VAR in fake.child_commands[0]
     assert "Deleted Sandbox test-sbx" in err
     assert fake.configure_commands
 
@@ -6577,6 +6698,7 @@ def test_refused_persistence_retries_once_as_ephemeral_with_a_visible_warning(fa
     result = invoke("--profile", "test", "claude")
     assert result.exit_code == 0, result.output
     assert fake.created_persistence == [True, False]
+    assert '"sandbox_persistence":"ephemeral"' in fake.session_argv[-1]
     assert fake.created_names[0] == fake.created_names[1]
     message = plain(result.stderr)
     assert "doesn't allow persistent Sandbox storage" in message
