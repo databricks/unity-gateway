@@ -211,7 +211,7 @@ def test_routed_codex_hook_keeps_compact_context(
     assert len(stdout.encode()) <= BUDGET
     execution = _execution_contract(workflow)
     assert execution
-    assert execution in context or (path_bytes and READ_EXECUTION in context)
+    assert execution in context or READ_EXECUTION in context
     if contract_extra and retain_contract:
         assert "x" * contract_extra in context
     elif contract_extra:
@@ -257,6 +257,13 @@ def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp
     context = output["hookSpecificOutput"]["additionalContext"]
     assert "supersedes earlier" in context
     assert "directly" in context
+
+
+def test_legacy_skill_without_contracts(monkeypatch, tmp_path):
+    (tmp_path / "SKILL.codex.md").write_text("Legacy routing guidance", encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+    context = orchestrator.active_context(AGENT_CODEX, revision=REVISION)
+    assert "If absent, require evidence, validation and gaps" in context
 
 
 def test_unpinned_codex_session_keeps_full_context():

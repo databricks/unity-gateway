@@ -716,7 +716,15 @@ def active_context(
     # Codex's context; a Claude root on a delegating turn gets the same rules condensed
     # in the routing hook's delegate instruction, PROMPT_DELEGATE_CONTEXT.
     compact_codex = agent == AGENT_CODEX and revision == SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
-    if agent == AGENT_CODEX and not compact_codex:
+    if compact_codex:
+        contract = ""
+        if appendix:
+            contract = workflow.split(_OWNER_CONTRACT_BEGIN, 1)[1].split(_OWNER_CONTRACT_END, 1)[0]
+            contract = f"\n\n{_OWNER_CONTRACT_BEGIN}{contract}{_OWNER_CONTRACT_END}"
+        after_begin = workflow.partition("<!-- EXECUTION_CONTRACT_BEGIN -->")[2]
+        execution, end, _ = after_begin.partition("<!-- EXECUTION_CONTRACT_END -->")
+        workflow = CODEX_COMPACT_WORKFLOW + contract
+    elif agent == AGENT_CODEX:
         for text in (THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE):
             workflow = f"{workflow}\n\n{text}"
     description = f"{claude_agent_description(revision)}\n\n" if agent == AGENT_CLAUDE else ""
@@ -743,43 +751,31 @@ def active_context(
         f'{sources} delegation instructions take precedence, including "don\'t use subagents".\n'
         f"{note}{location}{description}"
     )
+    context = f"{header}{workflow}"
     if compact_codex:
         pointer = f"\n\nFull workflow: {entrypoint}"
         read_execution = (
-            "Read the execution contract in Full workflow before delegating. This overrides "
-            "dispatch-first. Include it and any marked owner contract in each child brief."
+            "Read the execution contract in Full workflow before delegating, overriding "
+            "dispatch-first. If absent, require evidence, validation and gaps. Pass it and any "
+            "marked owner contract in each brief."
         )
-        owner = ""
-        if appendix:
-            owner = workflow.split(_OWNER_CONTRACT_BEGIN, 1)[1].split(_OWNER_CONTRACT_END, 1)[0]
-            owner = f"\n\n{_OWNER_CONTRACT_BEGIN}{owner}{_OWNER_CONTRACT_END}"
-        after_begin = workflow.partition("<!-- EXECUTION_CONTRACT_BEGIN -->")[2]
-        execution, end, _ = after_begin.partition("<!-- EXECUTION_CONTRACT_END -->")
         delivery = read_execution
         if end and execution.strip():
-            delivery = (
-                "Include any marked owner contract and this execution contract in every child brief:"
-                f"\n{execution.strip()}"
-            )
-        short = CODEX_PATH_BUDGET_WORKFLOW + owner
-        for rules, instructions in (
-            (CODEX_COMPACT_WORKFLOW + owner, delivery),
-            (short, delivery),
-            (short, read_execution),
-        ):
-            candidate = f"{header}{rules}\n\n{instructions}{pointer}"
+            delivery = f"Include this and any marked owner contract in each brief. Execution contract:\n{execution.strip()}"
+        short = f"{header}{CODEX_PATH_BUDGET_WORKFLOW}{contract}"
+        for prefix, text in ((context, delivery), (short, delivery), (short, read_execution)):
+            candidate = f"{prefix}\n\n{text}{pointer}"
             if _fits_codex_hook_context(candidate, delegate_instruction):
                 return candidate
-        if owner:
-            candidate = (
-                f"{header}{CODEX_PATH_BUDGET_WORKFLOW}\n\n{read_execution} "
-                f"Also read the owner contract before delegating.{pointer}"
-            )
+        if appendix:
+            instruction = f"{read_execution} Also read the owner contract before delegating."
+            candidate = f"{header}{CODEX_PATH_BUDGET_WORKFLOW}\n\n{instruction}{pointer}"
             if _fits_codex_hook_context(candidate, delegate_instruction):
                 return candidate
         return None
-    context = f"{header}{workflow}"
-    return f"{context}\n\n{appendix}" if appendix else context
+    if appendix:
+        context = f"{context}\n\n{appendix}"
+    return context
 
 
 def _claude_config_dir() -> Path:

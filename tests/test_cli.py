@@ -1018,14 +1018,8 @@ class TestSubcommandRouting:
         with patch("ucode.cli._launch_tool", side_effect=capture):
             result = runner.invoke(app, [tool])
         assert result.exit_code == 0, result.output
-        assert observed == [
-            (
-                smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3,
-                _version_routing_env(
-                    smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3, tool
-                ),
-            )
-        ]
+        v3 = smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
+        assert observed == [(v3, _version_routing_env(v3, tool))]
 
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize(
