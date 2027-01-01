@@ -17,9 +17,9 @@ def test_ug_codex_desktop_personal_opt_in_trusts_only_ug_hook(live_session, work
     then `off`.
 
     Expected: after `on`, the pinned Codex app-server (queried directly, not through ug) lists
-    exactly one ug routing hook, trusted at the hash Codex computed for it, and `config.toml`
-    gains only that trust record. The user's trusted hook keeps its record and stays trusted;
-    the unreviewed hook stays untrusted. After `off`, the ug hook and its record are gone and the
+    ug's spawn and usage hooks, trusted at the hashes Codex computed for them, and `config.toml`
+    gains only those trust records. The user's trusted hook keeps its record and stays trusted;
+    the unreviewed hook stays untrusted. After `off`, ug's hooks and their records are gone and the
     user's hook entries and trust record are unchanged. Desktop launch and routed children are
     covered by the macOS and Windows desktop journeys. A user hook added after ug's is not
     covered (see tests/README.md).

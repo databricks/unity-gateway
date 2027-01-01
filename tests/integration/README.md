@@ -2,7 +2,7 @@
 
 The macOS and Windows Codex Desktop jobs include a routing-enabled configure journey. Each must
 complete a real child task, correlate the child's model with the router decision, and confirm the
-parent completed on its configured model. Component and CLI-hook tests cover disabled routing,
+parent completed on its configured model, then require a priced `$smart-router usage` report. Component and CLI-hook tests cover disabled routing,
 explicit child models, and router failure. Live Desktop coverage does not test those bypass cases,
 legacy hook migration, or manual opt-in with a missing legacy catalog. Component tests cover
 legacy and interpreter hook migration, wildcard catalog filtering and uncatalogued source resolution,
@@ -10,7 +10,7 @@ catalog model IDs, the missing catalog and fallback validation. Wildcard Desktop
 been tested live.
 
 The same routing jobs run a personal opt-in journey: the workspace leaves routing off,
-`ug chatgpt-desktop-smart-routing on` must trust only ug's hook in the pinned Codex's own
+`ug chatgpt-desktop-smart-routing on` must trust only ug's hooks in the pinned Codex's own
 `hooks/list`, a Desktop launched afterwards must route a child, and `off` must leave the user's
 hooks and trust record unchanged. `test_ug_codex_desktop_personal_hook_trust.py` checks the same
 trust contract without Desktop in the Linux managed-smart lane.

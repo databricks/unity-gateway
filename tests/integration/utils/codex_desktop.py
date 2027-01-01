@@ -2,12 +2,13 @@
 
 import itertools
 import json
+import re
 import time
 import tomllib
 from pathlib import Path
 
 from .agents.codex import completed_task_models
-from .evidence import agent_sessions, is_child_session
+from .evidence import agent_sessions, assistant_answers, is_child_session
 
 MCP_SERVICE = "system.ai.web_search"
 MCP_SERVER = "system-ai-web_search"
@@ -180,6 +181,79 @@ def wait_for_submitted_prompt(session, prompt: str, timeout: float = 60) -> None
         time.sleep(1)
 
 
+def usage_checkpoint(session, task_value: str) -> tuple[dict[str, int], set[str]]:
+    sessions = agent_sessions(session, "codex")
+    parents, children = set(), set()
+    for path, records in sessions.items():
+        target = children if is_child_session("codex", path, records) else parents
+        target.update(completed_task_models(records, task_value))
+    assert parents and children, "The routed task needs completed parent and child models"
+    return {path: len(records) for path, records in sessions.items()}, parents | children
+
+
+def wait_for_priced_usage(
+    session, app, checkpoint: dict[str, int], models: set[str], role: str
+) -> None:
+    """Require the hook report, its completed answer, and its visible Desktop rendering."""
+    deadline = time.monotonic() + 300
+    prefix = "The user requested Smart Router usage."
+    while True:
+        sessions = agent_sessions(session, "codex")
+        for path, records in sessions.items():
+            if is_child_session("codex", path, records):
+                continue
+            new = records[checkpoint.get(path, 0) :]
+            contexts = [
+                part["text"]
+                for row in new
+                if row.get("type") == "response_item"
+                and (payload := row.get("payload", {})).get("type") == "message"
+                and payload.get("role") == "developer"
+                for part in payload.get("content", [])
+                if isinstance(part.get("text"), str) and part["text"].startswith(prefix)
+            ]
+            answers = assistant_answers("codex", new)
+            if contexts and answers:
+                report = contexts[-1].split("\n\n", 1)[1]
+                assert [line.rstrip() for line in answers[-1].strip().splitlines()] == [
+                    "```text",
+                    *[line.rstrip() for line in report.splitlines()],
+                    "```",
+                ]
+                for label in ("Actual estimated cost", "Baseline estimated cost"):
+                    assert re.search(rf"{label}:\s+<?\$[\d,]+\.\d{{4,6}}", report), report
+                assert re.search(
+                    r"Est\. (?:saved|extra cost): <?\$[\d,]+\.\d{2} \(\d+%\)", report
+                ), report
+                assert "Requests (newest last)" in report and "Usage by model" in report
+                assert all(
+                    model.removeprefix("system.ai.") in report.split("Usage by model", 1)[1]
+                    for model in models
+                ), report
+                assert not re.search(
+                    r"unavailable|not\s+available|no completed requests|undercount|may be missing|omitted",
+                    report,
+                    re.I,
+                ), report
+                tree = app.read_tree()
+                start = next(
+                    (i for i, row in enumerate(tree) if "Conversation" in row[1:]), len(tree)
+                )
+                if any(
+                    row[0] == role and any("Actual estimated cost:" in label for label in row[1:])
+                    for row in tree[start:]
+                ):
+                    session.record(
+                        "smart-router-usage.json", {"report": report, "models": sorted(models)}
+                    )
+                    return
+        if time.monotonic() >= deadline:
+            session.record("agent-sessions.json", sessions)
+            session.record("chatgpt-tree.json", {"tree": app.read_tree()})
+            raise AssertionError("Desktop did not complete the priced Smart Router usage report")
+        time.sleep(1)
+
+
 def write_search_skill(home: Path, query: str, marker: str) -> Path:
     """An ordinary user skill, not generated ug state or a substitute MCP server."""
     # CODEX_HOME is explicit in the isolated session, including on native Windows.
@@ -293,19 +367,19 @@ def write_trusted_user_hooks(session) -> dict:
 
 
 def assert_only_ug_hook_newly_trusted(session, user_trust: dict) -> None:
-    """Codex lists one trusted ug routing hook, and only its record joined the user's."""
+    """Codex trusts both UG handlers without changing the user's decisions."""
     hooks = native_user_hooks(session)
     ug_hooks = [hook for command, hook in hooks.items() if DESKTOP_ROUTING_MODULE in command]
-    assert len(ug_hooks) == 1, hooks
-    [ug_hook] = ug_hooks
-    assert (ug_hook["matcher"], ug_hook["trustStatus"]) == (UG_SPAWN_HOOK_MATCHER, "trusted"), (
-        ug_hook
-    )
+    assert len(ug_hooks) == 2, hooks
+    assert {(hook["eventName"], hook["matcher"], hook["trustStatus"]) for hook in ug_hooks} == {
+        ("preToolUse", UG_SPAWN_HOOK_MATCHER, "trusted"),
+        ("userPromptSubmit", None, "trusted"),
+    }
     assert hooks["echo trusted"]["trustStatus"] == "trusted", hooks
     assert hooks["echo unknown"]["trustStatus"] == "untrusted", hooks
     assert hook_trust_records(session) == {
         **user_trust,
-        ug_hook["key"]: {"trusted_hash": ug_hook["currentHash"]},
+        **{hook["key"]: {"trusted_hash": hook["currentHash"]} for hook in ug_hooks},
     }
 
 

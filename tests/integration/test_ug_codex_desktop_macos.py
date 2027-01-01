@@ -12,6 +12,8 @@ from utils.codex_desktop import (
     assert_only_ug_hook_newly_trusted,
     assert_user_hooks_unchanged_without_ug,
     configure_databricks_token_profile,
+    usage_checkpoint,
+    wait_for_priced_usage,
     wait_for_skill_answer,
     wait_for_submitted_prompt,
     write_search_skill,
@@ -186,7 +188,8 @@ def test_ug_codex_desktop_macos_routes_a_completed_subagent(live_session, worksp
 
     Expected: the registered Desktop hook records a real router decision, a native child completes
     the tagged calculation on that selected model, and the parent completes on its configured
-    model. The Codex UI is driven through visible onboarding controls and real keystrokes. Disabled
+    model. A follow-up usage command displays the hook's priced report for both models. The Codex
+    UI is driven through visible onboarding controls and real keystrokes. Disabled
     routing and explicit child-model choices are covered by component and CLI hook tests.
     """
     session = live_session
@@ -213,6 +216,12 @@ def test_ug_codex_desktop_macos_routes_a_completed_subagent(live_session, worksp
         while not completed_task_models(session, "codex", task.value):
             assert time.monotonic() < deadline, "The parent never recorded the completed turn"
             time.sleep(1)
+        task.assert_completed(session, "codex", child=True)
+        checkpoint, models = usage_checkpoint(session, task.value)
+        type_prompt(app, "$smart-router usage")
+        app.click("AXButton", "Send")
+        wait_for_submitted_prompt(session, "$smart-router usage")
+        wait_for_priced_usage(session, app, checkpoint, models, "AXStaticText")
 
     task.assert_completed(session, "codex", child=True)
     assert_subagent_routed(session, "codex", task)
@@ -227,7 +236,7 @@ def test_ug_codex_desktop_macos_personal_opt_in_routes_a_completed_subagent(
     Codex hook configures Codex, runs `ug chatgpt-desktop-smart-routing on`, starts Desktop and
     delegates a calculation, then quits Desktop and runs `off`.
 
-    Expected: `on` leaves exactly one newly trusted hook, ug's, in the pinned Codex's own listing.
+    Expected: `on` trusts only ug's spawn and usage hooks in the pinned Codex's own listing.
     The Desktop session started after `on` records a real router decision, a native child
     completes the tagged calculation on that selected model, and the parent completes on the
     workspace default. After `off`, ug's hook and trust record are gone and the user's hooks and
