@@ -100,6 +100,8 @@ runs:
           claude) args=(--claude-version "$CLAUDE_VERSION") ;;
           codex) args=(--codex-version "$CODEX_VERSION") ;;
           opencode) args=(--opencode-version "$OPENCODE_VERSION") ;;
+          kilo) args=(--kilo-version "$KILO_VERSION") ;;
+          pi) args=(--pi-version "$PI_VERSION") ;;
           copilot) args=(--copilot-version "$COPILOT_VERSION") ;;
           antigravity) args=(--antigravity-build "$ANTIGRAVITY_BUILD") ;;
           vscode) args=(--copilot-version "$COPILOT_VERSION" --vscode-version "$VSCODE_VERSION") ;;

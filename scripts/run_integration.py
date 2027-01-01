@@ -45,6 +45,8 @@ AGENT_PACKAGES = {
     "claude": "@anthropic-ai/claude-code",
     "codex": "@openai/codex",
     "opencode": "opencode-ai",
+    "kilo": "@kilocode/cli",
+    "pi": "@earendil-works/pi-coding-agent",
     "copilot": "@github/copilot",
 }
 # Agents not published on npm: installed from a pinned native build (see install_native_agent).
@@ -847,6 +849,8 @@ def arguments(
     parser.add_argument("--claude-version", type=exact_npm_version)
     parser.add_argument("--codex-version", type=exact_npm_version)
     parser.add_argument("--opencode-version", type=exact_npm_version)
+    parser.add_argument("--kilo-version", type=exact_npm_version)
+    parser.add_argument("--pi-version", type=exact_npm_version)
     parser.add_argument("--copilot-version", type=exact_npm_version)
     parser.add_argument(
         "--antigravity-build",
@@ -1138,12 +1142,14 @@ def arguments(
         args.claude_version
         or args.codex_version
         or args.opencode_version
+        or args.kilo_version
+        or args.pi_version
         or args.copilot_version
         or args.antigravity_build
     ):
         parser.error(
-            "Select --claude-version, --codex-version, --opencode-version, --copilot-version "
-            "and/or --antigravity-build explicitly."
+            "Select --claude-version, --codex-version, --opencode-version, --kilo-version, "
+            "--pi-version, --copilot-version and/or --antigravity-build explicitly."
         )
     # The release archive names the version before its build id.
     args.antigravity_version = (
