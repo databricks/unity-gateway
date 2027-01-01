@@ -159,6 +159,29 @@ def _extract_response_text(payload: dict[str, Any]) -> str:
     return "\n".join(parts).strip()
 
 
+def _search_tool_dropped(payload: dict[str, Any]) -> str | None:
+    """Why the answer can't count as a search, when the gateway dropped the search tool.
+
+    The Responses API echoes the tools it ran. For a model that can't search, AI Gateway
+    drops `web_search`, answers from the model's memory and echoes `tools: []`. A payload
+    that doesn't echo its tools is left alone.
+    """
+    tools = payload.get("tools")
+    if not isinstance(tools, list):
+        return None
+    for tool in tools:
+        if isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_search"):
+            return None
+    model = payload.get("model") or os.environ.get("UCODE_WEB_SEARCH_MODEL", "").strip()
+    return (
+        f"Web search did not run: the model {model or '(unknown)'} can't search the web, "
+        "so its answer would come from memory. Run `ug configure "
+        "--enable-server-side-web-search` to use the gateway's server-side web search, or "
+        "ask a workspace admin to enable a model that can search, such as "
+        "system.ai.gpt-5-mini, then run `ug configure` again."
+    )
+
+
 def _call_responses_api(query: str) -> dict[str, Any]:
     """POST to the Databricks Codex (Responses API) gateway and return the
     parsed JSON payload. Raises RuntimeError on any failure with a message
@@ -232,6 +255,9 @@ def _handle_tools_call(arguments: dict[str, Any]) -> dict[str, Any]:
     except RuntimeError as exc:
         return _tool_error(str(exc))
 
+    dropped = _search_tool_dropped(payload)
+    if dropped:
+        return _tool_error(dropped)
     text = _extract_response_text(payload)
     if not text:
         return _tool_error("Web search returned no text output.")
