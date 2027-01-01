@@ -1161,7 +1161,7 @@ existing unrouted path.
 
 Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configuration.
 Each version defines separate Claude Code and Codex flag mappings. The Replaces column
-names the predecessor a new revision succeeds; the managed default is
+names the predecessor a new revision succeeds; the managed default stays
 `subagent_orch_v0_router_policies_v3`. The Claude-only
 versions disable routing for Codex:
 
