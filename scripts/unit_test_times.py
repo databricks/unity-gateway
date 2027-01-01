@@ -6,15 +6,18 @@ Each artifact holds one shard's JUnit XML and its report from tests/conftest.py:
 owned (slow tests and file chunks) and how many tests each of its files collected. For every OS,
 every unit must be owned exactly once, every test must run in exactly one shard, the tests
 run per file must equal that file's collected count, and both OSes' shards must be present;
-anything else fails this job. A recorded file whose collected cases have grown by more than
-ten only draws a warning, because stale weights skew shard balancing without hiding a lost
-or repeated test. The output has tests/unit_test_times.json's shape.
+anything else fails this job. A file missing from the weights, or one whose collected cases
+exceed its recorded count by more than ten, only draws a warning, because stale weights skew
+shard balancing without hiding a lost or repeated test. A retried test weighs what its
+last attempt took, not every attempt: a retry is occasional, and summing would let one flaky
+run double a test's weight. The output has tests/unit_test_times.json's shape.
 """
 
 import collections
 import json
 import sys
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -27,14 +30,38 @@ def nodeid(case: ElementTree.Element) -> str:
     return "::".join([f"tests/{module}.py", *classes, case.get("name", "")])
 
 
+def last_attempt_seconds(cases: Iterable[ElementTree.Element]) -> dict[str, float]:
+    """``{nodeid: seconds}`` of each test's last attempt in one shard's JUnit cases.
+
+    pytest-rerunfailures writes every attempt as its own case, and only the last carries an
+    outcome. After a failed call, junitxml writes a teardown error as one more case holding only
+    the teardown's time, so that case adds to its attempt instead of replacing it.
+    """
+    seconds: dict[str, float] = {}
+    failed: dict[str, bool] = {}
+    for case in cases:
+        test = nodeid(case)
+        took = float(case.get("time", 0))
+        teardown = any(
+            child.tag == "error" and child.get("message", "").startswith("failed on teardown")
+            for child in case
+        )
+        seconds[test] = seconds[test] + took if teardown and failed.get(test) else took
+        failed[test] = any(child.tag == "failure" for child in case)
+    return seconds
+
+
 def stale_file_weights(recorded: dict, measured: dict) -> dict:
-    """Find recorded files whose collected cases have materially increased."""
+    """``{path: (recorded cases or None, measured cases)}`` for stale file weights.
+
+    A file is stale when it has no recorded weight, which the planner only estimates, or when
+    its cases grew by more than ten.
+    """
     stale = {}
     for path, (_, count) in measured.items():
-        if path in recorded:
-            previous = recorded[path][1]
-            if count > previous + 10:
-                stale[path] = (previous, count)
+        previous = recorded[path][1] if path in recorded else None
+        if previous is None or count > previous + 10:
+            stale[path] = (previous, count)
     return stale
 
 
@@ -52,10 +79,9 @@ def main() -> None:
         report = json.loads((artifact / "shard-report.json").read_text(encoding="utf-8"))
         units[system].update(tuple(unit) for unit in report["units"])
         collected[system].update(report["collected"])
-        # Retries within a shard count once; cases repeated across shards still fail.
-        cases = collections.Counter()
-        for case in ElementTree.parse(artifact / "junit.xml").iter("testcase"):
-            cases[nodeid(case)] += float(case.get("time", 0))
+        # Retries within a shard count once, at the last attempt's time, which is the one
+        # whose outcome stands; cases repeated across shards still fail.
+        cases = last_attempt_seconds(ElementTree.parse(artifact / "junit.xml").iter("testcase"))
         for test, seconds in cases.items():
             path = shard.file_of(test)
             ran[system][path] += 1
@@ -108,7 +134,8 @@ def main() -> None:
         for path, (previous, count) in stale_file_weights(
             shard.load_times(system)["files"], result["files"]
         ).items():
-            stale.append(f"{system}: {path}: recorded {previous} cases, measured {count}")
+            recorded = "not recorded" if previous is None else f"recorded {previous} cases"
+            stale.append(f"{system}: {path}: {recorded}, measured {count}")
     if stale:
         # Stale weights only skew shard balancing; they cannot hide a lost or repeated test,
         # which the coverage audit above already fails on. Warn instead of blocking every PR

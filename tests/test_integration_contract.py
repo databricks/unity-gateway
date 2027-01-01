@@ -1,11 +1,15 @@
 """Keep the black-box suite independent of application internals and test doubles."""
 
 import ast
+import concurrent.futures
 import functools
 import http.client
 import importlib.util
 import io
+import itertools
 import json
+import math
+import operator
 import os
 import re
 import runpy
@@ -3716,9 +3720,12 @@ def test_unit_shards_run_every_test_exactly_once():
     nodeids = [
         f"{path}::test_{index}" for path in files for index in range(100 if "_a" in path else 10)
     ]
-    for total in (1, 3, 20, 40):
-        plan = shard.plan(files, total, times)
-        assert plan == shard.plan(list(files), total, times)  # identical on every shard
+    # Files the timings lack weigh their estimate, which splits each into chunks.
+    estimates = dict.fromkeys(files[2:], 12.0)
+    for total, unrecorded in itertools.product((1, 3, 20, 40), (None, estimates)):
+        plan = shard.plan(files, total, times, unrecorded)
+        # Identical on every shard.
+        assert plan == shard.plan(list(files), total, times, unrecorded and dict(unrecorded))
         owners = [
             [
                 index
@@ -3749,7 +3756,9 @@ def test_unit_shard_loads_stay_balanced():
     for system, total in (("Linux", 24), ("Windows", 64)):
         times = shard.load_times(system)
         assert all(seconds >= shard.SLOW_SECONDS for seconds in times["slow"].values())
-        plan = shard.plan(shard.test_files(), total, times)
+        files = shard.test_files()
+        unrecorded = shard.unrecorded_seconds(files, times)
+        plan = shard.plan(files, total, times, unrecorded)
         units = sorted(unit for owned in plan for unit in owned)
         assert len(units) == len(set(units))
         weights = []
@@ -3760,9 +3769,289 @@ def test_unit_shard_loads_stay_balanced():
                     load += times["slow"][unit[1]]
                 else:
                     slow = sum(v for k, v in times["slow"].items() if shard.file_of(k) == unit[1])
-                    load += max(times["files"].get(unit[1], [1.0])[0] - slow, 0.0) / unit[3]
+                    seconds = shard.file_seconds(unit[1], times, unrecorded)
+                    load += max(seconds - slow, 0.0) / unit[3]
             weights.append(load)
         assert max(weights) - min(weights) <= max(times["slow"].values()), weights
+
+
+def test_an_unrecorded_test_file_is_weighed_by_its_tests(tmp_path):
+    """A large file missing from the weights splits across shards instead of filling one."""
+    from tests import shard
+
+    big = tmp_path / "test_big.py"
+    big.write_text(
+        "import pytest\n"
+        f"@pytest.mark.parametrize('case', {list(range(400))})\n"
+        "def test_listed(case): pass\n",
+        encoding="utf-8",
+    )
+    files = ["tests/test_recorded.py", str(big)]
+    # 0.1 seconds per recorded test.
+    times = {"files": {"tests/test_recorded.py": [10.0, 100]}, "slow": {}}
+    unrecorded = shard.unrecorded_seconds(files, times)
+    assert unrecorded == {str(big): pytest.approx(40.0)}
+    plan = shard.plan(files, 24, times, unrecorded)
+    owners = [index for index, units in enumerate(plan) for unit in units if unit[1] == str(big)]
+    assert len(owners) == math.ceil(40.0 / shard.CHUNK_SECONDS) == 10
+    assert len(set(owners)) == len(owners)
+    # Without an estimate the same file is one 1-second unit on one shard.
+    assert sum(unit[1] == str(big) for units in shard.plan(files, 24, times) for unit in units) == 1
+
+
+def test_an_unrecorded_test_file_weighs_at_least_the_default(tmp_path):
+    """A small or unparsable new file still costs its import and collection time."""
+    from tests import shard
+
+    small = tmp_path / "test_small.py"
+    small.write_text("def test_one(): pass\n", encoding="utf-8")
+    broken = tmp_path / "test_broken.py"
+    broken.write_text("def test_(:\n", encoding="utf-8")
+    files = ["tests/test_recorded.py", str(small), str(broken)]
+    times = {"files": {"tests/test_recorded.py": [10.0, 100]}, "slow": {}}
+    assert shard.unrecorded_seconds(files, times) == {
+        str(small): shard.UNKNOWN_FILE_SECONDS,
+        str(broken): shard.UNKNOWN_FILE_SECONDS,
+    }
+
+
+def test_defined_tests_counts_functions_methods_and_literal_parametrize_cases(tmp_path):
+    from tests import shard
+
+    source = tmp_path / "test_counted.py"
+    source.write_text(
+        "import unittest\n"
+        "import pytest\n"
+        "CASES = [1, 2]\n"
+        "def helper(): pass\n"
+        "def test_plain(): pass\n"
+        "async def test_async(): pass\n"
+        "@pytest.mark.parametrize('x', [1, 2, 3])\n"
+        "def test_three(x): pass\n"
+        "@pytest.mark.parametrize('x', [1, 2])\n"
+        "@pytest.mark.parametrize(argnames='y', argvalues=(1, 2))\n"
+        "def test_grid(x, y): pass\n"
+        "@pytest.mark.parametrize('x', CASES)\n"
+        "def test_named(x): pass\n"
+        "@pytest.fixture(params=['a', 'b', 'c'])\n"
+        "def platform(request): return request.param\n"
+        "def test_on_each_platform(platform): pass\n"
+        "class Legacy(unittest.TestCase):\n"
+        "    def test_legacy(self): pass\n"
+        "@pytest.mark.parametrize('z', ['a', 'b'])\n"
+        "class TestGroup:\n"
+        "    def test_one(self, z): pass\n"
+        "    def test_two(self, z):\n"
+        "        def test_inner(): pass\n"
+        "    def helper(self): pass\n"
+        "class Helper:\n"
+        "    def test_not_collected(self): pass\n"
+        "class TestWithInit:\n"
+        "    def __init__(self): pass\n"
+        "    def test_skipped(self): pass\n"
+        "class TestOptedOut:\n"
+        "    __test__ = False\n"
+        "    def test_skipped(self): pass\n"
+        "@pytest.fixture(name='shell', params=[1, 2])\n"
+        "def shell_fixture(request): return request.param\n"
+        "def test_in_each_shell(*, shell): pass\n"
+        "if True:\n"
+        "    def test_guarded(): pass\n"
+        "else:\n"
+        "    def test_guarded(): pass\n"
+        "@pytest.fixture\n"
+        "def test_data(): return 1\n"
+        "class Customized(unittest.TestCase):\n"
+        "    def __init__(self, *args): super().__init__(*args)\n"
+        "    def test_customized(self): pass\n"
+        "class TestAnnotatedOptOut:\n"
+        "    __test__: bool = False\n"
+        "    def test_skipped(self): pass\n"
+        "@pytest.mark.parametrize('platform', ['x', 'y'])\n"
+        "def test_overrides_the_fixture(platform): pass\n"
+        "@pytest.mark.parametrize('platform', ['x', 'y'])\n"
+        "class TestOverriddenByClass:\n"
+        "    def test_method(self, platform): pass\n"
+        "def test_redefined(): pass\n"
+        "def test_redefined(): pass\n"
+        "def test_defaulted(platform=None): pass\n"
+        "MORE = [*CASES, 3]\n"
+        "@pytest.mark.parametrize('x', [*CASES, *MORE])\n"
+        "def test_unpacked(x): pass\n"
+        "GROWN = [1, 2]\n"
+        "GROWN += [3]\n"
+        "@pytest.mark.parametrize('x', GROWN)\n"
+        "def test_grown(x): pass\n"
+        "def test_replaced_in_branch(): pass\n"
+        "if True:\n"
+        "    @pytest.fixture\n"
+        "    def test_replaced_in_branch(): return 1\n"
+        "class TestWithNew:\n"
+        "    def __new__(cls): return super().__new__(cls)\n"
+        "    def test_skipped(self): pass\n"
+        "EMPTY = []\n"
+        "@pytest.mark.parametrize('x', [*CASES, *EMPTY])\n"
+        "def test_with_empty(x): pass\n"
+        "@pytest.fixture(params=[1, 2, 3])\n"
+        "def mode(request): return request.param\n"
+        "@pytest.fixture\n"
+        "def mode(): return 0\n"
+        "def test_redefined_fixture(mode): pass\n"
+        "@pytest.fixture(params=[1, 2, 3])\n"
+        "def flavor(request): return request.param\n"
+        "def flavor(): return 0\n"
+        "def test_rebound_fixture(flavor): pass\n"
+        "import dataclasses\n"
+        "@dataclasses.dataclass\n"
+        "class TestGeneratedInit:\n"
+        "    def test_skipped(self): pass\n"
+        "class ParamsIgnored(unittest.TestCase):\n"
+        "    @pytest.mark.parametrize('x', [1, 2])\n"
+        "    def test_once(self, x=0): pass\n"
+        "    class TestNotCollected:\n"
+        "        def test_inner(self): pass\n"
+        "try:\n"
+        "    import tomllib\n"
+        "except ImportError:\n"
+        "    pass\n"
+        "else:\n"
+        "    def test_with_tomllib(): pass\n"
+        "def test_assigned_away(): pass\n"
+        "test_assigned_away = None\n"
+        "SQUARES = [CASES * CASES for CASES in range(2)]\n"
+        "class TestOwnCases:\n"
+        "    CASES = [1, 2, 3]\n"
+        "    @pytest.mark.parametrize('x', CASES)\n"
+        "    def test_own(self, x): pass\n"
+        "    class TestNested:\n"
+        "        @pytest.mark.parametrize('x', CASES)\n"
+        "        def test_module_cases(self, x): pass\n"
+        "CASES: list[int]\n"
+        "def test_deleted(): pass\n"
+        "del test_deleted\n",
+        encoding="utf-8",
+    )
+    # plain 1 + async 1 + three 3 + grid 4 + named 2 + fixture params 3 + TestCase 1
+    # + class 2 methods x 2 cases + renamed keyword-only fixture 2 + one if/else branch 1
+    # + try/else 1 + TestCase with __init__ 1 + parametrize overriding a params fixture 2
+    # + class parametrize overriding it 2 + a redefined test 1 + a TestCase method once 1
+    # + a defaulted argument, which no fixture fills, 1 + unpacked constants 2 + 3
+    # + an extended constant 3 + an unpacked empty constant 2 + a fixture redefined without
+    # params 1 + a fixture rebound to a plain function 1. A test assigned away counts none, and
+    # a comprehension's own CASES leaves the module's sized. A class's own CASES 3 sizes its
+    # methods, while a class nested in it sees the module's 2. A bare annotation leaves CASES
+    # sized, and a deleted test counts none.
+    assert shard.defined_tests(str(source)) == 48
+    # A byte-order mark, as some Windows editors save, still parses.
+    (tmp_path / "test_bom.py").write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
+    assert shard.defined_tests(str(tmp_path / "test_bom.py")) == 48
+    # So does a coding line for another encoding, which import honors.
+    (tmp_path / "test_latin1.py").write_bytes(
+        "# -*- coding: latin-1 -*-\n# caf\u00e9\ndef test_one(): pass\n".encode("latin-1")
+    )
+    assert shard.defined_tests(str(tmp_path / "test_latin1.py")) == 1
+    starred = tmp_path / "test_star_import.py"
+    starred.write_text(
+        "import pytest\n"
+        "@pytest.fixture(params=[1, 2, 3])\n"
+        "def digits(request): return request.param\n"
+        "from string import *\n"
+        "def test_after_it(digits): pass\n",
+        encoding="utf-8",
+    )
+    # The star import rebinds the fixture to a plain string.
+    assert shard.defined_tests(str(starred)) == 1
+    long = tmp_path / "test_long_expression.py"
+    long.write_text("TOTAL = " + " + ".join(["1"] * 9500) + "\ndef test_one(): pass\n")
+
+    def count_from_a_deep_stack():
+        frame, depth = sys._getframe(), 0
+        while frame:
+            frame, depth = frame.f_back, depth + 1
+
+        # Each level goes through a builtin, which spends the parser's recursion budget too.
+        def descend(levels):
+            if not levels:
+                return shard.defined_tests(str(long))
+            return operator.call(descend, levels - 1)
+
+        return descend((sys.getrecursionlimit() - depth - 60) // 2)
+
+    def parses_on_a_fresh_thread():
+        try:
+            ast.parse(long.read_bytes())
+        except (RecursionError, MemoryError):
+            return False
+        return True
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as fresh:
+        parsable = fresh.submit(parses_on_a_fresh_thread).result()
+    # The planning step and pytest's hook call this from stacks of different depths, so the
+    # count can't depend on how deep the caller is. How deeply the parser can nest depends on the
+    # Python build, so the count is one test where it parses at all and none where it doesn't.
+    assert shard.defined_tests(str(long)) == count_from_a_deep_stack() == int(parsable)
+    # Nesting past the parser's own stack is the same everywhere, and counts as none.
+    complex_source = tmp_path / "test_too_complex.py"
+    complex_source.write_text("x = " + "not " * 8000 + "y\ndef test_one(): pass\n")
+    assert shard.defined_tests(str(complex_source)) == 0
+    opted_out = tmp_path / "test_opted_out.py"
+    opted_out.write_text(
+        "__test__ = False\ndef test_a(): pass\nclass TestB:\n    def test_c(self): pass\n"
+    )
+    assert shard.defined_tests(str(opted_out)) == 0
+    autouse = tmp_path / "test_autouse.py"
+    autouse.write_text(
+        "import unittest\n"
+        "import pytest\n"
+        "@pytest.fixture(autouse=True, params=['a', 'b'])\n"
+        "def mode(request): return request.param\n"
+        "def test_one(): pass\n"
+        "def test_names_it(mode): pass\n"
+        "class TestGroup:\n"
+        "    def test_method(self): pass\n"
+        "@pytest.mark.parametrize('mode', ['x', 'y', 'z'])\n"
+        "def test_overrides_it(mode): pass\n"
+        "class Legacy(unittest.TestCase):\n"
+        "    def test_legacy(self): pass\n",
+        encoding="utf-8",
+    )
+    # An autouse fixture's params multiply each pytest test once, named or not, unless
+    # parametrize overrides it; a TestCase method runs once.
+    assert shard.defined_tests(str(autouse)) == 3 * 2 + 3 + 1
+    unsized = tmp_path / "test_unsized.py"
+    # Each earlier literal holds more cases than pytest collects from the whole file, so a stale
+    # length would break the upper bound.
+    stale = repr(list(range(20)))
+    unsized.write_text(
+        "import pytest\n"
+        f"REBOUND = {stale}\n"
+        "REBOUND = list(range(2))\n"
+        "@pytest.mark.parametrize('x', REBOUND)\n"
+        "def test_rebound(x): pass\n"
+        f"BRANCHED = {stale}\n"
+        "if True:\n"
+        "    BRANCHED = [1]\n"
+        "@pytest.mark.parametrize('x', BRANCHED)\n"
+        "def test_branched(x): pass\n"
+        f"IMPORTED = {stale}\n"
+        "from string import digits as IMPORTED\n"
+        "@pytest.mark.parametrize('x', IMPORTED)\n"
+        "def test_imported(x): pass\n"
+        "@pytest.mark.parametrize('x', [*range(3)])\n"
+        "def test_unpacked_call(x): pass\n"
+        f"TUPLED = {stale}\n"
+        "TUPLED, OTHER = [1], 0\n"
+        "@pytest.mark.parametrize('x', TUPLED)\n"
+        "def test_tupled(x): pass\n",
+        encoding="utf-8",
+    )
+    # A list it can't size counts as at least one case, and never as more than pytest collects
+    # (2 + 1 + 10 + 3 + 1).
+    assert 5 <= shard.defined_tests(str(unsized)) <= 17
+    with pytest.raises(OSError):
+        shard.defined_tests(str(tmp_path / "test_missing.py"))
+    (tmp_path / "test_broken.py").write_text("def test_(:\n", encoding="utf-8")
+    assert shard.defined_tests(str(tmp_path / "test_broken.py")) == 0
 
 
 @pytest.mark.parametrize("spec", ["0/4", "5/4", "x/4"])
@@ -3801,8 +4090,10 @@ def _write_unit_shard_artifact(root, system, *, first_file_cases, first_file_col
     junit = (
         "<testsuite>"
         + "".join(
-            f'<testcase classname="{classname}" name="{name}" time="{seconds}"/>'
-            for classname, name, seconds in cases
+            f'<testcase classname="{classname}" name="{name}" time="{seconds}">'
+            + "".join(outcome)
+            + "</testcase>"
+            for classname, name, seconds, *outcome in cases
         )
         + "</testsuite>"
     )
@@ -3850,7 +4141,8 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
         (f"tests.{first.stem}.TestRebuild", "test_slow", slow),
     ]
     if retry:
-        cases.append(cases[-1])
+        # pytest-rerunfailures writes each attempt as its own case, the failed one first.
+        cases.insert(2, (f"tests.{first.stem}.TestRebuild", "test_slow", slow + 5))
     for system in ("Linux", "Windows"):
         _write_unit_shard_artifact(
             tmp_path / "shards", system, first_file_cases=cases, first_file_collected=3
@@ -3861,9 +4153,38 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
     assert sorted(times) == ["Linux", "Windows"]
     for system in ("Linux", "Windows"):
         assert sorted(times[system]["files"]) == files
-        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow * (
-            2 if retry else 1
+        # A retried test weighs its last attempt, not the sum of its attempts.
+        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow
+
+
+def test_unit_test_times_adds_a_teardown_error_to_its_failed_call(tmp_path):
+    """junitxml writes a teardown error after a failed call as a second case of the same test."""
+    from tests import shard
+
+    files = shard.test_files()
+    first = Path(files[0])
+    slow = round(shard.SLOW_SECONDS + 1, 2)
+    test = f"tests.{first.stem}.TestRebuild"
+    teardown = '<error message="failed on teardown with &quot;RuntimeError&quot;"/>'
+    cases = [
+        (f"tests.{first.stem}", "test_0", 0.1),
+        # A teardown error after a passing call is one case holding the whole attempt.
+        (f"tests.{first.stem}", "test_1", 0.1, teardown),
+        # A bare retried attempt, then the last attempt: a failed call and its teardown error.
+        (test, "test_slow", slow + 5),
+        (test, "test_slow", slow - 1, '<failure message="assert False"/>'),
+        (test, "test_slow", 1, teardown),
+    ]
+    for system in ("Linux", "Windows"):
+        _write_unit_shard_artifact(
+            tmp_path / "shards", system, first_file_cases=cases, first_file_collected=3
         )
+    result, output = _audit_unit_shards(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    times = json.loads(output.read_text(encoding="utf-8"))
+    for system in ("Linux", "Windows"):
+        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow
+        assert times[system]["files"][files[0]] == [pytest.approx(0.2 + slow), 3]
 
 
 @pytest.mark.parametrize(
@@ -5466,8 +5787,14 @@ def test_unit_timing_audit_detects_materially_stale_weights():
         "tests/test_normal.py": [50.0, 50],
         "tests/test_small_change.py": [2.0, 22],
         "tests/test_new.py": [40.0, 40],
+        "tests/test_small_new.py": [15.0, 8],
     }
-    assert stale_file_weights(recorded, measured) == {"tests/test_stale.py": (90, 135)}
+    # A file missing from the weights is stale whatever its size: the planner only estimates it.
+    assert stale_file_weights(recorded, measured) == {
+        "tests/test_stale.py": (90, 135),
+        "tests/test_new.py": (None, 40),
+        "tests/test_small_new.py": (None, 8),
+    }
 
 
 def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
