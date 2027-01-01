@@ -1,7 +1,8 @@
 [
   {
     "provider": "anthropic",
-    "service": "main.ucode.ci_e2e_anthropic_nonrelay_mps",
+    "service": "main.ucode.dont_delete_ci_company_anthropic_mps",
+    "login": "UG_ANTHROPIC_MPS",
     "models": {
       "messages": [
         "claude-haiku-4-5-20251001",
@@ -21,7 +22,24 @@
         "claude-fable-5-1",
         "claude-fable-5-2"
       ]
-    }
+    },
+    "on_request": [
+      "claude-haiku-5-5",
+      "claude-sonnet-4-6",
+      "claude-sonnet-5",
+      "claude-sonnet-5-5",
+      "claude-sonnet-5-6",
+      "claude-opus-4-5",
+      "claude-opus-4-6",
+      "claude-opus-4-7",
+      "claude-opus-4-8",
+      "claude-opus-5",
+      "claude-opus-5-5",
+      "claude-opus-5-6",
+      "claude-fable-5",
+      "claude-fable-5-1",
+      "claude-fable-5-2"
+    ]
   },
   {
     "provider": "openai",
@@ -60,7 +78,16 @@
         "gpt-5.5",
         "gpt-5.6-luna",
         "gpt-5.6-terra",
-        "gpt-6-luna"
+        "gpt-6-luna",
+        "gpt-5.4",
+        "gpt-5.6-sol",
+        "gpt-6-sol",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.3-astra"
       ]
     }
   },
@@ -83,11 +110,22 @@
     "models": {
       "messages": [
         "claude-sonnet-5",
-        "claude-opus-5-5"
+        "claude-opus-5-5",
+        "claude-sonnet-5-6",
+        "claude-opus-5-6"
       ],
       "responses": [
         "gpt-6-luna",
-        "gpt-5.4-nano"
+        "gpt-5.4-nano",
+        "gpt-5.4",
+        "gpt-5.6-sol",
+        "gpt-6-sol",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.3-astra"
       ]
     }
   },

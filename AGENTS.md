@@ -165,6 +165,7 @@ Authentication and API instrumentation uses these constants (all in `metrics`):
 | `CODING_AGENT_CONFIG_FETCH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around fetching the workspace's managed coding-agent configuration. |
 | `MODEL_SERVICE_DISCOVERY_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around listing and classifying model services, with `cache_hit` for the in-process catalog cache. |
 | `CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the best-effort Claude gateway model cache refresh. |
+| `MESSAGES_TRANSLATED_LISTING_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around asking the gateway which models of an OpenAI or Azure OpenAI service it serves Claude Code, at discovery and launch, with `cache_hit` for the in-process listing cache. |
 | `MODEL_SERVICE_ACCESS_CHECK_DURATION_MS` | `timed()` around the model-services access check, including all pages it reads. |
 | `HTTP_REQUEST_DURATION_MS` | `record()` once per HTTP attempt, including failures, with `api_operation`, `http_method`, `attempt`, and `http_status_code` when a response exists; excludes retry backoff. |
 | `HTTP_RETRY_COUNT` | `record(..., 1)` before each retry, with `api_operation` and `http_method`; never count the first attempt or count an outer retry twice. |
@@ -335,6 +336,11 @@ a launch never installs or rewrites machine-wide configuration.
 
 ### Adding a parameter
 
+An improvement changes the revision `DEFAULT_ENABLED_VERSION` points at, in the same PR; do
+not add a new revision for it. Delete any opt-in revision the change makes redundant. Other
+revisions keep their behavior. A new non-default revision is only for a named experiment
+being measured; its PR must state what measurement would fold it into the default or retire it.
+
 1. Define its environment-variable constant in `src/ucode/constants.py` and add it to
    `SMART_ROUTING_ENV_KEYS`.
 2. Set an explicit value for it in **every** `_VERSIONS` entry, including existing versions.
@@ -368,6 +374,8 @@ If a new parameter needs nonbinary values, add parameter-specific validation and
 ### Adding a config type or revision
 
 1. Add a complete mapping to `_VERSIONS` with an explicit suffix, such as `new_mode_v0`.
+   An improvement never gets a new revision: it changes the default revision in place (see
+   "Adding a parameter"). The next line applies only to non-default modes.
    For a changed existing mode, add `existing_mode_v1` rather than changing its `_v0` behavior.
    Do not add unsuffixed names or version aliases, except that a revision folded into
    the default keeps its retired name as an alias of the default in `_REVISION_ALIASES`,
@@ -668,7 +676,7 @@ Fields live in `~/.codex/ucode.config.toml` and `/etc/codex/managed_config.toml`
 | `model_provider` | Create/replace | Create/replace | Gateway provider (`Databricks`) |
 | `model` | Ignore | Create/replace | The config's default model |
 | `model_providers.Databricks` | Merge | Merge | Provider block: name, gateway base URL, wire API, `ug` auth command; other keys left alone. A relayed (ChatGPT subscription) provider sets `requires_openai_auth` instead of the auth command. For a list containing relay models, explicit configure prepares managed settings before ChatGPT login by relaxing only unchanged ug-owned provider-selection locks. Gateway authentication remains available; published or independently managed authentication remains authoritative. The CLI also selects relay mode for an explicitly selected model service with an OpenAI seat destination (primary or fallback), or for a signed-in user with such a service in their static list |
-| `http_headers` | Merge | Merge | In `[model_providers.Databricks]`; merge `ug`'s routing headers by name, admin headers added under managed config. `UG_HEADERS` names not already present are added to the launch's `-c` flags only, never a file. On a host that serves several workspaces, the workspace selector headers are added last |
+| `http_headers` | Merge | Merge | In `[model_providers.Databricks]`; merge `ug`'s routing headers by name, admin headers added under managed config. `UG_HEADERS` names not already present are added for the launch only, never a file: each value goes in a `UG_CODEX_LAUNCH_HEADER_<n>` variable of the launch's environment, and the `-c` flags name it under `env_http_headers`, so no value reaches the command line. On a host that serves several workspaces, the workspace selector headers are added last |
 | `model_provider`, `model_providers.DatabricksRelay` (app) | Ignore | Ignore | Explicit `ug configure` writes the user-scoped Codex Desktop relay provider using the existing background service. Direct providers retain their MPS header; relay-backed model services use the same subscription relay with model-aware routing. No gateway credential exporter or local session credential is configured. User-defined providers and unrelated settings are preserved. |
 | `model_catalog_json` | Create/replace | Create/replace | In `~/.codex/config.toml`, ug references its catalog for a static model list. Desktop keeps a separate `codex-model-catalog-desktop-relay.json` for a configured subscription model-service catalog. CLI discovery can update its own catalog independently. Without a provider or UC location, the system `config.toml` (`/etc/codex/config.toml` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\config.toml` on Windows) also names `ug`'s machine-wide `ug-model-catalog.json` as an overridable default. When `UG_SKIP_CODEX_CATALOG_BUILD` skips a static-list build, ug drops only its own profile-layer reference and leaves the app, system, and live Desktop relay references as they are |
 | `otel.trace_exporter` | Ignore | Create/replace | In `~/.codex/config.toml` when the config enables tracing, for Codex desktop; another exporter and other telemetry settings left alone |

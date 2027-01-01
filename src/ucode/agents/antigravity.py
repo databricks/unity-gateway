@@ -54,13 +54,21 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
 )
 from ucode.custom_oauth import launch_token
-from ucode.databricks import ModelServiceEntry, bare_model_name, is_agent_model
+from ucode.databricks import (
+    GATEWAY_TARGET_API_TYPES,
+    GEMINI_ENTERPRISE_PROVIDER_TYPE,
+    ModelServiceEntry,
+    bare_model_name,
+    is_agent_model,
+    resolve_provider_service,
+)
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_provider_service, mark_tool_managed, save_state, set_provider_service
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import launch_headers_adder
 
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
+from .provider_models import CHAT, MESSAGES, RESPONSES, model_api
 from .request_tags import request_tags_header_value
 
 AGY_BINARY = "agy"
@@ -89,6 +97,8 @@ PROVIDER_MODEL_STATE_KEY = "antigravity_provider_model"
 GEMINI_GATEWAY_PATH = "/ai-gateway/gemini/"
 # Antigravity appends `/chat/completions` to a gateway URL that ends in `/v1`.
 CHAT_GATEWAY_PATH = "/ai-gateway/mlflow/v1/"
+# The gateway serves provider services on its `openai` route; its `mlflow` route refuses them.
+PROVIDER_CHAT_GATEWAY_PATH = "/ai-gateway/openai/v1/"
 WIRE_GENAI = "genai"
 WIRE_OPENAI = "openai"
 # Antigravity abandons and retries a request that gets no response headers within 60 s, and a
@@ -146,8 +156,10 @@ _PREVIEW_NAMES = {
 }
 # Every exception to "a model listed on Chat Completions works". The listing has no field that sets
 # these models apart, so versions and names do. Delete a rule once the model's tool calls work.
-# Gateway gap: on Chat Completions, GPT 5.6 and later answer 400 to tools with their default
-# reasoning, and the gateway doesn't serve those calls through the Responses API instead.
+# Gateway gap: on native Chat Completions, GPT 5.6 and later answer 400 to tools with their default
+# reasoning; translated Chat carries them on Responses.
+# TODO: trust native Chat too once the gateway sends those tool calls through Responses in
+# production (tests/failure_log/2026-12-30-antigravity-gpt-56-native-chat-tools.md).
 _GPT_VERSION = re.compile(r"^gpt-(\d+)(?:[.-](\d{1,2})(?!\d))?")
 _FIRST_GPT_WITHOUT_CHAT_TOOLS = (5, 6)
 _NO_CHAT_TOOLS = {
@@ -263,18 +275,33 @@ def listed_models_state(entries: Iterable[ModelServiceEntry]) -> dict[str, list[
     }
 
 
-def chat_exclusion_reason(model: str, api_types: Iterable[str]) -> str | None:
-    """Why Antigravity can't use a non-Gemini ``model``, or None when it can."""
+def _gpt_tools_need_responses(model: str) -> bool:
     name = bare_model_name(model) or model
     gpt = _GPT_VERSION.match(name)
-    if gpt and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS:
+    return bool(gpt) and (int(gpt[1]), int(gpt[2] or 0)) >= _FIRST_GPT_WITHOUT_CHAT_TOOLS
+
+
+def chat_tools_exclusion(model: str, *, translated_chat: bool = False) -> str | None:
+    """Why ``model`` can't use Antigravity's tools over Chat Completions, whoever serves it.
+
+    ``translated_chat`` is the gateway serving a provider's model on Chat Completions by
+    translating it to another API, which carries GPT 5.6 and later's tool calls on Responses."""
+    if not translated_chat and _gpt_tools_need_responses(model):
         return (
             "GPT 5.6 and later use tools only through the Responses API, "
             "which Antigravity CLI doesn't support"
         )
+    name = bare_model_name(model) or model
     for prefix, reason in _NO_CHAT_TOOLS.items():
         if name.startswith(prefix):
             return reason
+    return None
+
+
+def chat_exclusion_reason(model: str, api_types: Iterable[str]) -> str | None:
+    """Why Antigravity can't use a non-Gemini ``model``, or None when it can."""
+    if reason := chat_tools_exclusion(model):
+        return reason
     if API_MLFLOW_CHAT_COMPLETIONS not in api_types:
         return "it isn't served through Chat Completions"
     return None
@@ -317,6 +344,118 @@ def _resolve_chat_model(requested: str, state: dict) -> str | None:
 def default_model(state: dict) -> str | None:
     """The Databricks model `ug antigravity` starts on: the newest discovered Gemini model."""
     return next(iter(model_catalog(state).values()), None)
+
+
+_PROVIDER_API_NAMES = {MESSAGES: "Anthropic Messages", RESPONSES: "OpenAI Responses"}
+
+
+def provider_wire(service: dict, model: str) -> tuple[str | None, str | None]:
+    """The wire protocol Antigravity calls ``model`` of provider ``service`` on, or None and why
+    it can't use the model.
+
+    The model must be served on an API Antigravity speaks: Gemini on a Gemini Enterprise service,
+    and otherwise Chat Completions, either declared by the service or translated by the gateway as
+    its listing reports, by the same rule the other agents' provider launches follow."""
+    provider_type = service.get("provider_type") or ""
+    if provider_type == GEMINI_ENTERPRISE_PROVIDER_TYPE:
+        return WIRE_GENAI, None
+    declared = (service.get("target_api_types") or {}).get(model) or ()
+    gateway = (service.get(GATEWAY_TARGET_API_TYPES) or {}).get(model) or ()
+
+    def on_chat(types) -> bool:
+        return bool(
+            types and model_api(model, types, provider_type=provider_type, groups=(CHAT,))[0]
+        )
+
+    # The gateway lists a declared target's native APIs as declared, so Chat it adds is translated.
+    translated_chat = bool(declared) and not on_chat(declared) and on_chat(gateway)
+    # Listed Chat wins over the name's API; GPT 5.6+ tools fail on the provider's native Chat.
+    trust_gateway = translated_chat or not _gpt_tools_need_responses(model)
+    listed_on_chat = on_chat(declared) or (trust_gateway and on_chat(gateway))
+    if not listed_on_chat:
+        api, reason = model_api(model, declared, provider_type=provider_type)
+        if api is None:
+            return None, reason
+        if api != CHAT:
+            return None, (
+                f"its provider serves it on {_PROVIDER_API_NAMES[api]}, and Antigravity CLI "
+                "speaks only Chat Completions and the Gemini API"
+            )
+    # The workspace's models follow the same rule: a model's limits with tools hold on any service.
+    if reason := chat_tools_exclusion(model, translated_chat=translated_chat):
+        return None, reason
+    return WIRE_OPENAI, None
+
+
+def provider_refusal(model: str, reason: str | None) -> str:
+    """The error for a provider-service model Antigravity can't use; the one place that words it,
+    so the configure and launch paths refuse a model alike."""
+    why = reason or "it isn't a chat model"
+    return (
+        f"Antigravity model '{model}' is not configured: {why}. Pick another model with `--model`."
+    )
+
+
+def provider_launch_choices(
+    state: dict, service: dict, provider: str, targets: list[str], explicit_model: str | None
+) -> tuple[list[str], str | None, str | None]:
+    """What a provider-service launch on ``service`` can pick from: the ``targets`` Antigravity
+    can run, the model the last launch pinned if Antigravity can still run it, and the error
+    refusing the launch, if any.
+
+    Outside Gemini Enterprise, Antigravity can use only the models served on Chat Completions."""
+    usable, error = _usable_provider_targets(service, provider, targets, explicit_model)
+    persisted = persisted_provider_model(state)
+    if persisted and provider_wire(service, persisted)[0] is None:
+        persisted = None
+    return usable, persisted, error
+
+
+def _usable_provider_targets(
+    service: dict, provider: str, targets: list[str], explicit_model: str | None
+) -> tuple[list[str], str | None]:
+    # An allow-all service serves models beyond its targets, so none of them being usable is no
+    # error there.
+    allow_all = bool(service.get("allow_all_targets"))
+    refusals = {target: provider_wire(service, target)[1] for target in targets}
+    usable = [target for target in targets if refusals[target] is None]
+    if explicit_model:
+        wire, reason = provider_wire(service, explicit_model)
+        if wire is None and (explicit_model in targets or allow_all):
+            return [], provider_refusal(explicit_model, reason)
+    if targets and not usable and not allow_all:
+        shown = [f"{target} ({why})" for target, why in list(refusals.items())[:3]]
+        if len(refusals) > len(shown):
+            shown.append(f"{len(refusals) - len(shown)} more")
+        return [], (
+            f"Model provider service '{provider}' has no models Antigravity CLI can use: "
+            f"{'; '.join(shown)}."
+        )
+    return usable, None
+
+
+def _provider_launch_wire(state: dict, provider: str, model: str | None) -> str:
+    """The wire protocol for a provider-service launch on ``model``; RuntimeError if unusable.
+
+    The launch looks the service up itself, with the agent's own token."""
+    workspace = state["workspace"]
+    service, error = resolve_provider_service(
+        "antigravity", provider, workspace, launch_token(state, workspace)
+    )
+    if error or service is None:
+        raise RuntimeError(error or f"Model provider service '{provider}' was not found.")
+    if not model:
+        # Only a Gemini Enterprise service serves the Gemini route, which needs no model here.
+        if service.get("provider_type") == GEMINI_ENTERPRISE_PROVIDER_TYPE:
+            return WIRE_GENAI
+        raise RuntimeError(
+            f"Model provider service '{provider}' needs a model for Antigravity CLI. "
+            "Pick one with `--model`."
+        )
+    wire, reason = provider_wire(service, model)
+    if wire is None:
+        raise RuntimeError(provider_refusal(model, reason))
+    return wire
 
 
 def persisted_provider_model(state: dict) -> str | None:
@@ -656,13 +795,20 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
         start = _catalog_name(_resolve_launch_model(default, catalog), catalog)
     models = list(dict.fromkeys([*([start] if start else []), *catalog]))
     binary = resolve_binary() or SPEC["binary"]
+    if provider:
+        wire_protocol = _provider_launch_wire(state, provider, start)
+        gateway_path = (
+            GEMINI_GATEWAY_PATH if wire_protocol == WIRE_GENAI else PROVIDER_CHAT_GATEWAY_PATH
+        )
+    else:
+        wire_protocol = WIRE_OPENAI if chat_model else WIRE_GENAI
+        gateway_path = CHAT_GATEWAY_PATH if chat_model else GEMINI_GATEWAY_PATH
 
     # Only Antigravity launches need the proxy (and its `httpx` import).
     from ucode import gateway_proxy
 
     workspace = state["workspace"]
     session_secret = secrets.token_urlsafe(32)
-    gateway_path = CHAT_GATEWAY_PATH if chat_model else GEMINI_GATEWAY_PATH
     added_headers = proxy_headers(provider)
     server, cache, client = gateway_proxy.start_gateway_auth_proxy(
         workspace,
@@ -682,7 +828,6 @@ def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None
     try:
         port = server.server_address[1]
         proxy_url = f"http://{LOOPBACK_HOST}:{port}{gateway_path.rstrip('/')}"
-        wire_protocol = WIRE_OPENAI if chat_model else WIRE_GENAI
         env = build_runtime_env(proxy_url, session_secret, models, wire_protocol)
         launch_model = selected or start
         if launch_model and not _is_subcommand(tool_args):

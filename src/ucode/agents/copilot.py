@@ -28,6 +28,7 @@ inspection and `revert`; Copilot never reads it and it never holds a credential.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import hmac
 import json
@@ -64,6 +65,7 @@ from ucode.constants import (
     AI_GATEWAY_REQUEST_TAGS_HEADER,
     API_ANTHROPIC_MESSAGES,
     API_CODEX_RESPONSES,
+    API_GEMINI_GENERATE_CONTENT,
     API_MLFLOW_CHAT_COMPLETIONS,
     API_MLFLOW_RESPONSES,
     API_OPENAI_CHAT_COMPLETIONS,
@@ -77,15 +79,20 @@ from ucode.databricks import (
     ANTHROPIC_PROVIDER_TYPE,
     BEDROCK_PROVIDER_TYPES,
     EVERY_API_PROVIDER_LISTING_TOOLS,
+    GEMINI_ENTERPRISE_PROVIDER_TYPE,
     MICROSOFT_FOUNDRY_PROVIDER_TYPE,
     AnthropicModelCatalog,
     ModelServiceEntry,
     bare_model_name,
     build_copilot_base_url,
     build_tool_base_url,
+    cached_model_service_entries,
+    get_model_provider_service,
     get_model_service,
+    is_agent_model,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
+    list_model_service_entries,
     list_provider_service_models,
     model_service_backing_model,
     model_version_sort_key,
@@ -102,7 +109,7 @@ from ucode.string_utils import model_picker_label
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import launch_headers_adder
 from ucode.ui import print_err, print_warning
-from ucode.workspace import SELECTOR_HEADER_NAMES
+from ucode.workspace import SELECTOR_HEADER_NAMES, state_workspace_key
 
 from .args import LaunchOptions, explicit_model_arg_value
 from .request_tags import request_tags_header_value
@@ -143,6 +150,8 @@ LEGACY_ENV_KEYS = [
 # Earlier versions wrote the Databricks token (or PAT) under these keys.
 CREDENTIAL_ENV_KEYS = ("COPILOT_PROVIDER_BEARER_TOKEN", "OAUTH_TOKEN")
 CATALOG_STATE_KEY = "copilot_catalog"
+# The provider type of each Model Provider Service the managed model list names targets of.
+PROVIDER_TYPES_STATE_KEY = "copilot_provider_types"
 # The Copilot CLI version configure found, for the managed-config read's User-Agent.
 VERSION_STATE_KEY = "copilot_cli_version"
 # The Model Provider Service this launch routes through; set by the launch command, never saved.
@@ -219,6 +228,12 @@ _CLAUDE_ON_ANTHROPIC_PROVIDER_TYPES = (MICROSOFT_FOUNDRY_PROVIDER_TYPE, *BEDROCK
 # A Model Provider Service target that declares its APIs is usable only if one is a chat API.
 _CHAT_API_TYPES = frozenset(route for routes in _WIRE_ROUTES.values() for route in routes)
 
+# The gateway answers Chat Completions for these provider types' targets by translating to the API
+# they declare, so Copilot uses Chat Completions for the targets that declare it.
+_CHAT_TRANSLATED_API_TYPES = {
+    GEMINI_ENTERPRISE_PROVIDER_TYPE: frozenset({API_GEMINI_GENERATE_CONTENT}),
+}
+
 
 def copilot_exclusion_reason(model: str, api_types: Iterable[str] = ()) -> str | None:
     """Why ``model`` can't be offered in Copilot, or None when it can."""
@@ -245,10 +260,12 @@ def classify_model(
     ``api_types`` its advertised routes. With it, ``model`` is a Model Provider Service target and
     ``api_types`` its declared APIs: the Anthropic provider type serves only Claude, and other types
     put every model that isn't GPT 5+ or o-series on Chat Completions, except Foundry's and
-    Bedrock's Claude models, which use Anthropic. ``listed`` is whether a listing shows Copilot can use ``model`` on
-    Chat Completions; it decides only for a model whose name doesn't. ``anthropic_route`` is whether
-    a listing shows the gateway serves ``model`` on the Anthropic route, the only one on which
-    Copilot can use Gemini models."""
+    Bedrock's Claude models, which use Anthropic. A Gemini Enterprise target uses Chat Completions,
+    which the gateway translates to the Gemini API the target declares. ``listed`` is whether a
+    listing shows Copilot can use ``model`` on Chat Completions; it decides only for a model whose
+    name doesn't. ``anthropic_route`` is whether a listing shows the gateway serves ``model`` on the
+    Anthropic route, the only one on which Copilot can use a Databricks model service's Gemini
+    models."""
     declared = tuple(api_types)
     tail = bare_model_name(model)
     if provider_type is None:
@@ -256,6 +273,13 @@ def classify_model(
             return None, "it is a gateway alias, not a model"
         if tail in _UNSUPPORTED_MODELS:
             return None, _UNSUPPORTED_MODELS[tail]
+    elif (translated := _CHAT_TRANSLATED_API_TYPES.get(provider_type or "")) is not None:
+        if declared and translated.isdisjoint(declared):
+            return None, f"Copilot can't use it on this service (it serves {', '.join(declared)})"
+        # A listing declares no APIs, so only the name rules out image and embedding models.
+        if not is_agent_model(model):
+            return None, "it isn't a chat model"
+        return WIRE_COMPLETIONS, None
     elif declared and _CHAT_API_TYPES.isdisjoint(declared):
         return None, f"it isn't a chat model (it serves {', '.join(declared)})"
     wire = _wire_from_name(tail)
@@ -518,6 +542,8 @@ class CopilotModel:
     served_model: str | None = field(default=None, compare=False)
     # Offered because of its listing, not its name. Never a session's default over another model.
     from_listing: bool = field(default=False, compare=False)
+    # The listing says the model takes images. Copilot drops images, tool results' too, otherwise.
+    image_input: bool = field(default=False, compare=False)
 
     @property
     def catalog_name(self) -> str:
@@ -565,6 +591,7 @@ def build_catalog(
     models: Iterable[tuple[str, Iterable[str]]],
     *,
     provider_type: str | None = None,
+    provider_types: Mapping[str, str] | None = None,
     fallback_wire: str | None = None,
     listed: Collection[str] = (),
     anthropic_route: Collection[str] = (),
@@ -575,6 +602,9 @@ def build_catalog(
     Completions, for models whose names don't say, and ``anthropic_route`` those it shows on the
     Anthropic route.
 
+    ``provider_types`` maps a Model Provider Service to its type, for qualified targets
+    ``<service>.<target>`` of services other than ``provider_type``'s.
+
     With ``fallback_wire``, a model whose name doesn't decide the wire uses it instead of being
     skipped; unsupported models are still skipped."""
     usable: dict[str, CopilotModel] = {}
@@ -583,7 +613,7 @@ def build_catalog(
         wire, reason = classify_model(
             model,
             api_types,
-            provider_type=provider_type,
+            provider_type=provider_type or target_provider_type(model, provider_types),
             anthropic_route=model in anthropic_route,
         )
         if wire is None and fallback_wire and bare_model_name(model) not in _UNSUPPORTED_MODELS:
@@ -607,12 +637,26 @@ def build_copilot_catalog(
     *,
     listed: Collection[str] = (),
     anthropic_route: Collection[str] = (),
+    provider_types: Mapping[str, str] | None = None,
 ) -> list[CopilotModel]:
     """The Databricks models Copilot can use (see :func:`build_catalog`)."""
     entries = list(entries)
     pairs = ((e, ()) if isinstance(e, str) else (e.id, e.api_types) for e in entries)
     listed = {*listed, *_tool_calling_chat_models(entries)}
-    return build_catalog(pairs, listed=listed, anthropic_route=anthropic_route)[0]
+    catalog = build_catalog(
+        pairs, listed=listed, anthropic_route=anthropic_route, provider_types=provider_types
+    )[0]
+    return with_image_input(catalog, _image_input_models(entries))
+
+
+def _image_input_models(entries: Iterable[ModelServiceEntry | str]) -> set[str]:
+    """The ids whose listing says the model takes images."""
+    return {entry.id for entry in entries if not isinstance(entry, str) and entry.image_input}
+
+
+def with_image_input(catalog: list[CopilotModel], models: Collection[str]) -> list[CopilotModel]:
+    """``catalog`` with the models in ``models`` marked as taking images."""
+    return [replace(model, image_input=True) if model.id in models else model for model in catalog]
 
 
 def _without_registry_prefix(model: str) -> str:
@@ -741,17 +785,90 @@ def gateway_catalog(
     return [replace(model, listed_limits=limits.get(model.id)) for model in catalog]
 
 
-def location_catalog(state: dict, schema: str) -> list[CopilotModel]:
-    """The model services of Unity Catalog schema ``schema`` that this launch registers."""
+# How long a launch waits for the UC listing after the gateway's own listing is back.
+LOCATION_LISTING_SECONDS = 20
+
+
+def location_catalog(state: dict, schema: str, *, with_images: bool = False) -> list[CopilotModel]:
+    """The model services of Unity Catalog schema ``schema`` that this launch registers; with
+    ``with_images``, marked as taking images where the schema's UC listing says so.
+
+    Only a Copilot launch reads the marks, so other callers don't pay for the listing."""
     workspace = state["workspace"]
-    listing = list_anthropic_model_catalog(
-        workspace, launch_token(state, workspace), parent_schema=schema
+    token = launch_token(state, workspace)
+    cached = (
+        cached_model_service_entries(workspace, token)
+        if with_images and schema == "system.ai"
+        else None
     )
+    marks = (
+        _start_image_listing(workspace, token, schema) if with_images and cached is None else None
+    )
+    listing = list_anthropic_model_catalog(workspace, token, parent_schema=schema)
     catalog = gateway_catalog(listing, fallback_wire=WIRE_ANTHROPIC)
     if not catalog:
         reason = f": {listing.error_msg}" if listing.error_msg else ""
         raise RuntimeError(f"Found no model services to use in {schema}{reason}.")
-    return with_served_models(catalog, workspace, launch_token(state, workspace))
+    served = with_served_models(catalog, workspace, token)
+    if marks is not None:
+        return with_image_input(served, _awaited_image_input_models(marks))
+    return with_image_input(served, _image_input_models(cached or []))
+
+
+@dataclass
+class _ImageListing:
+    done: threading.Event = field(default_factory=threading.Event)
+    entries: list[ModelServiceEntry] = field(default_factory=list)
+    failure: BaseException | str | None = None
+
+
+def _start_image_listing(workspace: str, token: str, schema: str) -> _ImageListing:
+    """Start listing ``schema``'s UC model services beside the gateway's listing, which it would
+    otherwise double, since the UC listing fans out per row on the server.
+
+    A daemon thread, because a pool's worker would hold the process open until a slow one ends.
+    It only records the outcome: the waiter reports it, so a listing that ends after the waiter
+    gave up isn't reported a second time."""
+    listing = _ImageListing()
+    # system.ai's default view carries the marks and fills discovery's cache; elsewhere only the
+    # FULL view reports a custom service's capabilities.
+    view = None if schema == "system.ai" else "FULL"
+
+    def run() -> None:
+        try:
+            # Detached too, so the listing's statuses don't relabel the launch's measurement.
+            with metrics.without_measurement(), metrics.http_failure_reported_by_caller():
+                listing.entries, listing.failure = list_model_service_entries(
+                    workspace, token, parent_schema=schema, view=view, gateway_fallback=False
+                )
+        except Exception as exc:  # noqa: BLE001 - any failure here only loses the image marks.
+            listing.failure = exc
+        listing.done.set()
+
+    threading.Thread(
+        target=contextvars.copy_context().run, args=(run,), name="uc-image-listing", daemon=True
+    ).start()
+    return listing
+
+
+def _awaited_image_input_models(listing: _ImageListing) -> set[str]:
+    """The image marks ``listing`` found within ``LOCATION_LISTING_SECONDS``.
+
+    A failed or slow listing costs only the marks, so Copilot keeps its text-only default
+    rather than the launch failing."""
+    if listing.done.wait(LOCATION_LISTING_SECONDS):
+        failure = listing.failure
+    else:
+        failure = "location_image_listing_timeout"
+    if failure is not None:
+        metrics.failure(
+            metrics.MODEL_SERVICE_DISCOVERY_OPERATION, failure, continued_with_fallback=True
+        )
+        print_warning(
+            "Couldn't read which model services take images, so Copilot gets them as text-only."
+        )
+        return set()
+    return _image_input_models(listing.entries)
 
 
 def with_served_models(
@@ -804,9 +921,11 @@ def catalog_from_listings(
     None when none answered, so the caller keeps the saved catalog; an empty catalog when they
     answered with nothing Copilot can use."""
     listed = list(entries or ())
-    gateway_models = [
-        m for m in (gateway_catalog(gateway) if gateway else []) if not is_open_model(m.id)
-    ]
+    # The Anthropic-route listing doesn't say which models take images; the UC listing does.
+    gateway_models = with_image_input(
+        [m for m in (gateway_catalog(gateway) if gateway else []) if not is_open_model(m.id)],
+        _image_input_models(listed),
+    )
     # A Gemini model the gateway lists on the Anthropic route is servable there, whatever its UC
     # entry declares.
     catalog = build_copilot_catalog(listed, anthropic_route={m.id for m in gateway_models})
@@ -850,6 +969,7 @@ def catalog_state(models: list[CopilotModel]) -> dict:
     return {
         "models": [model.id for model in models],
         "limits": {model.id: list(model.listed_limits) for model in models if model.listed_limits},
+        "image_input": [model.id for model in models if model.image_input],
         "discovered_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
@@ -872,6 +992,85 @@ def _string_list(value: object) -> list[str]:
     )
 
 
+def _qualified_target_service(model: str) -> str | None:
+    """The Model Provider Service ``<catalog>.<schema>.<service>`` whose target ``model`` names,
+    lowercased, when ``model`` is written ``<service>.<target>``."""
+    if model.lower().startswith(SYSTEM_AI_PREFIX):
+        return None
+    parts = model.split(".", 3)
+    return ".".join(parts[:3]).lower() if len(parts) == 4 and all(parts) else None
+
+
+def target_provider_type(model: str, provider_types: Mapping[str, str] | None) -> str | None:
+    """The type of the Model Provider Service whose qualified target ``model`` is, from
+    ``provider_types`` (see :func:`saved_provider_types`)."""
+    service = _qualified_target_service(model)
+    return (provider_types or {}).get(service) if service else None
+
+
+def saved_provider_types(state: dict) -> dict[str, str]:
+    """The type of each Model Provider Service the managed list names targets of, as configure
+    last fetched it, so every reader of the list classifies them as ``--provider`` does.
+
+    Types saved for another workspace, or another workspace on the same host, are ignored: a
+    switch keeps this state, and a same-named service there can be of another type."""
+    saved = state.get(PROVIDER_TYPES_STATE_KEY)
+    key = state_workspace_key(state)
+    if not isinstance(saved, dict) or key is None or saved.get("workspace") != key:
+        return {}
+    types = saved.get("types")
+    if not isinstance(types, dict):
+        return {}
+    return {k: v for k, v in types.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def _fetch_provider_types(state: dict, services: list[str]) -> dict[str, str]:
+    """The provider type of each of ``services`` that can be fetched now. The fetches run
+    together, so an unreachable workspace costs one timeout rather than one per service."""
+    workspace = state.get("workspace")
+    if not services or not isinstance(workspace, str) or not workspace:
+        return {}
+    try:
+        token = launch_token(state, workspace)
+    except (RuntimeError, OSError):
+        return {}
+
+    def fetch(service: str) -> str | None:
+        try:
+            entry, _ = get_model_provider_service(service, workspace, token, timeout=10)
+        except (RuntimeError, OSError):
+            return None
+        provider_type = (entry or {}).get("provider_type")
+        return provider_type if isinstance(provider_type, str) and provider_type else None
+
+    with ThreadPoolExecutor(max_workers=min(len(services), 8)) as pool:
+        fetched = dict(zip(services, pool.map(fetch, services), strict=True))
+    return {service: kind for service, kind in fetched.items() if kind}
+
+
+def remember_provider_types(state: dict) -> dict:
+    """``state`` with :func:`saved_provider_types` set for the services the managed list names
+    targets of, such as the ids a ``<service>.*`` source expands to. Every launch writes the
+    config, so only services without a saved type are fetched; services the list no longer names
+    are dropped."""
+    services = list(
+        dict.fromkeys(
+            service
+            for model in _string_list(state.get("copilot_static_models"))
+            if (service := _qualified_target_service(model))
+        )
+    )
+    saved = saved_provider_types(state)
+    types = {service: saved[service] for service in services if service in saved}
+    types |= _fetch_provider_types(state, [s for s in services if s not in saved])
+    state = dict(state)
+    if types:
+        state[PROVIDER_TYPES_STATE_KEY] = {"workspace": state_workspace_key(state), "types": types}
+    else:
+        state.pop(PROVIDER_TYPES_STATE_KEY, None)
+    return state
+
+
 def discovered_models(state: dict) -> list[str]:
     """The ids discovery saved. Each was usable in its listing, so a list that only names models,
     such as a managed one, can rely on it."""
@@ -887,7 +1086,12 @@ def catalog_from_discovery(
     Discovery saved only models it found usable, so its Gemini models were on the Anthropic
     route."""
     discovered = discovered_models(state)
-    return build_copilot_catalog(models, listed=discovered, anthropic_route=discovered)
+    return build_copilot_catalog(
+        models,
+        listed=discovered,
+        anthropic_route=discovered,
+        provider_types=saved_provider_types(state),
+    )
 
 
 def copilot_catalog(state: dict) -> list[CopilotModel]:
@@ -898,14 +1102,20 @@ def copilot_catalog(state: dict) -> list[CopilotModel]:
     GPT discovery lists."""
     saved = state.get(CATALOG_STATE_KEY)
     limits = _saved_limits(saved.get("limits")) if isinstance(saved, dict) else {}
+    images = set(_string_list(saved.get("image_input"))) if isinstance(saved, dict) else set()
     static = catalog_from_discovery(_string_list(state.get("copilot_static_models")), state)
     if static:
-        return [replace(model, listed_limits=limits.get(model.id)) for model in static]
+        return with_image_input(
+            [replace(model, listed_limits=limits.get(model.id)) for model in static], images
+        )
     if isinstance(saved, dict):
-        return [
-            replace(model, listed_limits=limits.get(model.id))
-            for model in catalog_from_discovery(discovered_models(state), state)
-        ]
+        return with_image_input(
+            [
+                replace(model, listed_limits=limits.get(model.id))
+                for model in catalog_from_discovery(discovered_models(state), state)
+            ],
+            images,
+        )
     claude_models = state.get("claude_models")
     legacy = list(claude_models.values()) if isinstance(claude_models, dict) else []
     return build_copilot_catalog([*_string_list(legacy), *_string_list(state.get("codex_models"))])
@@ -919,7 +1129,10 @@ def unservable_static_models(state: dict) -> list[tuple[str, str]]:
     static = _string_list(state.get("copilot_static_models"))
     discovered = discovered_models(state)
     usable, skipped = build_catalog(
-        ((model, ()) for model in static), listed=discovered, anthropic_route=discovered
+        ((model, ()) for model in static),
+        listed=discovered,
+        anthropic_route=discovered,
+        provider_types=saved_provider_types(state),
     )
     return skipped if usable else []
 
@@ -986,10 +1199,18 @@ def launch_model(
     ``managed_list=False`` ignores the managed model lists, which name Databricks models."""
     static = _string_list(state.get("copilot_static_models")) if managed_list else []
     managed_models = _string_list(state.get("copilot_models")) if managed_list else []
+    provider_types = saved_provider_types(state)
     candidates = [
         requested,
         state.get("copilot_default_model"),
-        next((m for m in static if classify_copilot_model(m)), None),
+        next(
+            (
+                m
+                for m in static
+                if classify_model(m, provider_type=target_provider_type(m, provider_types))[0]
+            ),
+            None,
+        ),
         managed_models[0] if managed_models else None,
     ]
     chosen = _first_available(dict.fromkeys(c for c in candidates if c), catalog, warn=warn)
@@ -1104,8 +1325,13 @@ def render_providers_config(
             entry["modelId"] = catalog_id
         if limits := catalog_model_limits(model):
             entry["maxPromptTokens"], entry["maxOutputTokens"] = limits
+        supports: dict[str, Any] = {}
         if efforts := reasoning_efforts(model):
-            entry["capabilities"] = {"supports": reasoning_effort_supports(efforts)}
+            supports |= reasoning_effort_supports(efforts)
+        if model.image_input:
+            supports["vision"] = True
+        if supports:
+            entry["capabilities"] = {"supports": supports}
         models.append(entry)
     return {"providers": providers, "models": models}
 
@@ -1375,6 +1601,8 @@ def write_tool_config(state: dict, model: str | None) -> dict:
     existing = parse_dotenv(COPILOT_ENV_PATH)
     for key in LEGACY_ENV_KEYS:
         existing.pop(key, None)
+    # Before the model is resolved: the catalog classifies provider targets by these types.
+    state = remember_provider_types(state)
     if model is None:
         existing.pop("COPILOT_MODEL", None)
     else:
@@ -1657,7 +1885,7 @@ def _session_catalog(
             state, provider_service, explicit_model_arg_value(tool_args)
         )
     if model_location:
-        return location_catalog(state, model_location)
+        return location_catalog(state, model_location, with_images=True)
     catalog = copilot_catalog(state)
     if not catalog:
         raise RuntimeError(

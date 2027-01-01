@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import sys
 import threading
@@ -30,6 +31,7 @@ from ucode import (
     custom_oauth,
     databricks,
     gateway_proxy,
+    launcher,
     metrics,
     workspace,
 )
@@ -47,6 +49,7 @@ from ucode.constants import (
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import (
     claude_hooks,
+    claude_launch_directory,
     config,
     orchestrator,
     pricing,
@@ -1393,6 +1396,182 @@ class TestV2Launch:
             assert observed["mode"] == 0o600
         output = capsys.readouterr()
         assert token not in output.out and token not in output.err
+
+    def test_routing_dry_run_keeps_private_settings_off_the_terminal(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        secret = "private-dry-run-header"
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(v2.config_io, "_dry_run", True)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            v2,
+            "model_picker_catalog",
+            lambda **_kw: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+            ),
+        )
+        monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+        monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        # It can outlive ug for a background session, so it must never hold these settings.
+        monkeypatch.setattr(
+            v2, "persistent_launch_directory", Mock(side_effect=AssertionError("persistent"))
+        )
+        observed = {}
+
+        def popen(argv, **_kwargs):
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            observed["path"] = settings_path
+            observed["mode"] = settings_path.stat().st_mode & 0o777
+            observed["settings"] = json.loads(settings_path.read_text())
+            return Mock(wait=lambda: 0)
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+        settings = {"env": {"ANTHROPIC_CUSTOM_HEADERS": f"X-Launch: {secret}"}}
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: (settings, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                private_settings=True,
+            )
+        assert exc.value.code == 0
+        assert secret in observed["settings"]["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert not observed["path"].parent.exists()
+        if os.name != "nt":
+            assert observed["mode"] == 0o600
+        output = capsys.readouterr()
+        assert secret not in output.out and secret not in output.err
+
+    @pytest.mark.parametrize("scrub", ["scrubs", "fails", "interrupted"])
+    @pytest.mark.parametrize("named", [True, False], ids=["kept-for-a-job", "unnamed"])
+    def test_private_settings_kept_for_the_agent_view_lose_their_secrets(
+        self, tmp_path, monkeypatch, scrub, named
+    ):
+        secret = "private-launch-header"
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            v2,
+            "model_picker_catalog",
+            lambda **_kw: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+            ),
+        )
+        monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+        monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        # Stands in for a session moved into the agent view, which names the launch's files.
+        monkeypatch.setattr(
+            claude_launch_directory, "_possibly_named_by_background_job", lambda _dir: named
+        )
+        observed = {}
+
+        def popen(argv, **_kwargs):
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            observed["path"] = settings_path
+            observed["settings"] = json.loads(settings_path.read_text())
+            return Mock(wait=lambda: 0)
+
+        def scrub_settings(settings):
+            if scrub == "fails":
+                raise RuntimeError("scrub failed")
+            if scrub == "interrupted":
+                # As an ending signal would, which unwinds as a BaseException.
+                raise launcher.EndingSignal(signal.SIGTERM)
+            return {**settings, "env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Base: kept"}}
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+        settings = {"env": {"ANTHROPIC_CUSTOM_HEADERS": f"X-Base: kept\nX-Launch: {secret}"}}
+        expected = launcher.EndingSignal if scrub == "interrupted" else SystemExit
+        with pytest.raises(expected) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: (settings, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                private_settings=True,
+                scrub_settings=scrub_settings,
+            )
+
+        if scrub != "interrupted":
+            assert exc.value.code == 0
+        assert secret in observed["settings"]["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert observed["path"].parent.exists() is named
+        if not named:
+            return
+        assert sorted(path.name for path in observed["path"].parent.glob("*settings*")) == (
+            [] if scrub != "scrubs" else ["settings.json"]
+        )
+        if scrub != "scrubs":
+            assert not observed["path"].exists()
+        else:
+            kept = json.loads(observed["path"].read_text())
+            assert kept["env"] == {"ANTHROPIC_CUSTOM_HEADERS": "X-Base: kept"}
+            if os.name != "nt":
+                assert observed["path"].stat().st_mode & 0o777 == 0o600
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ending signals")
+    @pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP", "SIGQUIT"])
+    def test_an_ending_signal_reaches_claude_and_deletes_private_settings(
+        self, tmp_path, monkeypatch, signum
+    ):
+        number = int(getattr(signal, signum))
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(v2.config_io, "_dry_run", True)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            v2,
+            "model_picker_catalog",
+            lambda **_kw: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+            ),
+        )
+        monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+        monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        # Dying of the signal would end the test run, so ug's death is recorded instead.
+        monkeypatch.setattr(launcher, "exit_like_child", Mock(side_effect=SystemExit("died")))
+        monkeypatch.setattr(launcher, "interrupt_from_terminal", lambda: False)
+        observed = {}
+
+        def popen(argv, **_kwargs):
+            observed["path"] = Path(argv[argv.index("--settings") + 1])
+            # The signal arrives while ug waits; Claude then dies of the one ug passes on.
+            observed["proc"] = Mock(
+                wait=lambda: os.kill(os.getpid(), number), poll=Mock(return_value=-number)
+            )
+            return observed["proc"]
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+        settings = {"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Launch: private"}}
+        with pytest.raises(SystemExit):
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: (settings, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                private_settings=True,
+            )
+
+        observed["proc"].send_signal.assert_called_once_with(number)
+        observed["proc"].poll.assert_called()  # reaped
+        assert not observed["path"].parent.exists()
+        launcher.exit_like_child.assert_called_once_with(-number)
 
     @pytest.mark.parametrize("setup_failure", [False, True])
     def test_relayed_routing_failure_cleans_proxy_and_preserves_subscription_fallback(

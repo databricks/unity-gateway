@@ -1,6 +1,7 @@
 {
   "provider_api": "listed",
   "forwards_ug_headers": true,
+  "tool_server": true,
   "command": ["ug", "opencode", "--model", "{model}", "run", "--auto", "--format", "json", "{prompt}"],
   "env": {"OPENCODE_DISABLE_AUTOUPDATE": "1"},
   "home_files": {
@@ -9,6 +10,7 @@
   },
   "not_offered": "OpenCode model '{model}' is not configured",
   "answers": [{"where": {"type": "text"}, "text": "part.text"}],
+  "stop": {"where": {"type": "step_finish"}, "reason": "part.reason", "normal": ["stop"]},
   "errors": [
     {"where": {"type": "error"}, "text": "error.data.message"},
     {"where": {"type": "error"}, "text": "error.data.responseBody"}

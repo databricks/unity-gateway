@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import pytest
 
-from ucode.constants import AGENT_CODEX, SMART_ROUTER_CONFIG_VERSION_ENV_VAR
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTER_CONFIG_VERSION_ENV_VAR
 from ucode.smart_routing import config, orchestrator, session_env
 
 REVISION = config.DEFAULT_ENABLED_VERSION
@@ -24,8 +24,8 @@ WORKFLOW_FACTS = (
     "owner contract",
     "do not poll",
     "wait_agent",
-    "model",
-    "reasoning_effort",
+    "Omit model and reasoning_effort on initial spawn",
+    "user, AGENTS.md or a skill",
     "acceptance criteria",
     "user",
     "routing controls",
@@ -263,3 +263,12 @@ def test_other_codex_revisions_keep_full_context():
     for revision in config.known_revisions():
         if revision != config.DEFAULT_ENABLED_VERSION:
             assert orchestrator.active_context(AGENT_CODEX, revision=revision) == expected, revision
+
+
+def test_unpinned_codex_context_states_the_spawn_rule_before_the_role_table():
+    # Codex cuts the middle of an oversized hook output; a root that kept only the role table's
+    # "Codex default" column pinned that model and skipped routing.
+    context = orchestrator.active_context(AGENT_CODEX, revision="")
+    role_table = context.index("| explorer |")
+    assert context.index(orchestrator.CODEX_SPAWN_MODEL_RULE) < role_table
+    assert orchestrator.CODEX_SPAWN_MODEL_RULE not in orchestrator.active_context(AGENT_CLAUDE)

@@ -334,12 +334,6 @@ class TestUnusable:
         with pytest.raises(RuntimeError, match="has no models OpenCode can use"):
             resolve()
 
-    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
-    def test_a_vertex_service_is_refused_except_by_pi(self, workspace, tool):
-        workspace([VERTEX_GEMINI], provider_type="gemini_enterprise")
-        with pytest.raises(RuntimeError, match=f"which {tool} can't route to"):
-            resolve(tool=tool)
-
     @pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
     def test_subscriptions_are_refused(self, workspace, tool):
         workspace(["claude-sonnet-5-5"], provider_type="anthropic", relayed=True)
@@ -348,13 +342,13 @@ class TestUnusable:
 
 
 class TestGeminiGenerateContent:
-    """Gemini models are called on generateContent. Only Pi calls them, and only on a Vertex
-    service or a service that declares that API for the model."""
+    """Gemini models are called on generateContent, but only on a Vertex service."""
 
-    def test_pi_starts_on_a_vertex_services_gemini_models(self, workspace):
+    @pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
+    def test_starts_on_a_vertex_services_gemini_models(self, workspace, tool):
         workspace(["gemini-4-neon", VERTEX_GEMINI], provider_type="gemini_enterprise")
 
-        models = resolve(tool="pi")
+        models = resolve(tool=tool)
 
         assert (models.messages, models.responses, models.chat) == ((), (), ())
         assert models.gemini == ("gemini-4-neon", VERTEX_GEMINI)
@@ -362,17 +356,17 @@ class TestGeminiGenerateContent:
         assert models.base_urls[GEMINI] == f"{WS}/ai-gateway/gemini/v1beta"
         assert models.headers == {"Databricks-Model-Provider-Service": SERVICE}
 
-    def test_a_vertex_model_is_generate_content_whatever_its_name(self):
-        pi = TOOL_API_GROUPS["pi"]
+    @pytest.mark.parametrize("tool", PROVIDER_MODELS_TOOLS)
+    def test_a_vertex_model_is_generate_content_whatever_its_name(self, tool):
+        groups = TOOL_API_GROUPS[tool]
 
-        assert model_api(VERTEX_GEMINI, provider_type="gemini_enterprise", groups=pi) == (
+        assert model_api(VERTEX_GEMINI, provider_type="gemini_enterprise", groups=groups) == (
             GEMINI,
             None,
         )
-        assert model_api("gemini-4-embedding", provider_type="gemini_enterprise", groups=pi) == (
-            None,
-            "it isn't a chat model",
-        )
+        assert model_api(
+            "gemini-4-embedding", provider_type="gemini_enterprise", groups=groups
+        ) == (None, "it isn't a chat model")
 
     @pytest.mark.parametrize(
         ("tool", "provider_type", "api"),
@@ -380,11 +374,12 @@ class TestGeminiGenerateContent:
             ("pi", "gemini_enterprise", GEMINI),
             ("pi", "custom", None),
             ("pi", "amazon_bedrock", None),
-            ("opencode", "gemini_enterprise", None),
-            ("kilo", "gemini_enterprise", None),
+            ("opencode", "gemini_enterprise", GEMINI),
+            ("kilo", "gemini_enterprise", GEMINI),
+            ("kilo", "amazon_bedrock", None),
         ],
     )
-    def test_a_declared_generate_content_api_is_only_for_pi_on_vertex(
+    def test_a_declared_generate_content_api_is_only_for_a_vertex_service(
         self, tool, provider_type, api
     ):
         declared = ("gemini/v1/generateContent",)

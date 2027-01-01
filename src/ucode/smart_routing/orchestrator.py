@@ -248,15 +248,15 @@ CODEX_COMPACT_WORKFLOW = """Workflow (compact):
   re-read or re-run the child's work. Reopen only a concrete gap, contradiction or required check.
   Integrate every required deliverable; preserve citations, qualifications and limitations in the
   final answer. Report unavailable tools or incomplete work; do not infer model routing from a spawn."""
-CODEX_PATH_BUDGET_WORKFLOW = """Workflow (details below):
+CODEX_PATH_BUDGET_WORKFLOW = """Workflow:
 - Follow user routing controls; keep model, effort, providers, credentials, permissions, sandbox and limits. When routing is off, stop automatic delegation, collect children and honor explicit requests.
-- Dispatch first: do not read files first. Use one owner; do not split except for independent work. An implementation owner owns discovery and tests; for a read-only investigation the owner gathers evidence and the root synthesizes.
+- Dispatch one owner; do not read files first; do not split dependent work. The implementation owner owns discovery and tests. For read-only investigation, owner gathers evidence, root synthesizes.
 - Use agent_type "reviewer" for reviews, worker for edits, explorer for code, researcher for sources, tester for checks. Default: Luna. No read-only edits or nested teams.
 - Brief the owner on request, paths, constraints, acceptance criteria, owner contract and execution contract. Honor explicit model choices. A child does not delegate. Name evidence obligations; return gaps to that owner.
 - The root follows the same execution contract when working directly: read sources and return tested evidence. One writer per file.
-- Omit model and reasoning_effort for routing; set the exact model only when requested. Use fork_turns="none" for fresh context; close returned children if slots require it.
+- Omit model and reasoning_effort on initial spawn; set the exact model only when the user, AGENTS.md or a skill names one. Fresh context: fork_turns="none". Close returned children if slots require.
 - If a spawn returned an ID, never replace it. Permission, authentication or capacity errors stop retries. Only a spawn rejected before an ID for default model/effort, or a schema without overrides, permits one disclosed retry omitting both.
-- While waiting, do not poll, read output or spawn a waiter. Use wait_agent for at most 600000 ms or the user's shorter deadline. Resume a yielded wait cell; report timeouts and keep waiting.
+- Wait via wait_agent up to 600000 ms or the user's shorter limit; do not poll, read output or spawn waiters. Resume a yielded wait cell; report timeouts and keep waiting.
 - Review required artifacts, edit diffs and tests; at most one artifact-check command. Preserve citations, qualifications and limitations; do not infer model routing from a spawn.
 - Research: sources, a deadline or request budget, tools. No evasion, retries or substitutions after permission/auth failure; fetch links and resolve 404s."""
 # One prompt-time routing decision picks the session's path before the root runs.
@@ -589,6 +589,13 @@ def _codex_owner_contract(workflow: str) -> str:
 # pointer and a 2,000-character preview, so the model never sees the rest.
 CLAUDE_ADDITIONAL_CONTEXT_LIMIT = 10_000
 CODEX_HOOK_OUTPUT_BUDGET_BYTES = 9_000
+# Codex cuts the middle of an oversized hook output, which can drop the skill's adapter section
+# and leave only the role table's "Codex default" column, so the head restates the spawn rule.
+CODEX_SPAWN_MODEL_RULE = (
+    "Omit `model` and `reasoning_effort` on spawn_agent so routing picks the child's model; the "
+    "role table's Codex defaults are not values to pass. Set `model` only when the user, "
+    "AGENTS.md or a skill names one.\n"
+)
 
 
 def claude_workflow(role_plugin: str | None = None) -> tuple[Path, str]:
@@ -732,7 +739,8 @@ def active_context(
         else (
             f"Skill directory: {directory}\n"
             "If the workflow is truncated and not already in context, read "
-            f"{entrypoint.name} in that directory before proceeding.\n\n"
+            f"{entrypoint.name} in that directory before proceeding.\n"
+            f"{CODEX_SPAWN_MODEL_RULE if agent == AGENT_CODEX else ''}\n"
         )
     )
     header = (

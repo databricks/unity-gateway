@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -17,13 +18,16 @@ import httpx
 import pytest
 
 from tests import test_e2e
-from ucode import background_service, custom_oauth
+from tests.conftest import metric_observations
+from ucode import background_service, custom_oauth, metrics
+from ucode import databricks as db_mod
 from ucode.agents import copilot, model_sources
 from ucode.databricks import (
     AnthropicModelCatalog,
     ModelServiceEntry,
 )
 from ucode.telemetry import client_platform
+from ucode.workspace_key import workspace_key
 
 WS = "https://example.databricks.com"
 PROXY = "http://127.0.0.1:4321"
@@ -208,6 +212,184 @@ class TestBuildCopilotCatalog:
             if expected[entry["wireModel"]] == "anthropic":
                 assert entry["modelId"].startswith("claude-")
                 assert entry["maxPromptTokens"] == 872_000
+
+    def test_a_managed_bedrock_wildcard_keeps_its_open_models(self, monkeypatch):
+        # Expanded ids must take the service's provider type, as `--provider` does, or the generic
+        # rules drop DeepSeek, gpt-oss and Gemma. `ug status`, `ug doctor` and a launch that falls
+        # back to the last expansion read the list in a later process, so configure saves the type.
+        bedrock = "main.default.bedrock"
+        targets = {
+            "anthropic.claude-opus-5-5": "anthropic",
+            "openai.gpt-5.5": "responses",
+            "deepseek.v3.2": "completions",
+            "openai.gpt-oss-120b-1:0": "completions",
+            "google.gemma-3-27b-it": "completions",
+        }
+        service = {
+            "name": f"model-provider-services/{bedrock}",
+            "config": {
+                "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK",
+                "allow_all_targets": True,
+            },
+        }
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kw: (service, None))
+        monkeypatch.setattr(
+            model_sources, "list_provider_service_models", lambda *a, **k: (list(targets), None)
+        )
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        models, _ = model_sources.resolve_model_sources([f"{bedrock}.*"], "copilot", WS, "token")
+
+        configured = copilot.remember_provider_types(
+            {"workspace": WS, "copilot_static_models": models}
+        )
+
+        # A later process: nothing fetched, and no fetch possible.
+        db_mod.clear_model_services_cache()
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kw: (None, "no network in this test")
+        )
+        state = json.loads(json.dumps(configured))
+        assert {model.id: model.wire for model in copilot.copilot_catalog(state)} == {
+            f"{bedrock}.{target}": wire for target, wire in targets.items()
+        }
+        assert copilot.unservable_static_models(state) == []
+        # Without the saved type, the generic rules still drop the open models.
+        del state[copilot.PROVIDER_TYPES_STATE_KEY]
+        assert f"{bedrock}.deepseek.v3.2" not in {m.id for m in copilot.copilot_catalog(state)}
+
+    def test_saved_provider_types_survive_a_failed_fetch_and_follow_the_list(
+        self, monkeypatch, tmp_path
+    ):
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+        bedrock, foundry = "main.default.bedrock", "main.default.foundry"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot, "get_model_provider_service", lambda *a, **k: (None, "unreachable")
+        )
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2", "system.ai.gpt-5.5"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": {bedrock: "amazon_bedrock", foundry: "foundry"},
+            },
+        }
+
+        kept = copilot.write_tool_config(state, None)
+
+        assert copilot.saved_provider_types(kept) == {bedrock: "amazon_bedrock"}
+        assert "deepseek" in copilot.launch_model(kept, copilot.copilot_catalog(kept)).id
+        cleared = copilot.write_tool_config({**kept, "copilot_static_models": []}, None)
+        assert copilot.PROVIDER_TYPES_STATE_KEY not in cleared
+
+    def test_configure_fetches_a_new_service_type_before_it_picks_the_model(
+        self, monkeypatch, tmp_path
+    ):
+        # The model is resolved from the catalog, which classifies provider targets by the saved
+        # types, so a service the list newly names must be fetched first.
+        env_path = isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+        bedrock = "main.default.bedrock"
+        model = f"{bedrock}.deepseek.v3.2"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot,
+            "get_model_provider_service",
+            lambda *a, **k: ({"provider_type": "amazon_bedrock"}, None),
+        )
+        # Without a type, the catalog drops DeepSeek.
+        state = {"workspace": WS, "copilot_static_models": [model]}
+
+        configured = copilot.write_tool_config(state, model)
+
+        assert copilot.saved_provider_types(configured) == {bedrock: "amazon_bedrock"}
+        assert copilot.parse_dotenv(env_path)["COPILOT_MODEL"] == f"databricks-completions/{model}"
+
+    def test_a_launch_with_every_type_saved_makes_no_request(self, monkeypatch, tmp_path):
+        # Every launch writes the config; it mustn't sign in or wait on the network for types
+        # configure already saved.
+        isolate_copilot_config_paths(monkeypatch, tmp_path)
+        monkeypatch.setattr(copilot, "agent_version", lambda binary: "unknown")
+
+        def no_request(*a, **k):
+            raise AssertionError("fetched a saved type")
+
+        monkeypatch.setattr(copilot, "launch_token", no_request)
+        monkeypatch.setattr(copilot, "get_model_provider_service", no_request)
+        bedrock = "main.default.bedrock"
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {"workspace": WS, "types": {bedrock: "anthropic"}},
+        }
+
+        launched = copilot.write_tool_config(state, None)
+
+        assert copilot.saved_provider_types(launched) == {bedrock: "anthropic"}
+
+    def test_provider_types_saved_for_another_workspace_are_ignored(self, monkeypatch):
+        # A workspace switch keeps this state, and the new workspace's same-named service can be
+        # of another type; its fetch failing must not leave the old type in use.
+        bedrock = "main.default.bedrock"
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(
+            copilot, "get_model_provider_service", lambda *a, **k: (None, "unreachable")
+        )
+        state = {
+            "workspace": "https://other.example.com",
+            "copilot_static_models": [f"{bedrock}.deepseek.v3.2"],
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": WS,
+                "types": {bedrock: "amazon_bedrock"},
+            },
+        }
+
+        assert copilot.saved_provider_types(state) == {}
+        assert copilot.PROVIDER_TYPES_STATE_KEY not in copilot.remember_provider_types(state)
+        # Another workspace on the same host has its own services too.
+        same_host = {
+            **state,
+            "workspace": WS,
+            "workspace_id": "111",
+            copilot.PROVIDER_TYPES_STATE_KEY: {
+                "workspace": workspace_key(WS, "111"),
+                "types": {bedrock: "amazon_bedrock"},
+            },
+        }
+        assert copilot.saved_provider_types(same_host) == {bedrock: "amazon_bedrock"}
+        assert copilot.saved_provider_types({**same_host, "workspace_id": "222"}) == {}
+
+    @pytest.mark.parametrize(
+        "failure", ["raises", "network error: timed out", "HTTP 404 Not Found"]
+    )
+    def test_new_services_are_fetched_together_and_one_failure_spares_the_others(
+        self, monkeypatch, failure
+    ):
+        # Each fetch can wait out its timeout, so they run at once rather than one after another.
+        failing, *fetched = [f"main.default.bedrock{n}" for n in range(3)]
+        together = threading.Barrier(3, timeout=5)
+
+        def fetch(service, *a, **k):
+            together.wait()
+            if service != failing:
+                return {"provider_type": "amazon_bedrock"}, None
+            if failure == "raises":
+                raise OSError("timed out")
+            return None, failure
+
+        monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **kw: "token")
+        monkeypatch.setattr(copilot, "get_model_provider_service", fetch)
+        state = {
+            "workspace": WS,
+            "copilot_static_models": [
+                f"{service}.deepseek.v3.2" for service in [failing, *fetched]
+            ],
+        }
+
+        saved = copilot.saved_provider_types(copilot.remember_provider_types(state))
+
+        assert saved == dict.fromkeys(fetched, "amazon_bedrock")
 
     def test_orders_claude_by_family_newest_first_then_gpt(self):
         models = catalog(
@@ -865,6 +1047,34 @@ class TestClassifyProviderModel:
             "gpt-5.2-chat", ["openai/v1/chat/completions"], provider_type="azure_openai"
         ) == ("responses", None)
 
+    def test_a_gemini_enterprise_target_uses_chat_completions_by_its_declared_api(self):
+        gemini = ["gemini/v1/generateContent", "gemini/v1/streamGenerateContent"]
+
+        for model in ("gemini-2.5-flash", "my-tuned-model"):
+            assert copilot.classify_model(model, gemini, provider_type="gemini_enterprise") == (
+                "completions",
+                None,
+            )
+        assert copilot.classify_model("gemini-2.5-flash", provider_type="gemini_enterprise") == (
+            "completions",
+            None,
+        )
+
+    @pytest.mark.parametrize("model", ["gemini-3-pro-image", "gemini-embedding-001"])
+    def test_a_gemini_enterprise_target_that_isnt_a_chat_model_is_excluded(self, model):
+        wire, why = copilot.classify_model(model, provider_type="gemini_enterprise")
+
+        assert wire is None
+        assert "isn't a chat model" in why
+
+    def test_a_gemini_enterprise_target_without_the_gemini_api_is_excluded(self):
+        wire, why = copilot.classify_model(
+            "claude-sonnet-4-6", ["anthropic/v1/messages"], provider_type="gemini_enterprise"
+        )
+
+        assert wire is None
+        assert "anthropic/v1/messages" in why
+
     @pytest.mark.parametrize(
         ("model", "provider_type", "reason"),
         [
@@ -1060,6 +1270,24 @@ class TestProviderCatalog:
         with pytest.raises(RuntimeError, match=r"text-embedding-3-large \(it isn't a chat model"):
             copilot.provider_service_catalog({"workspace": WS}, MPS, None)
 
+    def test_a_gemini_enterprise_service_offers_its_gemini_api_targets(self, monkeypatch):
+        gemini = ("gemini/v1/generateContent",)
+        _stub_provider_service(
+            monkeypatch,
+            {
+                "provider_type": "gemini_enterprise",
+                "targets": ["gemini-2.5-flash", "claude-sonnet-4-6"],
+                "target_api_types": {
+                    "gemini-2.5-flash": gemini,
+                    "claude-sonnet-4-6": ("anthropic/v1/messages",),
+                },
+            },
+        )
+
+        models = copilot.provider_service_catalog({"workspace": WS}, MPS, None)
+
+        assert [(m.id, m.wire) for m in models] == [("gemini-2.5-flash", "completions")]
+
     @pytest.mark.parametrize("provider_type", ["amazon_bedrock", "bedrock_mantle"])
     def test_a_bedrock_service_offers_its_gpt_and_open_models(self, monkeypatch, provider_type):
         _stub_provider_service(
@@ -1154,9 +1382,21 @@ def _model_service(*models):
     }
 
 
-def _stub_location(monkeypatch, model_ids, error=None, services=None):
+def _stub_location(
+    monkeypatch, model_ids, error=None, services=None, listed=(), listing_error=None, cached=None
+):
     monkeypatch.setattr(copilot, "launch_token", lambda state, workspace, **_: "dbx-token")
+    monkeypatch.setattr(copilot, "cached_model_service_entries", lambda workspace, token: cached)
     seen = {"looked_up": []}
+
+    def uc_listing(workspace, token, *, parent_schema, view, gateway_fallback):
+        seen["uc_listing"] = (parent_schema, view)
+        assert not gateway_fallback
+        if isinstance(listed, Exception):
+            raise listed
+        return list(listed), listing_error
+
+    monkeypatch.setattr(copilot, "list_model_service_entries", uc_listing)
 
     def model_service(name, workspace, token, *, timeout):
         seen["looked_up"].append(name)
@@ -1235,6 +1475,123 @@ class TestLocationCatalog:
         assert model.served_model is None
         [entry] = copilot.render_providers_config([model], PROXY, "secret")["models"]
         assert "modelId" not in entry
+
+    def test_a_service_takes_images_when_the_schemas_full_listing_says_so(self, monkeypatch):
+        seen = _stub_location(
+            monkeypatch,
+            ["main.ucode.vision", "main.ucode.text_only", "main.ucode.unreported"],
+            listed=[
+                ModelServiceEntry("main.ucode.vision", image_input=True),
+                ModelServiceEntry("main.ucode.text_only", image_input=False),
+                ModelServiceEntry("main.ucode.unreported"),
+            ],
+        )
+
+        models = copilot.location_catalog({"workspace": WS}, "main.ucode", with_images=True)
+        rendered = copilot.render_providers_config(models, PROXY, "secret")["models"]
+        vision = {
+            entry["wireModel"]: entry.get("capabilities", {}).get("supports", {}).get("vision")
+            for entry in rendered
+        }
+
+        assert vision == {
+            "main.ucode.vision": True,
+            "main.ucode.text_only": None,
+            "main.ucode.unreported": None,
+        }
+        assert seen["uc_listing"] == ("main.ucode", "FULL")
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            {"listed": OSError("connection reset")},
+            {"listed": ValueError("bad JSON")},
+            {"listing_error": "model-services listing failed: HTTP 503"},
+        ],
+    )
+    def test_a_failed_uc_listing_still_launches_without_images(
+        self, monkeypatch, metrics_recorder, failure
+    ):
+        _stub_location(monkeypatch, ["main.ucode.vision"], **failure)
+
+        [model] = copilot.location_catalog({"workspace": WS}, "main.ucode", with_images=True)
+
+        assert model.id == "main.ucode.vision"
+        assert not model.image_input
+        [labels] = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if labels["operation"] == metrics.MODEL_SERVICE_DISCOVERY_OPERATION
+        ]
+        assert labels["continued_with_fallback"] is True
+
+    def test_a_uc_listing_that_never_answers_doesnt_hold_the_launch(self, monkeypatch):
+        _stub_location(monkeypatch, ["main.ucode.vision"])
+        release = threading.Event()
+
+        def stuck(workspace, token, *, parent_schema, view, gateway_fallback):
+            release.wait(10)
+            return [], None
+
+        monkeypatch.setattr(copilot, "list_model_service_entries", stuck)
+        monkeypatch.setattr(copilot, "LOCATION_LISTING_SECONDS", 0.01)
+        try:
+            [model] = copilot.location_catalog({"workspace": WS}, "main.ucode", with_images=True)
+        finally:
+            release.set()
+
+        assert model.id == "main.ucode.vision"
+        assert not model.image_input
+
+    def test_only_a_launch_that_asks_for_images_lists_the_schema(self, monkeypatch):
+        seen = _stub_location(
+            monkeypatch,
+            ["main.ucode.vision"],
+            listed=[ModelServiceEntry("main.ucode.vision", image_input=True)],
+        )
+
+        [model] = copilot.location_catalog({"workspace": WS}, "main.ucode")
+
+        assert "uc_listing" not in seen
+        assert not model.image_input
+
+    def test_system_ai_takes_its_image_marks_from_the_cached_listing(self, monkeypatch):
+        seen = _stub_location(
+            monkeypatch,
+            ["system.ai.vision"],
+            cached=[ModelServiceEntry("system.ai.vision", image_input=True)],
+        )
+
+        [model] = copilot.location_catalog({"workspace": WS}, "system.ai", with_images=True)
+
+        assert "uc_listing" not in seen
+        assert model.image_input
+
+    def test_system_ai_lists_its_image_marks_when_nothing_is_cached(self, monkeypatch):
+        seen = _stub_location(
+            monkeypatch,
+            ["system.ai.vision"],
+            listed=[ModelServiceEntry("system.ai.vision", image_input=True)],
+        )
+
+        [model] = copilot.location_catalog({"workspace": WS}, "system.ai", with_images=True)
+
+        assert seen["uc_listing"] == ("system.ai", None)
+        assert model.image_input
+
+    def test_a_copilot_launch_on_a_location_registers_its_image_models_with_vision(
+        self, monkeypatch
+    ):
+        _stub_location(
+            monkeypatch,
+            ["main.ucode.vision"],
+            listed=[ModelServiceEntry("main.ucode.vision", image_input=True)],
+        )
+
+        models = copilot._session_catalog({"workspace": WS}, [], None, "main.ucode")
+        [entry] = copilot.render_providers_config(models, PROXY, "secret")["models"]
+
+        assert entry["capabilities"]["supports"]["vision"] is True
 
     def test_an_empty_schema_says_so(self, monkeypatch):
         _stub_location(monkeypatch, [], error="Unity Gateway returned no Anthropic model ids")
@@ -1532,6 +1889,70 @@ class TestRenderProvidersConfig:
             opus: ("claude-opus-5-5", "Claude Opus 5.5"),
         }
         assert len({f"{m['provider']}/{m['id']}" for m in config["models"]}) == 3
+
+
+class TestImageInput:
+    """Copilot drops an image, a tool result's too, unless the model's row says it takes images."""
+
+    HAIKU = "system.ai.claude-haiku-5-5"
+    MINI = "system.ai.gpt-5-4-mini"
+
+    def listings(self) -> tuple[list[ModelServiceEntry], AnthropicModelCatalog]:
+        entries = [
+            ModelServiceEntry(self.HAIKU, image_input=True),
+            ModelServiceEntry(self.MINI, image_input=True),
+            ModelServiceEntry(GPT, image_input=False),
+            ModelServiceEntry(SONNET),
+        ]
+        gateway = AnthropicModelCatalog(
+            model_ids=[self.HAIKU, SONNET],
+            model_id_to_display_name={},
+            model_id_to_limits={self.HAIKU: (1_000_000, 128_000)},
+        )
+        return entries, gateway
+
+    def test_rows_say_vision_for_the_models_the_listing_says_take_images(self):
+        entries, gateway = self.listings()
+        state = {
+            "copilot_catalog": copilot.catalog_state(
+                copilot.catalog_from_listings(entries, [], gateway)
+            )
+        }
+
+        config = copilot.render_providers_config(copilot.copilot_catalog(state), PROXY, "secret")
+
+        supports = {
+            m["wireModel"]: m.get("capabilities", {}).get("supports", {}) for m in config["models"]
+        }
+        assert supports[self.HAIKU] == {
+            "reasoningEffort": True,
+            "reasoning_effort": ["low", "medium", "high", "xhigh", "max"],
+            "vision": True,
+        }
+        assert supports[self.MINI]["vision"] is True
+        assert "vision" not in supports[GPT]
+        assert "vision" not in supports[SONNET]
+
+    def test_a_managed_list_takes_what_discovery_saw(self):
+        entries, gateway = self.listings()
+        discovered = copilot.catalog_from_listings(entries, [], gateway)
+        state = {
+            "copilot_static_models": [self.MINI, SONNET],
+            "copilot_catalog": copilot.catalog_state(discovered),
+        }
+
+        assert {m.id: m.image_input for m in copilot.copilot_catalog(state)} == {
+            self.MINI: True,
+            SONNET: False,
+        }
+
+    def test_a_catalog_saved_without_image_input_takes_no_images(self):
+        saved = copilot.catalog_state(catalog(self.HAIKU))
+        del saved["image_input"]
+
+        [model] = copilot.copilot_catalog({"copilot_catalog": saved})
+
+        assert model.image_input is False
 
 
 class TestBuildRuntimeEnv:

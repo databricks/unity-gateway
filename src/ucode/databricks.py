@@ -52,6 +52,8 @@ from ucode.constants import (
     AGENT_VSCODE,
     API_ANTHROPIC_MESSAGES,
     API_GEMINI_GENERATE_CONTENT,
+    API_MLFLOW_CHAT_COMPLETIONS,
+    API_OPENAI_CHAT_COMPLETIONS,
     API_OPENAI_RESPONSES,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -59,6 +61,7 @@ from ucode.constants import (
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
+from ucode.smart_routing.routing import claude_discovery_model_id
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import ug_headers
@@ -2816,6 +2819,9 @@ _GATEWAY_MODELS_PATH = "/ai-gateway/v1/models"
 # Match the probe's UC budget because it may wait on discovery's gateway request.
 _GATEWAY_MODELS_TIMEOUT = 10
 _GATEWAY_MODELS_MAX_RETRIES = 2
+# A provider service's listing only refines its declared APIs, so a slow gateway gets one short try
+# rather than holding up the picker or the launch.
+_GATEWAY_PROVIDER_LISTING_TIMEOUT = 5
 # Recorded with `continued_with_fallback` when the gateway listing replaces a refused UC listing.
 # It categorizes as `operation_failed`, not the UC failure's `http_403`, so it isn't de-duplicated
 # into that failure.
@@ -2911,12 +2917,13 @@ class ModelServiceEntry:
 
     ``api_types`` is advisory: the gateway serves some models on routes they don't list, so callers
     use it to exclude non-chat models. It picks a route only for a model of no known family that the
-    user named (Pi). ``tool_calling`` is whether the listing says the model can call tools, or None
-    when it doesn't say."""
+    user named (Pi). ``tool_calling`` and ``image_input`` are whether the listing says the model
+    can call tools and take images, or None when it doesn't say."""
 
     id: str
     api_types: tuple[str, ...] = ()
     tool_calling: bool | None = None
+    image_input: bool | None = None
 
 
 def _model_service_api_types(service: dict, field: str = "supported_api_types") -> tuple[str, ...]:
@@ -2926,10 +2933,14 @@ def _model_service_api_types(service: dict, field: str = "supported_api_types") 
     return tuple(t for t in api_types if isinstance(t, str))
 
 
-def _model_service_tool_calling(service: dict) -> bool | None:
+def _model_service_capability(service: dict, name: str) -> bool | None:
     capabilities = service.get("capabilities")
-    value = capabilities.get("function_calling") if isinstance(capabilities, dict) else None
+    value = capabilities.get(name) if isinstance(capabilities, dict) else None
     return value if isinstance(value, bool) else None
+
+
+def _model_service_tool_calling(service: dict) -> bool | None:
+    return _model_service_capability(service, "function_calling")
 
 
 def _model_service_id(service: dict, *, parent_schema: str | None = None) -> str | None:
@@ -3029,6 +3040,11 @@ _GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlig
 # Credentials already warned that models came from the gateway listing. Discovery and the
 # configure probe can each take the fallback, in either order, and the user should hear it once.
 _GATEWAY_LISTING_WARNED: set[tuple[str, str]] = set()
+# A launch resolves its provider service more than once; failures are kept too, so a down gateway
+# costs one timeout per service.
+_GATEWAY_PROVIDER_API_TYPES_CACHE: dict[
+    tuple[str, str, str], tuple[dict[str, tuple[str, ...]], str | None]
+] = {}
 
 
 def cached_model_service_entries(workspace: str, token: str) -> list[ModelServiceEntry] | None:
@@ -3046,9 +3062,11 @@ def clear_model_services_cache() -> None:
     """Forget cached model-service listings (used by tests, and after a workspace switch)."""
     _MODEL_SERVICES_CACHE.clear()
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
+    _MESSAGES_TRANSLATED_MODELS_CACHE.clear()
     with _GATEWAY_MODEL_LISTING_LOCK:
         _GATEWAY_MODEL_LISTING_CACHE.clear()
         _GATEWAY_LISTING_WARNED.clear()
+    _GATEWAY_PROVIDER_API_TYPES_CACHE.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
     _CODEX_RELAY_LOOKUP_CACHE.clear()
@@ -3085,9 +3103,11 @@ def list_model_service_entries(
     token: str,
     *,
     parent_schema: str | None = None,
+    view: str | None = None,
     page_size: int = _MODEL_SERVICES_PAGE_SIZE,
     max_pages: int = 100,
     use_cache: bool = True,
+    gateway_fallback: bool = True,
 ) -> tuple[list[ModelServiceEntry], str | None]:
     """List model services in ``parent_schema`` (``system.ai`` by default) via the UC API.
 
@@ -3102,15 +3122,20 @@ def list_model_service_entries(
 
     When UC refuses the default-schema listing with HTTP 403 (for example, a token without the
     ``unity-catalog`` scope), the entries come from :func:`list_gateway_model_entries` instead;
-    if that also fails, the UC reason is returned.
+    if that also fails, the UC reason is returned. ``gateway_fallback=False`` skips that fallback
+    and its warning, for a caller that only wants what the UC listing says.
+
+    ``view`` is the listing's ``view`` parameter. Only ``FULL`` reports the capabilities of a
+    schema's own services, and it costs the server reads per row, so the default sends none.
 
     Successful default-schema results are memoized per workspace and credential for the life of the
-    process. Pass ``use_cache=False`` to force a fresh walk. Other schemas bypass the cache.
+    process. Pass ``use_cache=False`` to force a fresh walk. Other schemas and views bypass the
+    cache.
     """
     parent = (
         f"schemas/{parent_schema}" if parent_schema is not None else _MODEL_SERVICE_PARENT_SCHEMA
     )
-    use_cache = use_cache and parent == _MODEL_SERVICE_PARENT_SCHEMA
+    use_cache = use_cache and parent == _MODEL_SERVICE_PARENT_SCHEMA and view is None
     if use_cache:
         cached = _MODEL_SERVICES_CACHE.get((workspace, token))
         if cached is not None:
@@ -3128,7 +3153,7 @@ def list_model_service_entries(
 
     def get_page(url: str) -> tuple[dict | list | None, str | None]:
         nonlocal deferred_failure_url
-        if page_token is not None or parent != _MODEL_SERVICE_PARENT_SCHEMA:
+        if page_token is not None or parent != _MODEL_SERVICE_PARENT_SCHEMA or not gateway_fallback:
             return _get_model_services_page(url, token)
         with metrics.http_failure_reported_by_caller():
             payload, reason = _get_model_services_page(url, token)
@@ -3149,6 +3174,8 @@ def list_model_service_entries(
             "parent": parent,
             "page_size": str(page_size),
         }
+        if view:
+            params["view"] = view
         if service_filter:
             params["filter"] = service_filter
         if page_token:
@@ -3188,6 +3215,7 @@ def list_model_service_entries(
                         model_id,
                         _model_service_api_types(service),
                         _model_service_tool_calling(service),
+                        _model_service_capability(service, "image_input"),
                     )
         page_token = data.get("next_page_token") or None
         if not page_token:
@@ -3201,6 +3229,7 @@ def list_model_service_entries(
     listed_by_gateway = False
     if (
         not listed
+        and gateway_fallback
         and parent == _MODEL_SERVICE_PARENT_SCHEMA
         and _gateway_listing_may_work_around(last_reason)
     ):
@@ -3323,10 +3352,60 @@ def _fetch_gateway_model_entries(
                 model_id,
                 _model_service_api_types(model, "api_types"),
                 _model_service_tool_calling(model),
+                _model_service_capability(model, "image_input"),
             )
     if not entries:
         return [], "Unity Gateway model listing returned no models"
     return [entries[model_id] for model_id in sorted(entries)], None
+
+
+def list_gateway_provider_api_types(
+    workspace: str, token: str, service_name: str
+) -> tuple[dict[str, tuple[str, ...]], str | None]:
+    """The API types Unity Gateway serves each model of Model Provider Service ``service_name`` on,
+    keyed by the provider's own model id, and why listing failed.
+
+    The listing is scoped by the provider-service header. Its types include the APIs the gateway
+    translates a model to, not only the ones the service declares, so a model listed on Chat
+    Completions is served there even when the service declares no Chat API for it.
+    """
+    key = (workspace, token, service_name)
+    if (cached := _GATEWAY_PROVIDER_API_TYPES_CACHE.get(key)) is not None:
+        return dict(cached[0]), cached[1]
+    types, reason = _fetch_gateway_provider_api_types(workspace, token, service_name)
+    _GATEWAY_PROVIDER_API_TYPES_CACHE[key] = (types, reason)
+    return dict(types), reason
+
+
+def _fetch_gateway_provider_api_types(
+    workspace: str, token: str, service_name: str
+) -> tuple[dict[str, tuple[str, ...]], str | None]:
+    url = f"{workspace_origin(workspace)}{_GATEWAY_MODELS_PATH}"
+    # Detached so the listing's status doesn't relabel the caller's measurement, which carries on
+    # with the declared APIs when it fails.
+    with metrics.without_measurement():
+        with metrics.http_failure_reported_by_caller():
+            payload, reason = _http_get_json(
+                url,
+                token,
+                timeout=_GATEWAY_PROVIDER_LISTING_TIMEOUT,
+                max_retries=0,
+                headers={MODEL_PROVIDER_SERVICE_HEADER: service_name},
+            )
+        if payload is None:
+            reason = reason or "unknown error"
+            metrics.failure(metrics.api_operation(url), reason, continued_with_fallback=True)
+            return {}, reason
+    data = payload.get("data") if isinstance(payload, dict) else None
+    types: dict[str, tuple[str, ...]] = {}
+    for model in data if isinstance(data, list) else []:
+        if not isinstance(model, dict) or not isinstance(model.get("query_name"), str):
+            continue
+        # Ids can name the model as `<service>.<model>`, as `provider_model_ids` reads them.
+        model_id = model["query_name"].strip().removeprefix(f"{service_name}.")
+        if model_id:
+            types.setdefault(model_id, _model_service_api_types(model, "api_types"))
+    return types, None
 
 
 def _is_not_found_reason(reason: str | None) -> bool:
@@ -4024,7 +4103,15 @@ _MULTI_API_PROVIDER_TYPES = (
 GEMINI_ENTERPRISE_PROVIDER_TYPE = "gemini_enterprise"
 # MPS routes preserve each tool's native API; custom providers must expose that same API.
 _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
-    "claude": ("anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"),
+    "claude": (
+        "anthropic",
+        "amazon_bedrock",
+        "bedrock_mantle",
+        "openai",
+        "azure_openai",
+        "microsoft_foundry",
+        "custom",
+    ),
     "codex": (
         "openai",
         "azure_openai",
@@ -4034,15 +4121,21 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "custom",
     ),
     "gemini": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
-    "antigravity": (GEMINI_ENTERPRISE_PROVIDER_TYPE,),
-    "copilot": (*_MULTI_API_PROVIDER_TYPES, "github_copilot"),
-    # These agents speak every API their providers serve; see `agents/provider_models.py`.
-    **dict.fromkeys(("opencode", "kilo"), _MULTI_API_PROVIDER_TYPES),
-    # Pi also calls a Vertex service's Gemini models on generateContent.
-    "pi": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE),
+    # Antigravity speaks the Gemini API and Chat Completions; see `agents/antigravity.py`.
+    "antigravity": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE, "custom"),
+    "copilot": (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE, "github_copilot"),
+    # These agents speak every API their providers serve, and call a Vertex service's Gemini models
+    # on generateContent; see `agents/provider_models.py`.
+    **dict.fromkeys(
+        ("opencode", "kilo", "pi"), (*_MULTI_API_PROVIDER_TYPES, GEMINI_ENTERPRISE_PROVIDER_TYPE)
+    ),
 }
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
 _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
+# Provider types whose Responses and Chat Completions models the gateway serves to Claude Code on
+# its Messages route by translating, for the models its model catalog approves. Its Anthropic
+# listing for the service names those models.
+MESSAGES_TRANSLATED_PROVIDER_TYPES: tuple[str, ...] = ("openai", "azure_openai")
 
 # Provider types that expose Bedrock-style model ids (e.g.
 # `us.anthropic.claude-sonnet-4-6`, or region-less `anthropic.claude-*` on
@@ -4594,10 +4687,65 @@ def tool_provider_service_choices(
     services, reason = list_model_provider_services(workspace, token)
     if reason is not None:
         return [], reason
-    choices = [
-        (s["name"], provider_service_label(s)) for s in services if service_usable_for_tool(tool, s)
+    usable_services: list[dict] = []
+    gateway_down = False
+    unchecked = 0
+    for s in services:
+        usable = service_usable_for_tool(tool, s)
+        if not usable and _reads_gateway_listing(tool, s):
+            # After one failed listing the rest would likely fail too, each costing a timeout.
+            if gateway_down:
+                unchecked += 1
+                continue
+            enriched, listing_reason = with_gateway_api_types(s, workspace, token)
+            gateway_down = listing_reason is not None
+            usable = service_usable_for_tool(tool, enriched)
+        if usable:
+            usable_services.append(s)
+    if gateway_down:
+        print_warning(
+            "Unity Gateway's model listing failed, so provider services whose models only the "
+            "gateway translates aren't listed. Name one with --provider to check it directly."
+            + (f" ({unchecked} more not checked.)" if unchecked else "")
+        )
+    if tool == "claude":
+        usable_services = _drop_services_claude_is_not_served_on(usable_services, workspace, token)
+    return [(s["name"], provider_service_label(s)) for s in usable_services], None
+
+
+def _drop_services_claude_is_not_served_on(
+    services: list[dict], workspace: str, token: str
+) -> list[dict]:
+    """Keep a Messages-translated service only when the gateway serves Claude Code one of its
+    models, so the picker never offers a service that launch would refuse. A listing that fails
+    or times out says nothing about the service, so it stays, with a warning, as launch does."""
+    translated = [
+        s for s in services if s.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES
     ]
-    return choices, None
+    if not translated:
+        return services
+
+    def served(service: dict) -> tuple[list[str], str | None]:
+        with metrics.without_measurement():
+            return claude_translated_targets(workspace, token, service["name"], service)
+
+    # Each listing runs in a copy of this context, so request headers carry over. Up to 16 run at
+    # once, each within its wall-clock deadline, so the picker usually waits one deadline at most.
+    with ThreadPoolExecutor(max_workers=min(len(translated), 16)) as pool:
+        jobs = [pool.submit(contextvars.copy_context().run, served, s) for s in translated]
+        results = {
+            s["name"]: cast("tuple[list[str], str | None]", job.result())
+            for s, job in zip(translated, jobs, strict=True)
+        }
+    unserved = {name for name, (targets, reason) in results.items() if not targets and not reason}
+    unverified = {name: reason for name, (_targets, reason) in results.items() if reason}
+    if unverified:
+        names = ", ".join(f"'{name}'" for name in sorted(unverified))
+        print_warning(
+            f"Couldn't check which models the gateway serves Claude Code on {names} "
+            f"({next(iter(unverified.values()))}); listing them anyway."
+        )
+    return [s for s in services if s["name"] not in unserved]
 
 
 def provider_service_label(service: dict) -> str:
@@ -4634,6 +4782,14 @@ def _provider_service_unusable_reason(tool: str, service: dict, service_name: st
                 f"which only {display} can use. Pick a Model Provider Service with an API key "
                 f"for {tool}."
             )
+        if tool == AGENT_CLAUDE and provider_type in MESSAGES_TRANSLATED_PROVIDER_TYPES:
+            # An unknown relayed type falls back to the Claude entry, but the gateway translates
+            # Messages only for API-key services.
+            return (
+                f"Model provider service '{service_name}' relays a subscription, which Claude "
+                f"Code can't use on a '{provider_type}' provider. Pick a Model Provider Service "
+                f"with an API key for {tool}."
+            )
     elif provider_type == GITHUB_COPILOT_PROVIDER_TYPE:
         return (
             f"Model provider service '{service_name}' is a GitHub Copilot provider that doesn't "
@@ -4647,15 +4803,57 @@ def _provider_service_unusable_reason(tool: str, service: dict, service_name: st
     return None
 
 
+# The API types that serve Chat Completions; `agents/provider_models.py` reads them too.
+CHAT_COMPLETIONS_API_TYPES = (API_OPENAI_CHAT_COMPLETIONS, API_MLFLOW_CHAT_COMPLETIONS)
+# Key under which a provider service carries the gateway listing's API types per target, from
+# `list_gateway_provider_api_types`. It widens what the service declares, never narrows it.
+GATEWAY_TARGET_API_TYPES = "gateway_target_api_types"
+
+
 def provider_targets_for_tool(tool: str, service: dict) -> list[str]:
     """Return declared targets compatible with the tool's provider API."""
     targets = service.get("targets") or []
     if tool in ("claude", "codex"):
-        # MPS requests pass through without API translation.
-        api_type = API_ANTHROPIC_MESSAGES if tool == "claude" else API_OPENAI_RESPONSES
+        api_types = {API_ANTHROPIC_MESSAGES} if tool == "claude" else {API_OPENAI_RESPONSES}
+        if tool == "claude" and service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
+            # Candidates only: the gateway's Anthropic listing decides which it translates.
+            api_types |= {API_OPENAI_RESPONSES, API_OPENAI_CHAT_COMPLETIONS}
         target_api_types = service.get("target_api_types") or {}
-        return [target for target in targets if api_type in (target_api_types.get(target) or ())]
+        return [target for target in targets if api_types & set(target_api_types.get(target) or ())]
+    if tool == "antigravity" and service.get("provider_type") != GEMINI_ENTERPRISE_PROVIDER_TYPE:
+        # Outside Gemini Enterprise, Antigravity CLI speaks only Chat Completions. A target that
+        # declares no APIs is kept for the model's own check to decide.
+        target_api_types = service.get("target_api_types") or {}
+        gateway_api_types = service.get(GATEWAY_TARGET_API_TYPES) or {}
+        return [
+            target
+            for target in targets
+            if not target_api_types.get(target)
+            or {*target_api_types[target], *gateway_api_types.get(target, ())}
+            & set(CHAT_COMPLETIONS_API_TYPES)
+        ]
     return targets
+
+
+def _reads_gateway_listing(tool: str, service: dict) -> bool:
+    # Antigravity's Chat Completions also covers models the gateway translates, which the service
+    # doesn't declare, so the gateway's listing decides them.
+    provider_type = service.get("provider_type", "")
+    return (
+        tool == "antigravity"
+        and provider_type != GEMINI_ENTERPRISE_PROVIDER_TYPE
+        and tool_supports_provider_type(tool, provider_type)
+        and not service.get("relayed")
+    )
+
+
+def with_gateway_api_types(service: dict, workspace: str, token: str) -> tuple[dict, str | None]:
+    """``service`` with the gateway listing's API types per target, and why listing failed; a
+    failed listing leaves the declared APIs alone."""
+    gateway_types, reason = list_gateway_provider_api_types(workspace, token, service["name"])
+    if reason is not None:
+        _debug("gateway models", f"provider service listing failed: {reason}")
+    return {**service, GATEWAY_TARGET_API_TYPES: gateway_types}, reason
 
 
 def service_usable_for_tool(tool: str, service: dict) -> bool:
@@ -4693,6 +4891,8 @@ def resolve_provider_service(
             suffix = f" Available for {tool}: {', '.join(usable)}." if usable else ""
             detail = f" ({get_reason})" if get_reason and "404" not in get_reason else ""
             return None, f"Model provider service '{service_name}' was not found.{detail}{suffix}"
+    if _reads_gateway_listing(tool, match):
+        match, _ = with_gateway_api_types(match, workspace, token)
     unusable = _provider_service_unusable_reason(tool, match, service_name)
     if unusable is not None:
         return None, unusable
@@ -5126,14 +5326,26 @@ def fetch_anthropic_gateway_models(
         if catalog.request_identity == _anthropic_request_identity(url, request_headers):
             metrics.annotate(cache_hit=True)
             return catalog.raw_models, None
-    deadline = time.monotonic() + 2.0
+    return _anthropic_gateway_models_within(
+        workspace, token, headers, 2.0, "Claude gateway model catalog refresh deadline exceeded"
+    )
+
+
+def _anthropic_gateway_models_within(
+    workspace: str, token: str, headers: dict[str, str], seconds: float, deadline_reason: str
+) -> tuple[list[dict] | None, str | None]:
+    """Every page of the gateway's Anthropic listing, or ``deadline_reason`` once ``seconds`` of
+    wall-clock time pass, even mid-response."""
+    deadline = time.monotonic() + seconds
     result: Future[tuple[list[dict] | None, str | None]] = Future()
 
     def fetch() -> None:
         if result.set_running_or_notify_cancel():
             try:
                 result.set_result(
-                    _fetch_anthropic_gateway_models(workspace, token, headers, deadline)
+                    _fetch_anthropic_gateway_models(
+                        workspace, token, headers, deadline, deadline_reason
+                    )
                 )
             except BaseException as exc:
                 result.set_exception(exc)
@@ -5143,7 +5355,10 @@ def fetch_anthropic_gateway_models(
     try:
         return result.result(timeout=max(0, deadline - time.monotonic()))
     except FutureTimeoutError:
-        return None, "Claude gateway model catalog refresh deadline exceeded"
+        return None, deadline_reason
+
+
+_NO_ANTHROPIC_GATEWAY_MODELS = "AI Gateway returned no Anthropic models"
 
 
 def _valid_anthropic_models(models: list) -> list[dict]:
@@ -5155,7 +5370,11 @@ def _valid_anthropic_models(models: list) -> list[dict]:
 
 
 def _fetch_anthropic_gateway_models(
-    workspace: str, token: str, headers: dict[str, str], deadline: float
+    workspace: str,
+    token: str,
+    headers: dict[str, str],
+    deadline: float,
+    deadline_reason: str = "Claude gateway model catalog refresh deadline exceeded",
 ) -> tuple[list[dict] | None, str | None]:
     models: list[dict] = []
     cursors: set[str] = set()
@@ -5163,7 +5382,7 @@ def _fetch_anthropic_gateway_models(
     for _ in range(100):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return None, "Claude gateway model catalog refresh deadline exceeded"
+            return None, deadline_reason
         payload, reason, _ = _get_anthropic_models_json(
             workspace, token, headers=headers, params=params, timeout=remaining, max_retries=0
         )
@@ -5175,7 +5394,7 @@ def _fetch_anthropic_gateway_models(
             return None, "AI Gateway returned an invalid Anthropic model catalog"
         models.extend(_valid_anthropic_models(page))
         if not data.get("has_more"):
-            return (models, None) if models else (None, "AI Gateway returned no Anthropic models")
+            return (models, None) if models else (None, _NO_ANTHROPIC_GATEWAY_MODELS)
         cursor = data.get("last_id")
         if not isinstance(cursor, str) or not cursor or cursor in cursors:
             return None, "AI Gateway returned an invalid Anthropic pagination cursor"
@@ -5786,6 +6005,73 @@ def list_anthropic_provider_models(
     workspace: str, token: str, service_name: str
 ) -> tuple[list[str], str | None]:
     return _anthropic_listing(workspace, token, provider=service_name)
+
+
+# Discovery and launch both ask which of a Messages-translated service's models the gateway serves
+# Claude Code, so one listing per service and credential answers both. Only a listing that serves
+# a model is kept, so a failed or empty one is asked again.
+_MESSAGES_TRANSLATED_MODELS_CACHE: dict[tuple[str, str, str], list[str]] = {}
+# Discovery lists these services before the picker opens, and launch before Claude Code starts,
+# so a slow gateway mustn't hold either.
+MESSAGES_TRANSLATED_LISTING_TIMEOUT = 5.0
+
+
+def _decode_gateway_model_alias(model_id: str) -> str:
+    """The id behind an alias the gateway puts on listed ids that name neither Claude nor
+    Anthropic. Only an exact re-encoding is decoded, so a model that merely starts with the
+    alias prefix is left alone."""
+    original = model_id.removeprefix("anthropic-aigw-").partition("-")[2]
+    return original if original and claude_discovery_model_id(original) == model_id else model_id
+
+
+@metrics.timed(
+    metrics.MESSAGES_TRANSLATED_LISTING_DURATION_MS,
+    reason_result=True,
+    continued_with_fallback=True,
+    cache_hit=False,
+)
+def messages_translated_served_models(
+    workspace: str, token: str, service_name: str
+) -> tuple[list[str], str | None]:
+    """The models the gateway's Anthropic listing serves for ``service_name``, and why listing
+    failed. An empty listing is not a failure; a malformed or incomplete one is."""
+    key = (workspace, token, service_name)
+    cached = _MESSAGES_TRANSLATED_MODELS_CACHE.get(key)
+    if cached is not None:
+        metrics.annotate(cache_hit=True)
+        return list(cached), None
+    models, reason = _anthropic_gateway_models_within(
+        workspace,
+        token,
+        {MODEL_PROVIDER_SERVICE_HEADER: service_name},
+        MESSAGES_TRANSLATED_LISTING_TIMEOUT,
+        f"the listing took over {MESSAGES_TRANSLATED_LISTING_TIMEOUT:g} seconds",
+    )
+    if reason == _NO_ANTHROPIC_GATEWAY_MODELS:
+        reason = None
+    # The listing may alias an id and name a model as `<service>.<model>`; targets use the bare id.
+    served = list(
+        dict.fromkeys(
+            _decode_gateway_model_alias(model["id"]).removeprefix(f"{service_name}.")
+            for model in models or []
+        )
+    )
+    if served:
+        _MESSAGES_TRANSLATED_MODELS_CACHE[key] = served
+    return list(served), reason
+
+
+def claude_translated_targets(
+    workspace: str, token: str, service_name: str, service: dict
+) -> tuple[list[str], str | None]:
+    """The models Claude Code can pin on Messages-translated ``service``: its candidate targets
+    the gateway serves, or, for an allow-all service none of whose targets are served, whatever the
+    gateway serves. Also returns why listing failed."""
+    served, reason = messages_translated_served_models(workspace, token, service_name)
+    allowed = [
+        target for target in provider_targets_for_tool("claude", service) if target in served
+    ]
+    return allowed or (served if service.get("allow_all_targets") else []), reason
 
 
 def list_codex_provider_models(

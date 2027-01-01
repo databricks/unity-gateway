@@ -16,7 +16,7 @@ import time
 import tomllib
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -75,7 +75,12 @@ from ucode.databricks import (
     list_anthropic_models,
     maybe_add_gpt_1m_suffix,
 )
-from ucode.launcher import exec_or_spawn, restore_inherited_summary_setting
+from ucode.launcher import (
+    exec_or_spawn,
+    restore_inherited_summary_setting,
+    spawn_and_wait,
+    unwinds_ending_signals,
+)
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -1995,6 +2000,8 @@ class _ClaudeModelSettingGuard:
                 self._lock = None
 
 
+# Outermost, so every other cleanup runs before ug dies of the signal.
+@unwinds_ending_signals
 @restore_inherited_summary_setting(
     retain=lambda: progress_summary_revision_enabled(selected_version())
 )
@@ -2011,9 +2018,15 @@ def launch_claude(
     default_model: str | None = None,
     orchestrator_root_model: str | None = None,
     relayed: bool = False,
+    private_settings: bool = False,
+    scrub_settings: Callable[[dict], dict] | None = None,
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
-    """Launch Claude in the first-prompt routing PTY wrapper."""
+    """Launch Claude in the first-prompt routing PTY wrapper.
+
+    ``private_settings``: the composed settings hold secrets besides a relayed launch's OAuth.
+    ``scrub_settings`` returns such settings without them; given it, the launch's files stay for
+    the agent view as a non-private launch's do, with the settings scrubbed when ug exits."""
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
     from ucode.agents.claude import (
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
@@ -2275,15 +2288,20 @@ def launch_claude(
         os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
         # Any interactive session can be moved into the agent view and respawned from this
-        # launch's files after ug exits. A relayed launch's settings hold OAuth, so they never outlive it.
+        # launch's files after ug exits. A relayed launch's settings hold OAuth, and private ones
+        # other secrets, so they never outlive it unless the secrets can be scrubbed out.
+        scrubbed_on_exit = private_settings and scrub_settings is not None
         launch_directory = (
             TemporaryDirectory(prefix=LAUNCH_DIRECTORY_PREFIX, dir=APP_DIR)
-            if relayed or claude_print_mode(remaining)
+            if relayed
+            or (private_settings and not scrubbed_on_exit)
+            or claude_print_mode(remaining)
             else persistent_launch_directory(APP_DIR)
         )
         with (
             launch_directory as directory,
             closing(SessionFileWrites()) as file_writes,
+            ExitStack() as before_directory_exits,
         ):
             launch_dir = Path(directory)
             settings_path = launch_dir / "settings.json"
@@ -2437,7 +2455,11 @@ def launch_claude(
                 persistent_cache=claude_plan.persistent_cache,
             )
             try:
-                if relayed:
+                if relayed or private_settings:
+                    if scrubbed_on_exit and scrub_settings is not None:
+                        before_directory_exits.callback(
+                            _scrub_private_settings, settings_path, scrub_settings
+                        )
                     # The normal dry-run writer prints settings, which may contain OAuth.
                     settings_path.touch(mode=0o600)
                     settings_path.write_text(
@@ -2481,28 +2503,40 @@ def launch_claude(
                     log_path=CLAUDE_PTY_LOG,
                 )
             else:
-                metrics.agent_handoff()
-                proc = subprocess_cross_os.popen(
-                    argv, stdin=subprocess.PIPE if stdin_prompt is not None else None
-                )
-                if stdin_prompt is not None and proc.stdin is not None:
-                    # ug consumed stdin to route the prompt, so hand Claude the same bytes.
-                    try:
-                        proc.stdin.write(stdin_prompt)
-                        proc.stdin.close()
-                    except BrokenPipeError:
-                        pass
-                try:
-                    returncode = proc.wait()
-                except KeyboardInterrupt:
-                    proc.send_signal(signal.SIGINT)
-                    returncode = proc.wait()
+                # ug consumed stdin to route the prompt, so it hands Claude the same bytes.
+                returncode = spawn_and_wait(argv, stdin=stdin_prompt)
     finally:
         try:
             model_setting.restore()
         finally:
             restore_smart_routing_env(launch_env_before)
     sys.exit(returncode)
+
+
+def _scrub_private_settings(path: Path, scrub_settings: Callable[[dict], dict]) -> None:
+    """Rewrite a launch's private settings without their secrets, or delete them when that
+    fails, before the launch directory decides whether to stay.
+
+    The scrubbed copy replaces the file whole, so a signal mid-write never leaves part of it."""
+    scrubbed_path = path.with_name(f".{path.name}.scrubbed")
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise ValueError("settings are not an object")
+        scrubbed_path.touch(mode=0o600)
+        scrubbed_path.write_text(
+            json.dumps(scrub_settings(settings), indent=2) + "\n", encoding="utf-8"
+        )
+        os.replace(scrubbed_path, path)
+    except FileNotFoundError:
+        return
+    except BaseException as exc:
+        # Secrets must not outlive ug, whatever went wrong, including an ending signal.
+        for leftover in (path, scrubbed_path):
+            with suppress(OSError):
+                leftover.unlink()
+        if not isinstance(exc, Exception):
+            raise
 
 
 # TODO: Replace with /codex/v1/models once /codex/v1/models can send GPT models as well.

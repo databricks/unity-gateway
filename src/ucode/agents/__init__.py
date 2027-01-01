@@ -22,7 +22,9 @@ from ucode.config_io import ToolSpec, is_dry_run
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, AGENT_COPILOT
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
+    MESSAGES_TRANSLATED_PROVIDER_TYPES,
     AnthropicModelCatalog,
+    claude_translated_targets,
     get_databricks_token,
     install_ai_tools,
     install_databricks_cli,
@@ -555,6 +557,26 @@ def resolve_provider_models(
     if tool != "claude":
         return None, None, relayed
     targets = provider_targets_for_tool(tool, service)
+    if service.get("provider_type") in MESSAGES_TRANSLATED_PROVIDER_TYPES:
+        # Pin only a model the gateway serves on Messages, so the default isn't one it refuses.
+        served, reason = claude_translated_targets(state["workspace"], token, provider, service)
+        if reason:
+            # A failed listing says nothing about the service's models, so don't block the launch.
+            fallback = "its declared targets" if targets else "no pinned model"
+            print_warning(
+                f"Couldn't check which models of '{provider}' the gateway serves Claude Code "
+                f"({reason}). Continuing with {fallback}; the gateway may refuse them."
+            )
+        elif not served:
+            return (
+                None,
+                f"The gateway doesn't serve Claude Code any model of '{provider}' yet. Pick "
+                "another provider, or ask an admin to approve one of its models in the gateway's "
+                "model catalog.",
+                relayed,
+            )
+        else:
+            targets = served
     models = map_claude_family_models(targets)
     if not models and targets:
         models = {"default": targets[0]}
@@ -598,6 +620,14 @@ def resolve_gemini_provider_model(
     targets = [t for t in (service.get("targets") or []) if isinstance(t, str) and t]
     # An allow-all service serves any of its provider's models, beyond those it declares.
     allow_all = bool(service.get("allow_all_targets"))
+    if tool == "antigravity":
+        targets, persisted, error = antigravity.provider_launch_choices(
+            state, service, provider, targets, explicit_model
+        )
+        if error:
+            return None, error
+    else:
+        persisted = gemini.persisted_provider_model()
     if explicit_model:
         if explicit_model in targets or allow_all:
             return explicit_model, None
@@ -606,11 +636,6 @@ def resolve_gemini_provider_model(
             f"Model '{explicit_model}' is not a target of provider service '{provider}'. "
             f"Available: {available}."
         )
-    persisted = (
-        antigravity.persisted_provider_model(state)
-        if tool == "antigravity"
-        else gemini.persisted_provider_model()
-    )
     if allow_all and persisted and not targets:
         return persisted, None
     if not targets:

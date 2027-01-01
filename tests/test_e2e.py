@@ -27,6 +27,7 @@ from urllib import request as urllib_request
 import pytest
 from typer.testing import CliRunner
 
+from tests import home_isolation
 from tests.conftest import e2e_state_for, write_fake_executable
 from tests.e2e_diagnostics import sanitize
 from tests.opencode_diagnostics import opencode_succeeded, run_opencode
@@ -34,8 +35,10 @@ from tests.pi_timeout_diagnostics import run_pi_validation
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
+    MESSAGES_TRANSLATED_PROVIDER_TYPES,
     build_shared_base_urls,
     build_tool_base_url,
+    claude_translated_targets,
     discover_model_services,
     fetch_codex_models,
     fetch_gemini_models,
@@ -267,18 +270,34 @@ class TestModelProviderServicesDiscovery:
             # Names are stripped of the `model-provider-services/` API prefix.
             assert svc["name"] and "/" not in svc["name"]
 
-    def test_tool_filter_matches_provider_type(self, e2e_workspace, e2e_token):
+    def test_tool_filter_matches_provider_type(self, e2e_workspace, e2e_token, capsys):
         services, reason = list_model_provider_services(e2e_workspace, e2e_token)
         if is_model_provider_feature_unavailable(reason):
             pytest.skip("Model Provider Service feature not enabled on this workspace")
         assert reason is None
         claude_names, _ = list_tool_provider_services("claude", e2e_workspace, e2e_token)
+        warning = " ".join(capsys.readouterr().out.split())
         codex_names, _ = list_tool_provider_services("codex", e2e_workspace, e2e_token)
-        # claude routes through Anthropic and Bedrock services (Bedrock only when
-        # it exposes Claude models); codex through OpenAI.
-        assert set(claude_names) == {
-            s["name"] for s in services if service_usable_for_tool("claude", s)
+        usable = {s["name"]: s for s in services if service_usable_for_tool("claude", s)}
+        translated = {
+            name
+            for name, s in usable.items()
+            if s["provider_type"] in MESSAGES_TRANSLATED_PROVIDER_TYPES
         }
+
+        # claude routes through Anthropic and Bedrock services (Bedrock only when it exposes
+        # Claude models), and OpenAI services the gateway translates for it; codex through OpenAI.
+        assert set(claude_names) - translated == set(usable) - translated
+        assert set(claude_names) <= set(usable)
+        for name in set(claude_names) & translated:
+            # A kept OpenAI or Azure OpenAI service was either served, which discovery cached, or
+            # named in the warning because its listing failed.
+            if f"'{name}'" in warning:
+                continue
+            targets, reason = claude_translated_targets(
+                e2e_workspace, e2e_token, name, usable[name]
+            )
+            assert targets and reason is None, (name, reason)
         assert set(codex_names) == {
             s["name"] for s in services if service_usable_for_tool("codex", s)
         }
@@ -811,6 +830,10 @@ class TestCodexLaunch:
             )
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows ProgramData config.toml check")
+    @pytest.mark.skipif(
+        home_isolation.HOME is not None,
+        reason="writes %ProgramData%, which the machine-wide guard blocks without a workspace",
+    )
     def test_windows_programdata_config_toml_loaded_by_codex(self):
         """Verify Windows Codex reads ``%ProgramData%\\OpenAI\\Codex\\config.toml`` with no user config."""
         from ucode.managed_files import windows_codex_system_config_path
@@ -1395,6 +1418,78 @@ class TestPiLaunch:
                 f"Pi launch failure: family={family} model={model} rc={result.returncode} "
                 f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
             )
+
+    def test_ug_headers_reach_the_wire_with_their_literal_values(self, tmp_path, monkeypatch):
+        """The installed Pi sends each `UG_HEADERS` header through ug's launch extension.
+
+        Pi runs a header value starting with `!` and expands `$NAME` in one; these must arrive
+        as written. A local capture server stands in for the gateway, so no workspace is needed.
+        """
+        import ucode.config_io as config_io_mod
+        from tests.test_e2e_user_agent import (
+            _CaptureServer,
+            _header,
+            _no_request_msg,
+            _run_until_first_request,
+        )
+        from ucode.agents import pi
+
+        _require_binary("pi")
+        installed = pi.parse_version(pi.agent_version("pi"))
+        if installed is not None and installed < pi.UG_HEADERS_VERSION:
+            pytest.skip("the installed Pi predates launch headers (0.80.4)")
+        pi_dir = tmp_path / "pi-home" / ".pi" / "agent"
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(pi, "PI_CONFIG_DIR", pi_dir)
+        monkeypatch.setattr(pi, "PI_CONFIG_PATH", pi_dir / "models.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", pi_dir / "settings.json")
+        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "pi-settings.backup.json")
+        monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "pi-models.backup.json")
+        monkeypatch.setattr(
+            pi, "PI_LAUNCH_HEADERS_EXTENSION_PATH", tmp_path / "pi-home" / "ug-launch-headers.js"
+        )
+        monkeypatch.setattr(pi, "save_state", lambda _state: None)
+        monkeypatch.setenv(
+            "UG_HEADERS",
+            "x-databricks-traffic-id: testenv://liteswap/a\nX-Odd: !exit 1 $HOME\n"
+            "user-agent: other",
+        )
+        server = _CaptureServer()
+        server.start()
+        try:
+            url = f"{server.base_url}/ai-gateway/anthropic"
+            state = {
+                "workspace": server.base_url,
+                "claude_models": {"sonnet": "test-claude-model"},
+                "base_urls": {"pi": {"claude": url, "openai": url, "gemini": url}},
+            }
+            _, *prompt = pi.validate_cmd("pi")
+            launch_headers = pi._launch_headers(prompt)
+            assert launch_headers.args, (
+                "ug couldn't read the installed Pi's version, so it sent no headers"
+            )
+            pi.write_tool_config(state, "test-claude-model", token="test-token")
+            # The static bearer gives Pi's `ug auth-token` apiKey command something to print.
+            env = {
+                **pi.build_runtime_env("test-token"),
+                **launch_headers.env,
+                "DATABRICKS_BEARER": "t",
+            }
+            # Windows can't start the npm `pi.cmd` shim by its bare name.
+            result = _run_until_first_request(
+                subprocess_cross_os.resolve_command(["pi", *launch_headers.args, *prompt]),
+                env,
+                server,
+                "/ai-gateway/anthropic",
+            )
+            request = server.first_request_with_path_prefix("/ai-gateway/anthropic")
+        finally:
+            server.stop()
+
+        assert request is not None, _no_request_msg(server, result)
+        assert _header(request, "x-databricks-traffic-id") == "testenv://liteswap/a"
+        assert _header(request, "X-Odd") == "!exit 1 $HOME"
+        assert (_header(request, "User-Agent") or "").startswith("ucode/")
 
 
 # ---------------------------------------------------------------------------

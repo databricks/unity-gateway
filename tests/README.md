@@ -1172,8 +1172,9 @@ removals, and byte changes remain visible. These are offline checks of the snaps
 the managed integration journeys exercise real configure and override rejection.
 
 `test_ug_headers.py` covers the `UG_HEADERS` parser and the `--header` flag, `test_databricks.py`
-ug's own requests carrying them, and `test_agent_codex.py` `UG_HEADERS` reaching a Codex launch's
-`-c` headers (plain and smart-routed) without writing its profile. `test_request_tags.py` and
+ug's own requests carrying them, and `test_agent_codex.py` `UG_HEADERS` reaching a Codex launch
+(plain and smart-routed) through `env_http_headers` variables, with no value on the command line and
+no profile write. `test_request_tags.py` and
 `test_agent_codex.py` cover Isaac launch tags reaching both `UG_CODEX_REQUEST_TAGS` (which a locked
 provider sends) and the launch overlay's `-c` header, managed tag precedence, ASCII-only output, and
 unchanged tags on invalid input. No automated test checks the
@@ -1242,7 +1243,7 @@ the plugin, revert removing the files and keeping the guard, the sudo allowlist,
 needing every file, an unreadable mod folder, and non-UTF-8 managed settings. It also covers
 headless configure (installing beside an existing managed file, skipping without one, and a
 terminal hint when sudo needs a password), and the Windows install and removal under Program Files. `native_claude/test_mod.py` validates the mod and runs its merge tests
-(`native_claude/header_mod_tests`). `native_claude/recipe_mod_tests/request_gate.test.ts` checks standalone
+(`native_claude/header_mod_tests`). `test_claude_header_mod.py::test_the_mods_built_in_reservations_are_the_headers_ug_reserves` checks that the mod's built-in reserved list matches ug's. `native_claude/recipe_mod_tests/request_gate.test.ts` checks standalone
 gate admission, contention, deadlines and notices independently of request handling.
 `native_claude/recipe_mod_tests/route_classifier.test.ts` checks standalone route and alias classification; `recipe_ownership.test.ts` checks write provenance.
 `native_claude/recipe_mod_tests/register.test.ts` checks Isaac launch tags, managed tag precedence and reapplication after settings reload.
@@ -1701,6 +1702,7 @@ CUJ6 compares parsed Claude user settings across repeated configure calls. Its
 preservation check requires the exact UG Code plugin and marketplace entries
 alongside every seeded user setting; unexpected additions or changes still fail.
 
+The component fixture keeps both Desktop profiles and Cowork account discovery in its temporary directory.
 `test_cowork_plugin.py` covers active Cowork-root discovery, ambiguous-profile refusal,
 generated marketplace/plugin manifests and native profile MCP registrations, the generated connector skill naming Claude-only
 MCP servers with discovery and retry-later guidance, bounded descriptions and full connector lists for

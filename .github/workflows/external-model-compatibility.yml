@@ -36,19 +36,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          request_id="external-daily-$(date -u +%Y-%m-%d)"
+          today=$(date -u +%Y-%m-%d)
           failed=0
           # A harness takes providers when its file says which API it uses for them.
           for spec in factory/model_tests/harnesses/*.json; do
             grep -q '"provider_api"' "$spec" || continue
             harness=$(basename "$spec" .json)
-            # One harness that can't start mustn't cost the others their run.
-            if gh workflow run "$harness-model-compatibility.yml" --ref "$GITHUB_REF_NAME" \
-              -f provider=external -f models=families -f request_id="$request_id"; then
-              echo "Started $harness ($request_id)"
-            else
-              echo "::error::Couldn't start the $harness run."
-              failed=1
-            fi
+            # Anthropic has its own login, so its models run in a round of their own.
+            for provider in external anthropic; do
+              request_id="external-daily-$today"
+              if [ "$provider" != external ]; then request_id="external-daily-$provider-$today"; fi
+              # One harness that can't start mustn't cost the others their run.
+              if gh workflow run "$harness-model-compatibility.yml" --ref "$GITHUB_REF_NAME" \
+                -f provider="$provider" -f models=families -f request_id="$request_id"; then
+                echo "Started $harness $provider ($request_id)"
+              else
+                echo "::error::Couldn't start the $harness $provider run."
+                failed=1
+              fi
+            done
           done
           exit "$failed"
