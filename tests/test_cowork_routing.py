@@ -1273,11 +1273,13 @@ def test_spawn_validation_timeout_is_not_retried(
 ):
     requests, url, stalls = stallable_router
     # Only SessionStart's hook budget covers a second deadline, so a spawn gives up after one.
-    stalls["validations"] = [0.05, 0.05]
+    # Each validate response trickles for seconds, so only the spawn budget ends the wait.
+    stalls["validations"] = [0.2, 0.2]
     config = _real_transport_config(configured, monkeypatch, url)
     # The spawn validates with the budget it has left, so a shortened budget stands in here.
-    # Keep the spawn budget strictly below the validation deadline even on coarse clocks.
-    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.1)
+    # It leaves auth and worker startup ample time on a busy runner, so validation starts,
+    # and stays strictly below the validation deadline.
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 1.0)
     existing_threads = set(threading.enumerate())
     started = time.monotonic()
     output = cowork_routing.hook_output(spawn(), config)
@@ -1297,7 +1299,10 @@ def test_spawn_validation_timeout_is_not_retried(
         for _, labels in metric_observations(metrics_recorder, routing.metrics.HTTP_RETRY_COUNT)
         if labels.get("api_operation") == "routes_validate"
     ]
-    assert len([path for path in requests if path.endswith("routes:validate")]) <= 1
+    # The budget ran out during the one validation attempt, not before it began.
+    received = [t for event, t in stalls["validation_events"] if event == "request_received"]
+    assert len(received) == 1 and received[0] < returned, stalls["validation_events"]
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
     # A check the budget cut short caches no verdict, so no later spawn is disabled by it.
     assert not verdict_path.exists(), _safe_spawn_validation_diagnostics(
         verdict_path,
@@ -2639,6 +2644,48 @@ def test_unified_smart_router_interactive_applies_only_changes(cowork_cli, monke
     disabled = runner.invoke(cli.app, ["smart-router"])
     assert disabled.exit_code == 0, disabled.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+
+
+@pytest.mark.parametrize("command", [["smart-router"], ["smart-router", "enable"]])
+def test_unified_smart_router_picker_aborts_when_the_workspace_changes(
+    cowork_cli, monkeypatch, command
+):
+    from ucode.smart_routing import controls
+
+    runner, root, _ = cowork_cli
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    shown = state.load_state()
+
+    def switch_workspace(*args, **kwargs):
+        # Another terminal selects a different workspace while this picker is open.
+        other = state.load_state()
+        other["workspace"] = "https://other.example.com"
+        other["workspace_id"] = "other-id"
+        state.save_state(other)
+        return ["cowork"]
+
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", switch_workspace)
+    monkeypatch.setattr(
+        cowork, "configure_cowork", lambda *a, **kw: pytest.fail("refreshed another workspace")
+    )
+    result = runner.invoke(cli.app, command)
+    assert result.exit_code == 1, result.output
+    assert "workspace changed" in result.output
+    after = state.load_state()
+    assert after["workspace"].startswith("https://other.example.com")
+    assert after[cowork_routing.ENABLED_STATE_KEY] is shown[cowork_routing.ENABLED_STATE_KEY]
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_disable_all_is_a_noop_without_cowork(cowork_cli, monkeypatch):
+    runner, _, _ = cowork_cli
+    saved = state.load_state()
+    saved.pop("profile", None)
+    state.save_state(saved)
+    monkeypatch.setattr(cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected"))
+    result = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
+    assert result.exit_code == 0, result.output
+    assert "profile" not in result.output
 
 
 def test_smart_router_noninteractive_help():
