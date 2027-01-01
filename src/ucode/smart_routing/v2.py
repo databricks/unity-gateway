@@ -1347,12 +1347,10 @@ def audit_guarded_hook_skip(event: str, payload: dict, marker: str) -> None:
     if event != ROUTE_SUBAGENT_MOD_EVENT or payload.get("_guarded") is not True:
         return
     try:
-        tool_input = payload.get("tool_input")
-        task = routing.spawn_assignment(tool_input) if isinstance(tool_input, dict) else None
         session_log.append_decision(
             AGENT_CLAUDE,
             payload,
-            task or "",
+            "",  # A skipped routing call must not retain the prompt.
             routing.UnselectedRoutingDecision(rationale=marker),
             None,
             routing_ms=0,

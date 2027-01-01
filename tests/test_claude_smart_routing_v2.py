@@ -6819,6 +6819,8 @@ def test_silent_hook_records_a_denial_row_only_for_a_guarded_spawn(
         assert row["selected_model"] is None
         assert row["rationale"] == marker
         assert row["tool_use_id"] == "call-silent"
+        assert row["prompt"]["preview"] is None
+        assert row["prompt"]["length"] == 0
     else:
         assert rows == []
 
