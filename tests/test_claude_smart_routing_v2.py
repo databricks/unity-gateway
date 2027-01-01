@@ -6825,6 +6825,21 @@ def test_silent_hook_records_a_denial_row_only_for_a_guarded_spawn(
         assert rows == []
 
 
+def test_guarded_skip_does_not_retain_unvalidated_tool_input(monkeypatch, tmp_path):
+    _enable_hook_session(monkeypatch, tmp_path)
+    payload = {
+        "session_id": "private-skip",
+        "tool_use_id": "call-private",
+        "_guarded": True,
+        "tool_input": {"model": "private model", "subagent_type": {"prompt": "private text"}},
+    }
+    v2.audit_guarded_hook_skip("route-subagent-mod", payload, v2.HOOK_ROUTING_OFF_MARKER)
+    (row,) = session_log.read_decisions("claude", "private-skip")
+    assert row["tool_use_id"] == "call-private"
+    assert row["original"] == {"model": None, "subagent_type": None}
+    assert "private text" not in json.dumps(row)
+
+
 def test_guarded_hook_denial_row_write_failure_is_swallowed(monkeypatch):
     monkeypatch.setattr(
         session_log, "append_decision", Mock(side_effect=RuntimeError("log unavailable"))
