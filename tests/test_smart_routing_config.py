@@ -583,12 +583,8 @@ def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector
     expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3].copy()
     expected.pop(_NATIVE_TOOLS)
     if agent == AGENT_CLAUDE:
-        expected.update(
-            {
-                "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
-                "UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL": "null",
-            }
-        )
+        expected["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] = "1"
+        expected["UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL"] = "null"
     assert applied == {
         **expected,
         "INHERITED_SETTING": "preserved",
@@ -1465,16 +1461,10 @@ def test_enabled_default_uses_compact_agent_guidance_and_disables_summaries():
     assert env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
 
 
-@pytest.mark.parametrize(
-    "selector",
-    [
-        "subagent_orch_v0_router_policies_v3_compact_root_v0",
-        "subagent_orch_v0_router_policies_v3_compact_root_v1",
-        "subagent_orch_v0_router_policies_v3_compact_codex_v0",
-    ],
-)
+@pytest.mark.parametrize("suffix", ["compact_root_v0", "compact_root_v1", "compact_codex_v0"])
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_retired_compact_selectors_use_default_on_plain_launch(selector, agent):
+def test_retired_compact_selectors_use_default_on_plain_launch(suffix, agent):
+    selector = f"subagent_orch_v0_router_policies_v3_{suffix}"
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: selector}
     expected = config.resolve_environment(
         {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}, agent=agent

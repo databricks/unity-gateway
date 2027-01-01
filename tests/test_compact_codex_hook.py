@@ -231,11 +231,13 @@ def test_routed_codex_hook_keeps_compact_context(
 
 
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
-def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp_path, event):
-    revision = REVISION
-    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: revision}
+@pytest.mark.parametrize("recorded", [REVISION, f"{REVISION}_compact_codex_v0"])
+def test_compact_hook_supersedes_stale_context_when_unavailable(
+    monkeypatch, tmp_path, event, recorded
+):
+    env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
     session_env.start_session(env, directory=tmp_path)
-    session_env.record_session_revision(revision, env=env)
+    session_env.record_session_revision(recorded, env=env)
     config.apply_config(env, agent=AGENT_CODEX)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -247,7 +249,7 @@ def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp
     (directory / "SKILL.codex.md").write_bytes(skill.read_bytes())
     assert len(json.dumps(str(directory / "SKILL.codex.md")).encode()) > BUDGET
     monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
-    assert orchestrator.active_context(AGENT_CODEX, revision=revision) is None
+    assert orchestrator.active_context(AGENT_CODEX, revision=REVISION) is None
     output = orchestrator.hook_output(
         {"hook_event_name": event, "source": "compact", "session_id": "s1", "prompt": "fix"},
         agent=AGENT_CODEX,

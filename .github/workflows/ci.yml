@@ -80,8 +80,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      # Main saves this environment and pull requests restore it, so a PR installs nothing unless
-      # it changes uv.lock or pyproject.toml; uv itself is only needed to build it.
+      # Editable installs copy bundled skills into .venv, so skill edits also invalidate it.
       - &python-cache
         id: python-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -89,7 +88,7 @@ jobs:
           path: |
             .venv
             ${{ runner.temp }}/uv-python-dir
-          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'skills/**') }}
       - &setup-uv
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/setup-test-tools
