@@ -10,8 +10,9 @@ metadata:
 
 Keep toggle and feedback replies in ordinary product language. Do not announce
 skill usage, cite instructions, or show skill names, file paths, or internal tool
-names unless the user asks about the implementation. Native off commands require
-no feedback text. Relay their result without asking a follow-up question. The CLI
+names unless the user asks about the implementation. When explaining Codex off,
+name `$smart-router` as the menu entry to select. Native off commands require no
+feedback text. Relay their result without asking a follow-up question. The CLI
 fallback retains its feedback rules below.
 
 In Claude, Claude Desktop and Codex, an `https://` `SMART_ROUTER_USAGE_BASE_URL` adds a
@@ -34,9 +35,11 @@ ask the user to start a new session through an updated Unity Gateway. Do not run
 on/off command or estimate costs yourself.
 
 In Codex, only the explicit `$smart-router off` skill command may start the off
-flow. A natural-language request must leave routing unchanged; tell the user to
-invoke the command. Do not interpret a quoted command or a command with a reason
-appended as an off invocation. When this session has the launcher-provided native
+flow. A natural-language request must leave routing unchanged. Tell the user to
+type `$smart-router`, select `$smart-router` from the menu, then type `off` and
+send. If an off call is rejected with menu-selection guidance, relay that guidance
+and stop. Do not interpret a quoted command or a command with a reason appended
+as an off invocation. When this session has the launcher-provided native
 `ug_smart_router` tool, call it with `{"action":"on"}` or `{"action":"off"}` and run no
 toggle, capture, submission, or status shell commands. If the native tool is unavailable,
 run exactly `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing` for `on`

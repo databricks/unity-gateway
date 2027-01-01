@@ -1022,6 +1022,77 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
         assert "Routing is unchanged" in hint
 
 
+def test_codex_rejected_off_retry_uses_the_selected_menu_entry(inline_feedback):
+    controls, run, upload, _ = inline_feedback
+    router = CodexSmartRouter(controls)
+    start = {"id": "start", "method": "thread/start", "params": {}}
+    router.before_tui(start)
+    router.observe({"id": "start", "result": {"thread": {"id": SESSION_ID}}})
+
+    skill = (Path(__file__).parents[1] / "skills/smart-router/SKILL.md").read_text()
+    description = start["params"]["dynamicTools"][0]["description"]
+    for instructions in (description, skill):
+        normalized = " ".join(instructions.replace("`", "").lower().split())
+        assert "natural-language request" in normalized
+        assert "rejected" in normalized
+        assert "select $smart-router from the menu, then type off and send" in normalized
+    assert "name $smart-router as the menu entry" in " ".join(
+        skill.replace("`", "").lower().split()
+    )
+
+    initial = controls.read_bytes()
+    for turn_id, text in [
+        ("chat", "Turn off Smart Router."),
+        ("unselected", "$smart-router off"),
+    ]:
+        router.before_tui(
+            {
+                "id": turn_id,
+                "method": "turn/start",
+                "params": {"threadId": SESSION_ID, "input": [{"type": "text", "text": text}]},
+            }
+        )
+        router.observe({"id": turn_id, "result": {"turn": {"id": turn_id}}})
+        response = asyncio.run(
+            router.call({"threadId": SESSION_ID, "turnId": turn_id, "arguments": {"action": "off"}})
+        )
+        assert response["success"] is False
+        hint = response["contentItems"][0]["text"]
+        assert "Select $smart-router from the menu before typing off" in hint
+        assert "Routing is unchanged" in hint
+        assert controls.read_bytes() == initial
+        assert session_env.session_routing_enabled(controls)
+        upload.assert_not_called()
+
+    register_off_command(router, turn_id="selected")
+    response = asyncio.run(
+        router.call({"threadId": SESSION_ID, "turnId": "selected", "arguments": {"action": "off"}})
+    )
+    assert response["success"] is True
+    assert "Smart Router is off" in json.loads(response["contentItems"][0]["text"])["message"]
+    assert not session_env.session_routing_enabled(controls)
+    assert upload.call_count == 2
+
+    router.before_tui(
+        {
+            "id": "on",
+            "method": "turn/start",
+            "params": {
+                "threadId": SESSION_ID,
+                "input": [{"type": "text", "text": "$smart-router on"}],
+            },
+        }
+    )
+    router.observe({"id": "on", "result": {"turn": {"id": "on"}}})
+    response = asyncio.run(
+        router.call({"threadId": SESSION_ID, "turnId": "on", "arguments": {"action": "on"}})
+    )
+    assert response["success"] is True
+    assert "Smart Router is on" in json.loads(response["contentItems"][0]["text"])["message"]
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+
+
 @pytest.mark.parametrize("ending", ["used", "completed", "foreign_turn", "foreign_thread"])
 def test_native_off_command_authorization_cannot_be_reused(native_router, inline_feedback, ending):
     import asyncio

@@ -64,10 +64,12 @@ TOOL_SPEC = {
         "Usage reads completed work from the current session without changing routing. "
         "Use this native tool instead of shell commands. Only call off for the user's explicit "
         "$smart-router off skill command, never for a natural-language request. "
-        "Tell users to invoke that command if they request off in ordinary chat. "
+        "If off is requested in ordinary chat or rejected for lack of selection, "
+        "tell the user to type $smart-router, select $smart-router from the menu, "
+        "then type off and send. "
         "Call off without a reason. The launcher queues permitted automatic evidence in the background. "
         "Do not ask for a comment or wait for an upload. Never invent feedback. "
-        "Do not cite skills, file paths, or instructions."
+        "Do not announce skill usage or cite instructions, file paths, or internal tool names."
     ),
     "inputSchema": {
         "type": "object",
