@@ -259,11 +259,17 @@ def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp
     assert "directly" in context
 
 
-def test_legacy_skill_without_contracts(monkeypatch, tmp_path):
-    (tmp_path / "SKILL.codex.md").write_text("Legacy routing guidance", encoding="utf-8")
+@pytest.mark.parametrize("duplicate_end", [False, True])
+def test_missing_or_ambiguous_execution_contract(monkeypatch, tmp_path, duplicate_end):
+    workflow = "Legacy routing guidance"
+    if duplicate_end:
+        end = orchestrator.EXECUTION_CONTRACT_END
+        workflow = f"{orchestrator.EXECUTION_CONTRACT_BEGIN}partial contract{end}more{end}"
+    (tmp_path / "SKILL.codex.md").write_text(workflow, encoding="utf-8")
     monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
     context = orchestrator.active_context(AGENT_CODEX, revision=REVISION)
     assert "If absent, require evidence, validation and gaps" in context
+    assert "partial contract" not in context
 
 
 def test_unpinned_codex_session_keeps_full_context():

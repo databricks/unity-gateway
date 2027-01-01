@@ -763,7 +763,12 @@ def active_context(
         after_begin = full_workflow.partition(EXECUTION_CONTRACT_BEGIN)[2]
         execution, end, _ = after_begin.partition(EXECUTION_CONTRACT_END)
         delivery = read_execution
-        if end and execution.strip():
+        if (
+            end
+            and execution.strip()
+            and full_workflow.count(EXECUTION_CONTRACT_BEGIN) == 1
+            and full_workflow.count(EXECUTION_CONTRACT_END) == 1
+        ):
             delivery = f"Include this and any marked owner contract in each brief. Execution contract:\n{execution.strip()}"
         short = f"{header}{CODEX_PATH_BUDGET_WORKFLOW}{contract}"
         for prefix, text in ((context, delivery), (short, delivery), (short, read_execution)):
