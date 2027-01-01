@@ -123,6 +123,7 @@ they do not require waking a waiting parent. Preserve all requested facts and
 qualifications in that handoff.
 <!-- DELEGATED_OWNER_CONTRACT_END -->
 
+<!-- EXECUTION_CONTRACT_BEGIN -->
 Start from supplied evidence and entrypoints. Before each tool call, identify
 what it can settle that retained evidence cannot. Obtain the smallest sufficient
 evidence: locate with file names or symbols,
@@ -140,6 +141,7 @@ and necessary interpretation. Cover every caller requirement without a second
 reader-facing narrative; the parent must be able to answer from this handoff
 without repeating discovery. Preserve requested quotations and inventories.
 Do not turn a terminal answer into a progress update.
+<!-- EXECUTION_CONTRACT_END -->
 
 Pass known locations, decisions, and validation commands with the assignment.
 Do not rewrite the task as a larger investigation or attach a second overlapping

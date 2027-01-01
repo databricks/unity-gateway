@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import sys
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +16,7 @@ from ucode.smart_routing import config, orchestrator, session_env
 
 REVISION = config.DEFAULT_ENABLED_VERSION
 BUDGET = orchestrator.CODEX_HOOK_OUTPUT_BUDGET_BYTES
+READ_EXECUTION = "Read the execution contract in Full workflow before delegating"
 DELEGATE_FACTS = ("delegate this whole task now",)
 WORKFLOW_FACTS = (
     'agent_type "reviewer"',
@@ -54,6 +56,11 @@ WORKFLOW_FACTS = (
     "citations, qualifications and limitations",
     "do not infer model routing",
 )
+
+
+def _execution_contract(workflow):
+    section = workflow.partition("<!-- EXECUTION_CONTRACT_BEGIN -->")[2]
+    return section.partition("<!-- EXECUTION_CONTRACT_END -->")[0].strip()
 
 
 def _run_hook(monkeypatch, tmp_path, revision, *, delegate):
@@ -102,6 +109,8 @@ def test_compact_codex_hook_fits_and_keeps_routing_contract(monkeypatch, tmp_pat
         .strip()
     )
     assert contract in context
+    execution = _execution_contract(workflow)
+    assert (execution and execution in context) or READ_EXECUTION in context
 
 
 @pytest.mark.parametrize(
@@ -127,20 +136,20 @@ def test_routed_codex_hook_keeps_compact_context(
     windows_path,
     retain_contract,
 ):
+    directory = Path(__file__).resolve().parents[1] / "skills" / "smart-router-orchestrator"
+    skill = orchestrator.skills.skill_entrypoint(directory, AGENT_CODEX)
+    workflow = skill.read_text(encoding="utf-8")
     if path_bytes:
-        skill = orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)
         directory = tmp_path
         while len(str(directory).encode()) < path_bytes:
             directory /= component * (120 if component == "x" else 60)
         directory.mkdir(parents=True)
-        workflow = skill.read_text(encoding="utf-8")
         workflow = workflow.replace(
             "<!-- DELEGATED_OWNER_CONTRACT_END -->",
             "x" * contract_extra + "\n<!-- DELEGATED_OWNER_CONTRACT_END -->",
         )
         entrypoint = directory / "SKILL.codex.md"
         entrypoint.write_text(workflow, encoding="utf-8")
-        monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
         if windows_path:
             display_path = (
                 "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\"
@@ -161,6 +170,7 @@ def test_routed_codex_hook_keeps_compact_context(
             monkeypatch.setattr(
                 orchestrator.skills, "skill_entrypoint", lambda *_: WindowsEntrypoint()
             )
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
     session_env.start_session(env, directory=tmp_path)
     session_env.record_session_revision(REVISION, env=env)
@@ -199,6 +209,9 @@ def test_routed_codex_hook_keeps_compact_context(
     assert "UCODE_SMART_ROUTER_PYTHON" not in context
     assert len(context.encode()) <= BUDGET
     assert len(stdout.encode()) <= BUDGET
+    execution = _execution_contract(workflow)
+    assert execution
+    assert execution in context or (path_bytes and READ_EXECUTION in context)
     if contract_extra and retain_contract:
         assert "x" * contract_extra in context
     elif contract_extra:

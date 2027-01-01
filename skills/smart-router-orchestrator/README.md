@@ -25,13 +25,12 @@ Otherwise the feature is off; routing alone installs only `smart-router`.
 
 Routed `ug codex` sessions have no local provider relay. The orchestrator hook delivers
 the complete bundled skill on every root turn, except the v3 default, which
-delivers a compact workflow and the full marked owner contract with a pointer to the full
-skill. When the bundled skill carries delegated-owner markers the hook instructs the parent
-to include the contract in each child brief. Without those markers the hook delivers the
-workflow only and the parent's existing delegation instructions apply. Long paths shorten the
-compact workflow to keep the full path intact. If the owner contract itself cannot fit, the
-hook directs the root to read it from that path before delegating. If even the path cannot fit,
-the hook supersedes earlier orchestration guidance and directs the root to work directly.
+delivers a compact workflow with the marked owner and execution contracts and a pointer
+to the full skill. The root includes the marked contracts in each child brief. Long paths
+shorten the compact workflow first. If either contract cannot fit, or an older bundle lacks
+execution-contract markers, the root reads the missing text from the full skill before
+delegating. If even the path cannot fit, the hook supersedes earlier orchestration guidance
+and directs the root to work directly.
 
 `SKILL.claude.md` and `SKILL.codex.md` hold each agent's instructions. UG installs
 the selected file as `SKILL.md` and injects that same version through the hooks.

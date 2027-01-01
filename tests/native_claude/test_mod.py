@@ -2729,6 +2729,7 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         "no_proxy": "127.0.0.1,localhost",
     }
     env.update(capture_summary_launch_environment(tmp_path, monkeypatch, revision))
+    assert env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
     assert config.known_revision(revision)
     controls = tmp_path / "controls"
     controls.mkdir()
