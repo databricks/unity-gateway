@@ -7,7 +7,6 @@ import shlex
 import subprocess
 import sys
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 
@@ -110,7 +109,7 @@ def test_compact_codex_hook_fits_and_keeps_routing_contract(monkeypatch, tmp_pat
     )
     assert contract in context
     execution = _execution_contract(workflow)
-    assert (execution and execution in context) or READ_EXECUTION in context
+    assert execution and execution in context
 
 
 @pytest.mark.parametrize(
@@ -136,7 +135,7 @@ def test_routed_codex_hook_keeps_compact_context(
     windows_path,
     retain_contract,
 ):
-    directory = Path(__file__).resolve().parents[1] / "skills" / "smart-router-orchestrator"
+    directory = orchestrator.skill_directory()
     skill = orchestrator.skills.skill_entrypoint(directory, AGENT_CODEX)
     workflow = skill.read_text(encoding="utf-8")
     if path_bytes:
@@ -170,7 +169,7 @@ def test_routed_codex_hook_keeps_compact_context(
             monkeypatch.setattr(
                 orchestrator.skills, "skill_entrypoint", lambda *_: WindowsEntrypoint()
             )
-    monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
+        monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
     session_env.start_session(env, directory=tmp_path)
     session_env.record_session_revision(REVISION, env=env)
@@ -211,7 +210,7 @@ def test_routed_codex_hook_keeps_compact_context(
     assert len(stdout.encode()) <= BUDGET
     execution = _execution_contract(workflow)
     assert execution
-    assert execution in context or READ_EXECUTION in context
+    assert execution in context or (path_bytes and READ_EXECUTION in context)
     if contract_extra and retain_contract:
         assert "x" * contract_extra in context
     elif contract_extra:
