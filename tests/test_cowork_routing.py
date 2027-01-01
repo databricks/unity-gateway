@@ -2692,10 +2692,20 @@ def test_unified_smart_router_disable_all_is_a_noop_without_cowork(cowork_cli, m
     assert "profile" not in result.output
     assert state.load_state() == before
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
-    # Naming Cowork still asks for setup: only --all treats nothing-to-disable as a no-op.
+    # Naming Cowork, or picking it, is the same no-op when it is already off.
     named = runner.invoke(cli.app, ["smart-router", "disable", "--agents", "cowork"])
-    assert named.exit_code == 1, named.output
-    assert "profile" in named.output
+    assert named.exit_code == 0, named.output
+    assert "already off" in named.output
+    assert "profile" not in named.output
+    from ucode.smart_routing import controls
+
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *a, **kw: ["cowork"])
+    picked = runner.invoke(cli.app, ["smart-router", "disable"])
+    assert picked.exit_code == 0, picked.output
+    assert "already off" in picked.output
+    assert state.load_state() == before
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 
 
 def test_unified_smart_router_empty_picker_says_nothing_changed(cowork_cli, monkeypatch):

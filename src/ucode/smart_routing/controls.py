@@ -108,10 +108,6 @@ def change(*, enabled: bool, agents: str | None, all_agents: bool) -> None:
     shown = None
     if all_agents:
         names = [name for name in TARGETS if name in SUPPORTED]
-        if not enabled:
-            # Nothing to turn off is a no-op, not a setup error.
-            current = _enabled()
-            names = [name for name in names if name in current]
         unavailable = [name for name in TARGETS if name not in SUPPORTED]
         if enabled and unavailable:
             typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
@@ -138,9 +134,13 @@ def change(*, enabled: bool, agents: str | None, all_agents: bool) -> None:
         if not names:
             typer.echo("No agents selected. Nothing changed.")
             return
-    if not names:
-        typer.echo("Smart Router is already off. Nothing changed.")
-        return
+    if not enabled:
+        # Turning off a target that is already off is a no-op, not a setup error.
+        current = _enabled()
+        names = [name for name in names if name in current]
+        if not names:
+            typer.echo("Smart Router is already off. Nothing changed.")
+            return
     _apply(names, enabled, shown=shown)
 
 
