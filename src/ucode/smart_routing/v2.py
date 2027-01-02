@@ -1348,6 +1348,33 @@ _DISCARDED_MARKER = "(discarded: past spawn budget)"
 _UNRECORDABLE_MARKER = "(denied: pick could not be recorded without a tool_use_id)"
 _NO_ANSWER_MARKER = "(discarded: no router answer within the spawn budget)"
 _NO_PICK_MARKER = "(denied: router returned no usable pick)"
+HOOK_NO_HOST_MARKER = "(denied: routing hook had no workspace host)"
+HOOK_ROUTING_OFF_MARKER = "(denied: routing hook found routing off)"
+HOOK_NO_TOKEN_MARKER = "(denied: routing hook had no router token)"
+
+
+def audit_guarded_hook_skip(event: str, payload: dict, marker: str) -> None:
+    """Record why the hook printed nothing for a guarded mod spawn, which the mod then denies.
+
+    Best effort: the hook's output and the mod's deny never depend on this write.
+    """
+    if event != ROUTE_SUBAGENT_MOD_EVENT or payload.get("_guarded") is not True:
+        return
+    try:
+        # A skipped call has no routed task. Keep unvalidated tool input out of the log.
+        ids = {
+            k: payload[k] for k in ("session_id", "tool_use_id") if isinstance(payload.get(k), str)
+        }
+        session_log.append_decision(
+            AGENT_CLAUDE,
+            ids,
+            "",
+            routing.UnselectedRoutingDecision(rationale=marker),
+            None,
+            routing_ms=0,
+        )
+    except Exception:
+        logging.getLogger(__name__).debug("Could not record a guarded spawn denial", exc_info=True)
 
 
 def _marked(marker: str, rationale: str) -> str:
