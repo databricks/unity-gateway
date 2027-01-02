@@ -2753,11 +2753,22 @@ def test_bare_cloud_honours_the_managed_default_agent(fake, monkeypatch):
     assert _remote_agent(fake) == "codex"
 
 
-def test_bare_cloud_without_a_default_agent_uses_the_first_enabled_one(fake, monkeypatch):
+@pytest.mark.parametrize(
+    "enabled_agents",
+    [
+        {"codex": {}, "claude": {}},
+        {"cursor": {}, "codex": {}},
+    ],
+    ids=["codex-first", "cursor-before-codex"],
+)
+def test_bare_cloud_without_a_default_agent_uses_the_first_enabled_one(
+    fake, monkeypatch, enabled_agents
+):
     """Plain `ug` does the same when the managed config names no default agent."""
     interactive(monkeypatch)
-    config = {"enabled_agents": {"codex": {}, "claude": {}}}
+    config = {"enabled_agents": enabled_agents}
     monkeypatch.setattr(cloud, "load_managed_state", lambda _workspace: config)
+    monkeypatch.setattr(cloud, "applied_policy_receipt", lambda _state: (config, None))
     assert invoke("--profile", "test").exit_code == 0
     assert _remote_agent(fake) == "codex"
 
