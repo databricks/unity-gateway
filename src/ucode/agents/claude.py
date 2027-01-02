@@ -905,6 +905,29 @@ def _claude_request_headers(
     )
 
 
+def _provider_reaches_only_non_claude_models(
+    provider: str | None,
+    provider_models: dict[str, str] | None,
+    env: dict[str, str],
+    picker_catalog: AnthropicModelCatalog | None,
+) -> bool:
+    """Whether a Model Provider Service launch can reach only models other than Claude.
+
+    With the provider header a session reaches only that service's targets, which the picker
+    catalog lists, plus the models the launch pins and the service's Claude targets (which Claude
+    Code's own model names reach). A family shortcut row resolves through its pinned model; an
+    unpinned one falls back to Claude Code's own Claude model."""
+    if not provider or picker_catalog is None or not picker_catalog.model_ids:
+        return False
+    pins = {family: env.get(key) for family, key in CLAUDE_DEFAULT_MODEL_ENV_KEYS.items()}
+    models = [env.get("ANTHROPIC_MODEL"), *pins.values(), *(provider_models or {}).values()]
+    for model in picker_catalog.model_ids:
+        if model in pins and not pins[model]:
+            return False
+        models.append(pins.get(model) or model)
+    return not any(model and "claude" in model.lower() for model in models)
+
+
 def render_overlay(
     workspace: str,
     model: str | None,
@@ -1011,6 +1034,10 @@ def render_overlay(
                     if family in ("opus", "sonnet")
                     else family_model
                 )
+    # Tool search sends deferred tools and tool references, which the gateway serves only for
+    # Claude. A provider launch that can reach no Claude model loads its tools up front instead.
+    if _provider_reaches_only_non_claude_models(provider, provider_models, env, picker_catalog):
+        env["ENABLE_TOOL_SEARCH"] = "false"
     # Relayed omits apiKeyHelper so Claude Code's subscription OAuth stays the
     # Authorization credential; every other path uses it as the gateway auth.
     overlay: dict = {"env": env}

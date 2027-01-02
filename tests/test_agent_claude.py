@@ -377,6 +377,61 @@ class TestRenderOverlay:
         overlay, _ = claude.render_overlay(WS, "s4")
         assert overlay["env"]["ENABLE_TOOL_SEARCH"] == "true"
 
+    # A Model Provider Service launch reaches only that service's targets. When none of them is a
+    # Claude model, Claude Code's tool search has nothing it can use there.
+    _OPEN_MODELS = ["example.open-model-a", "example.open-model-b"]
+
+    def _provider_overlay(self, model_ids, *, provider_models=None, route_root_model=None):
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=model_ids, model_id_to_display_name={m: m for m in model_ids}
+        )
+        overlay, _ = claude.render_overlay(
+            WS,
+            None,
+            provider="main.default.open-models",
+            provider_models=provider_models,
+            route_root_model=route_root_model,
+            picker_catalog=catalog,
+        )
+        return overlay
+
+    def test_provider_with_only_non_claude_models_turns_tool_search_off(self):
+        overlay = self._provider_overlay(self._OPEN_MODELS, route_root_model=self._OPEN_MODELS[0])
+        assert overlay["env"]["ENABLE_TOOL_SEARCH"] == "false"
+
+    @pytest.mark.parametrize(
+        ("model_ids", "route_root_model", "provider_models"),
+        [
+            # A Claude target among the provider's models.
+            (_OPEN_MODELS + ["anthropic.claude-sonnet-4-6"], _OPEN_MODELS[0], None),
+            # The session starts on a Claude model.
+            (_OPEN_MODELS, "anthropic.claude-sonnet-4-6", None),
+            # A pinned Claude family model.
+            (_OPEN_MODELS, _OPEN_MODELS[0], {"haiku": "anthropic.claude-haiku-4-5"}),
+            # A family shortcut row that isn't pinned falls back to Claude Code's own Claude model.
+            (_OPEN_MODELS + ["haiku"], _OPEN_MODELS[0], None),
+            # No catalog to judge by.
+            ([], _OPEN_MODELS[0], None),
+        ],
+        ids=["claude-target", "claude-root", "claude-pin", "unpinned-shortcut", "no-catalog"],
+    )
+    def test_provider_that_can_reach_claude_keeps_tool_search(
+        self, model_ids, route_root_model, provider_models
+    ):
+        overlay = self._provider_overlay(
+            model_ids, provider_models=provider_models, route_root_model=route_root_model
+        )
+        assert overlay["env"]["ENABLE_TOOL_SEARCH"] == "true"
+
+    def test_non_claude_picker_without_a_provider_keeps_tool_search(self):
+        # Without a provider, Claude Code's own Claude models stay routable through the gateway.
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=self._OPEN_MODELS,
+            model_id_to_display_name={m: m for m in self._OPEN_MODELS},
+        )
+        overlay, _ = claude.render_overlay(WS, None, picker_catalog=catalog)
+        assert overlay["env"]["ENABLE_TOOL_SEARCH"] == "true"
+
     def test_enables_use_gateway(self):
         overlay, _ = claude.render_overlay(WS, "s4")
         assert overlay["env"]["CLAUDE_CODE_USE_GATEWAY"] == "1"
@@ -1509,6 +1564,48 @@ class TestWriteToolConfigManagedSettings:
             return "written"
 
         monkeypatch.setattr(claude, "reconcile_managed_file", fake_write_managed)
+
+    @pytest.mark.parametrize(
+        ("scope", "machine_wide_only"),
+        [("global", False), ("global", True), ("user", False)],
+        ids=["bare", "global", "user"],
+    )
+    @pytest.mark.parametrize(
+        ("targets", "tool_search"),
+        [
+            (["example.open-model-a", "example.open-model-b"], "false"),
+            (["example.open-model-a", "anthropic.claude-sonnet-4-6"], "true"),
+        ],
+        ids=["open-models-only", "with-claude"],
+    )
+    def test_provider_tool_search_in_each_configure_mode(
+        self, monkeypatch, scope, machine_wide_only, targets, tool_search
+    ):
+        """A provider reaching only models other than Claude gets tool search off wherever the
+        configure mode writes Claude's settings: per-user, machine-wide, or both."""
+        monkeypatch.setattr(managed_files, "_config_scope", scope)
+        monkeypatch.setattr(managed_files, "_machine_wide_only", machine_wide_only)
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(monkeypatch, private_writes, managed_writes)
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=targets, model_id_to_display_name={m: m for m in targets}
+        )
+        claude.write_tool_config(
+            {"workspace": WS, "codex_models": []},
+            None,
+            provider="main.default.open-models",
+            route_root_model=targets[0],
+            picker_catalog=catalog,
+        )
+        user_envs = [payload.get("env", {}) for _path, payload in private_writes]
+        managed_envs = [json.loads(text).get("env", {}) for _path, text in managed_writes]
+        if scope == "user" or not machine_wide_only:
+            assert user_envs and user_envs[0]["ENABLE_TOOL_SEARCH"] == tool_search
+        if scope == "global":
+            assert managed_envs and managed_envs[0]["ENABLE_TOOL_SEARCH"] == tool_search
+        else:
+            assert managed_envs == []
 
     def _write_managed_model_defaults(
         self,

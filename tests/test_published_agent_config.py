@@ -377,6 +377,18 @@ class TestClaudeFile:
         )
         assert "ANTHROPIC_MODEL" not in doc["env"]
 
+    def test_published_provider_keeps_tool_search_on_whatever_its_models(self):
+        """Known limitation: a published config is built without the provider's catalog, so the
+        machine-wide file keeps ug's default of tool search on even for a provider that reaches
+        only models other than Claude. The per-launch rule covers the other install modes."""
+        manifest = _manifest(
+            _raw_config(
+                claude_config={"models": {"model_provider_service": "main.default.open-models"}}
+            )
+        )
+        doc = machine.build_claude(manifest, WS).doc
+        assert doc["env"]["ENABLE_TOOL_SEARCH"] == "true"
+
 
 class TestCodexFiles:
     def test_requirements_lock_and_settings_defaults(self):
