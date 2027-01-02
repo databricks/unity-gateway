@@ -660,7 +660,9 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     assert body["route_options"] == [
         {"model": model, "harness": "claude"} for model in (HAIKU, SONNET)
     ]
-    assert 0 < options["timeout"] <= cowork_routing.ROUTE_TIMEOUT_SECONDS
+    # A coarse (Windows) monotonic clock can read zero elapsed; rounding at boot-scale
+    # monotonic values then lands just above the budget.
+    assert 0 < options["timeout"] <= cowork_routing.ROUTE_TIMEOUT_SECONDS + 1e-6
     assert request.get_header("X-claude-code-session-id") == "session"
     if log_held:
         assert session_log.read_decisions("cowork", "session") == []
