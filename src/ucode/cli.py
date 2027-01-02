@@ -4483,6 +4483,9 @@ def claude_router_hook_cmd(
         return
     # The payload names the session whose controls decide whether this hook routes.
     adopt_hook_session(payload)
+    if event == ROUTE_SUBAGENT_MOD_EVENT and host:
+        # Claim the call before reading controls or waiting for the router.
+        smart_routing_v2.note_mod_attempt(payload)
     environment = effective_environment(agent=AGENT_CLAUDE)
     # The toggle validates while the session controls still keep routing off.
     if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
@@ -4543,16 +4546,16 @@ def claude_router_hook_cmd(
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
-    if event == "route-subagent":
+    # A refusal needs no router token, so it holds even when the token cannot be fetched.
+    refusal = smart_routing_v2.installed_skill_refusal(
+        payload, hook_output=event == "route-subagent"
+    )
+    if event == "route-subagent" and not refusal:
         from ucode.smart_routing import orchestrator
 
         # A matching native mod attempt already owns this call; skip the token wait too.
         if orchestrator.consume_mod_route(payload):
             return
-    # A refusal needs no router token, so it holds even when the token cannot be fetched.
-    refusal = smart_routing_v2.installed_skill_refusal(
-        payload, hook_output=event == "route-subagent"
-    )
     if refusal is not None:
         sys.stdout.write(json.dumps(refusal))
         return
