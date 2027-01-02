@@ -381,9 +381,13 @@ class TestRenderOverlay:
     # Claude model, Claude Code's tool search has nothing it can use there.
     _OPEN_MODELS = ["example.open-model-a", "example.open-model-b"]
 
-    def _provider_overlay(self, model_ids, *, provider_models=None, route_root_model=None):
+    def _provider_overlay(
+        self, model_ids, *, provider_models=None, route_root_model=None, complete=True
+    ):
         catalog = db_mod.AnthropicModelCatalog(
-            model_ids=model_ids, model_id_to_display_name={m: m for m in model_ids}
+            model_ids=model_ids,
+            model_id_to_display_name={m: m for m in model_ids},
+            complete=complete,
         )
         overlay, _ = claude.render_overlay(
             WS,
@@ -429,6 +433,13 @@ class TestRenderOverlay:
     ):
         overlay = self._provider_overlay(
             model_ids, provider_models=provider_models, route_root_model=route_root_model
+        )
+        assert overlay["env"]["ENABLE_TOOL_SEARCH"] == "true"
+
+    def test_provider_with_a_partial_catalog_keeps_tool_search(self):
+        # A catalog with more pages than discovery read can hide a Claude model on a later page.
+        overlay = self._provider_overlay(
+            self._OPEN_MODELS, route_root_model=self._OPEN_MODELS[0], complete=False
         )
         assert overlay["env"]["ENABLE_TOOL_SEARCH"] == "true"
 
@@ -1598,7 +1609,7 @@ class TestWriteToolConfigManagedSettings:
         managed_writes: list = []
         self._patch(monkeypatch, private_writes, managed_writes)
         catalog = db_mod.AnthropicModelCatalog(
-            model_ids=targets, model_id_to_display_name={m: m for m in targets}
+            model_ids=targets, model_id_to_display_name={m: m for m in targets}, complete=True
         )
         claude.write_tool_config(
             {"workspace": WS, "codex_models": []},
@@ -1651,7 +1662,7 @@ class TestWriteToolConfigManagedSettings:
         )
         monkeypatch.setattr(claude, "managed_writes_allowed", lambda *a, **kw: False)
         catalog = db_mod.AnthropicModelCatalog(
-            model_ids=targets, model_id_to_display_name={m: m for m in targets}
+            model_ids=targets, model_id_to_display_name={m: m for m in targets}, complete=True
         )
         claude.write_tool_config(
             dict(state),
@@ -1670,7 +1681,7 @@ class TestWriteToolConfigManagedSettings:
         self._patch(monkeypatch, private_writes, managed_writes)
         targets = ["example.open-model-a", "example.open-model-b"]
         catalog = db_mod.AnthropicModelCatalog(
-            model_ids=targets, model_id_to_display_name={m: m for m in targets}
+            model_ids=targets, model_id_to_display_name={m: m for m in targets}, complete=True
         )
         claude.write_tool_config(
             {"workspace": WS, "codex_models": []},

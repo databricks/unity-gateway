@@ -925,7 +925,12 @@ def _provider_reaches_only_non_claude_models(
     catalog lists, plus the models the launch pins and the service's Claude targets (which Claude
     Code's own model names reach). A family shortcut row resolves through its pinned model; an
     unpinned one falls back to Claude Code's own Claude model."""
-    if not provider or picker_catalog is None or not picker_catalog.model_ids:
+    if (
+        not provider
+        or picker_catalog is None
+        or not picker_catalog.complete
+        or not picker_catalog.model_ids
+    ):
         return False
     pins = {family: env.get(key) for family, key in CLAUDE_DEFAULT_MODEL_ENV_KEYS.items()}
     models = [env.get("ANTHROPIC_MODEL"), *pins.values(), *(provider_models or {}).values()]
@@ -1193,6 +1198,7 @@ def default_model_picker_catalog(
         model_id_to_display_name=display_names,
         model_id_to_description=descriptions,
         error_msg=discovered_catalog.error_msg if discovered_catalog is not None else None,
+        complete=discovered_catalog is not None and discovered_catalog.complete,
     )
 
 

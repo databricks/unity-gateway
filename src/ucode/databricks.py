@@ -155,6 +155,9 @@ class AnthropicModelCatalog:
     model_id_to_limits: dict[str, tuple[int, int]] = field(default_factory=dict)
     raw_models: list[dict] | None = field(default=None, repr=False, compare=False)
     request_identity: str | None = field(default=None, repr=False, compare=False)
+    # Whether the gateway listed every model, with no further page. Only a complete catalog can
+    # rule a model out, so anything built another way counts as incomplete.
+    complete: bool = field(default=False, repr=False, compare=False)
 
 
 def _anthropic_request_identity(url: str, headers: dict[str, str]) -> str:
@@ -5443,6 +5446,7 @@ def list_anthropic_model_catalog(
     page = data.get("data", [])
     catalog = anthropic_model_catalog_from_models(page)
     if isinstance(page, list) and not data.get("has_more"):
+        catalog = replace(catalog, complete=True)
         models = _valid_anthropic_models(page)
         if models:
             return replace(catalog, raw_models=models, request_identity=identity)
