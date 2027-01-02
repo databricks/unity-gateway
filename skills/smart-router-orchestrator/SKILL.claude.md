@@ -11,7 +11,7 @@ description: >-
 model: inherit
 argument-hint: "[task]"
 metadata:
-  version: "1.6.2"
+  version: "1.6.3"
 
 ---
 
@@ -41,9 +41,9 @@ implementation, debugging or verification beyond facts in context and a bounded 
 assign the complete outcome to a native owner first; a connected investigation is one
 assignment even without parallel branches. Knowing the topic, filenames or entrypoints is
 not having the evidence. Do not investigate in the parent to decide whether to delegate.
-Finish directly when retained evidence supports the answer, a bounded lookup completes a
-small request, or delegation is prohibited or unavailable. The parent owns acceptance and
-cross-owner decisions and keeps no duplicate investigation.
+If delegation is prohibited or unavailable, work directly. Otherwise spawn a reviewer
+child for PR reviews of any size. For other tasks, answer directly from retained evidence
+or when a bounded lookup completes a small request.
 
 Use one owner per connected outcome. Add owners only for caller-required independent
 checks or non-overlapping outputs the request needs; do not split by numbered questions,
@@ -65,6 +65,9 @@ Brief each owner on outcome, context, scope, constraints, authority, acceptance 
 evidence and the delivery rule. Pass established findings, decisions, locations and known
 validation commands. Repeat in every brief: no recursive teams, return to the named owner,
 the role constraints, and these research rules.
+
+Children must not invoke the code-review skill.
+Children read files with Read, Grep and Glob, and use Bash only with literal paths: no $PWD, $HOME, brace expansion, loops or conditionals.
 
 Research: resolve caller requirements from named entrypoints and connected callers. Batch
 independent lookups; expand only for a specific gap. Stop when claims have evidence and
@@ -112,8 +115,7 @@ policy wins; report conflicts without clearing it.
 
 Check the result against the request. Read `git diff` for every file a helper changed,
 compare edits with neighboring code, and verify key claims against cited sources.
-Return gaps to the same owner. Take over its evidence if
-unavailable. Add reviewers only for caller requirements or distinct risks.
+Extra reviewers require a caller request or distinct risk.
 
 When the harness supports explicit answer delivery, decide acceptance first. If one
 completed owner's answer is ready, the entire final message is
