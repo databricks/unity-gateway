@@ -905,6 +905,14 @@ def _claude_request_headers(
     )
 
 
+# Any of these in a model id means it could be Claude, so the launch keeps tool search on.
+_CLAUDE_MARKERS = ("claude", "anthropic", *ANTHROPIC_FAMILIES)
+
+
+def _could_be_claude(model: str) -> bool:
+    return any(marker in model.lower() for marker in _CLAUDE_MARKERS)
+
+
 def _provider_reaches_only_non_claude_models(
     provider: str | None,
     provider_models: dict[str, str] | None,
@@ -925,7 +933,7 @@ def _provider_reaches_only_non_claude_models(
         if model in pins and not pins[model]:
             return False
         models.append(pins.get(model) or model)
-    return not any(model and "claude" in model.lower() for model in models)
+    return not any(model and _could_be_claude(model) for model in models)
 
 
 def render_overlay(
@@ -2469,13 +2477,19 @@ def write_tool_config(
         state,
         lambda base: _allow_ug_mcp_servers(
             apply_settings_passthrough(
-                _compose(
-                    base,
-                    enforce_model_default_hierarchy=(
-                        source_scoped_defaults
-                        or (provider is None and parent_schema is None and family_defaults is None)
-                    ),
-                    managed_settings_snapshots=managed_snapshots,
+                _with_managed_tool_search_on(
+                    _compose(
+                        base,
+                        enforce_model_default_hierarchy=(
+                            source_scoped_defaults
+                            or (
+                                provider is None
+                                and parent_schema is None
+                                and family_defaults is None
+                            )
+                        ),
+                        managed_settings_snapshots=managed_snapshots,
+                    )
                 ),
                 passthrough,
                 previous_leaves=previous_leaves,
@@ -2707,6 +2721,18 @@ def _delivered_admin_allowlist() -> list | None:
         ):
             return leaf[1]
     return None
+
+
+def _with_managed_tool_search_on(settings: dict) -> dict:
+    """Keep ug's tool search setting on in the machine-wide file.
+
+    Configure has no provider catalog to judge a provider by, and a launch that disagreed with
+    the file would need a privileged rewrite, so only the per-launch settings turn it off. An
+    admin's own value, applied afterwards, still wins."""
+    env = settings.get("env")
+    if isinstance(env, dict) and env.get("ENABLE_TOOL_SEARCH") == "false":
+        env["ENABLE_TOOL_SEARCH"] = "true"
+    return settings
 
 
 def _allow_ug_mcp_servers(settings: dict, admin_allowlist: list | None, names: set[str]) -> dict:

@@ -412,8 +412,17 @@ class TestRenderOverlay:
             (_OPEN_MODELS + ["haiku"], _OPEN_MODELS[0], None),
             # No catalog to judge by.
             ([], _OPEN_MODELS[0], None),
+            # A deployment alias that names a Claude family but not "claude".
+            (_OPEN_MODELS + ["prod-Sonnet-deployment"], _OPEN_MODELS[0], None),
         ],
-        ids=["claude-target", "claude-root", "claude-pin", "unpinned-shortcut", "no-catalog"],
+        ids=[
+            "claude-target",
+            "claude-root",
+            "claude-pin",
+            "unpinned-shortcut",
+            "no-catalog",
+            "family-alias",
+        ],
     )
     def test_provider_that_can_reach_claude_keeps_tool_search(
         self, model_ids, route_root_model, provider_models
@@ -1581,8 +1590,8 @@ class TestWriteToolConfigManagedSettings:
     def test_provider_tool_search_in_each_configure_mode(
         self, monkeypatch, scope, machine_wide_only, targets, tool_search
     ):
-        """A provider reaching only models other than Claude gets tool search off wherever the
-        configure mode writes Claude's settings: per-user, machine-wide, or both."""
+        """A provider reaching only models other than Claude gets tool search off in the per-user
+        settings. The machine-wide file always keeps it on, so configure and launch agree on it."""
         monkeypatch.setattr(managed_files, "_config_scope", scope)
         monkeypatch.setattr(managed_files, "_machine_wide_only", machine_wide_only)
         private_writes: list = []
@@ -1603,9 +1612,75 @@ class TestWriteToolConfigManagedSettings:
         if scope == "user" or not machine_wide_only:
             assert user_envs and user_envs[0]["ENABLE_TOOL_SEARCH"] == tool_search
         if scope == "global":
-            assert managed_envs and managed_envs[0]["ENABLE_TOOL_SEARCH"] == tool_search
+            assert managed_envs and managed_envs[0]["ENABLE_TOOL_SEARCH"] == "true"
         else:
             assert managed_envs == []
+
+    @pytest.mark.parametrize(
+        ("scope", "machine_wide_only"),
+        [("global", False), ("global", True)],
+        ids=["bare", "global"],
+    )
+    def test_unprivileged_provider_launch_after_configure_needs_no_machine_file_repair(
+        self, monkeypatch, scope, machine_wide_only
+    ):
+        """Scenario: `ug configure --provider` (no catalog at configure time) writes the machine-
+        wide file, then an unprivileged `ug claude --provider` launches with a catalog of models
+        other than Claude. Expected: the launch finds no conflict to repair and writes nothing
+        machine-wide, since the file keeps tool search on either way."""
+        monkeypatch.setattr(managed_files, "_config_scope", scope)
+        monkeypatch.setattr(managed_files, "_machine_wide_only", machine_wide_only)
+        provider = "main.default.open-models"
+        targets = ["example.open-model-a", "example.open-model-b"]
+        state = {"workspace": WS, "codex_models": []}
+
+        configure_writes: list = []
+        self._patch(monkeypatch, [], configure_writes)
+        claude.write_tool_config(dict(state), None, provider=provider)
+        assert configure_writes
+        machine_file = json.loads(configure_writes[-1][1])
+        assert machine_file["env"]["ENABLE_TOOL_SEARCH"] == "true"
+
+        launch_private: list = []
+        launch_managed: list = []
+        self._patch(
+            monkeypatch,
+            launch_private,
+            launch_managed,
+            existing_by_path={str(FAKE_MANAGED_PATH): machine_file},
+        )
+        monkeypatch.setattr(claude, "managed_writes_allowed", lambda *a, **kw: False)
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=targets, model_id_to_display_name={m: m for m in targets}
+        )
+        claude.write_tool_config(
+            dict(state),
+            None,
+            provider=provider,
+            route_root_model=targets[0],
+            picker_catalog=catalog,
+        )
+        assert launch_managed == []
+
+    def test_user_scope_provider_launch_turns_tool_search_off(self, monkeypatch):
+        monkeypatch.setattr(managed_files, "_config_scope", "user")
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(monkeypatch, private_writes, managed_writes)
+        targets = ["example.open-model-a", "example.open-model-b"]
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=targets, model_id_to_display_name={m: m for m in targets}
+        )
+        claude.write_tool_config(
+            {"workspace": WS, "codex_models": []},
+            None,
+            provider="main.default.open-models",
+            route_root_model=targets[0],
+            picker_catalog=catalog,
+        )
+        assert managed_writes == []
+        assert private_writes[0][1]["env"]["ENABLE_TOOL_SEARCH"] == "false"
 
     def _write_managed_model_defaults(
         self,

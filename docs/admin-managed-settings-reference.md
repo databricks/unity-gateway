@@ -284,7 +284,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `managedMcpServers` | Reserved |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. |
 | `allowedMcpServers` | Shared list |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |
 | `env.ENABLE_PROMPT_CACHING_1H` | Unity Gateway default |  | Yes | `"1"` | 1-hour prompt caching. |
-| `env.ENABLE_TOOL_SEARCH` | Unity Gateway default |  | Yes | `"true"` | Loads MCP tools on demand. |
+| `env.ENABLE_TOOL_SEARCH` | Unity Gateway default |  | Yes | `"true"` | Loads MCP tools on demand. A launch through a Model Provider Service that serves no Claude model turns it off for that session, only where no machine-wide file sets it. |
 | `permissions.deny` | Shared list |  | Yes |  | Unity Gateway adds `WebSearch`, because the gateway rejects Claude's hosted web search. |
 | `extraKnownMarketplaces.ucode-managed` | Reserved |  | Yes |  | Unity Gateway's managed marketplace: the directory its recipe mod loads from. |
 | `enabledPlugins.ug-smart-router-recipe@ucode-managed` | Reserved |  | Yes |  | Unity Gateway's recipe mod, which writes the smart-router recipe from the policy tier. |

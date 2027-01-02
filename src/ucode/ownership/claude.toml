@@ -249,7 +249,7 @@ note = "1-hour prompt caching."
 path = "env.ENABLE_TOOL_SEARCH"
 class = "default"
 value = "true"
-note = "Loads MCP tools on demand."
+note = "Loads MCP tools on demand. A launch through a Model Provider Service that serves no Claude model turns it off for that session, only where no machine-wide file sets it."
 
 [[managed_settings]]
 path = "permissions.deny"
