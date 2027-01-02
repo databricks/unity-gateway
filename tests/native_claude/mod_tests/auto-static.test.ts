@@ -22,6 +22,8 @@ const AUTO = {
     { model: OTHER, label: 'Haiku 4.5', autoModel: OTHER_ALIAS },
   ],
 };
+// Well past every chooser focus retry, so retry tuning does not change these tests.
+const CHOOSER_FOCUS_WINDOW_MS = 60_000;
 const OPTIONS = {
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
@@ -52,6 +54,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   const opened: string[] = [];
   const closed: string[] = [];
   const toasts: string[] = [];
+  const keyboard = { held: false, refusals: 0, broken: false };
   const chooser: {
     beforeModel?: () => Promise<void>;
     beforeOpen?: () => Promise<void>;
@@ -101,12 +104,26 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('ui.open', async ($, e) => {
     if (e.id === 'auto-models') await chooser.beforeOpen?.();
     opened.push(e.id);
+    if (e.focus) {
+      // Model the surface refusing a focus request while it is still settling.
+      if (keyboard.refusals > 0) keyboard.refusals -= 1;
+      else keyboard.held = true;
+    }
     return { value: { isPlaced: true } };
   });
   on('ui.close', ($, e) => {
     closed.push(e.id);
+    if (e.id === 'auto-models') keyboard.held = false;
     chooser.beforeClose?.();
     return { value: undefined };
+  });
+  on('ui.panes', () => {
+    if (keyboard.broken) throw new Error('ui.panes unavailable');
+    return {
+      value: opened.includes('auto-models')
+        ? [{id:'auto-models', title:'Auto mode: Choose your main model', isShown:true, isFocused:keyboard.held, isPlaced:true}]
+        : [],
+    };
   });
   on('ui.render', {component:'Pane'}, ($, e) => $.ui.resolve(e).Box({children:[]}));
   on('ui.toast', ($, e) => { toasts.push(e.text); return {value:undefined}; });
@@ -115,7 +132,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('session.start', () => ({ cwd: '/work' }));
   on('session.end', () => ({sessionId:'session'}));
   return {
-    env, writes, runs, opened, closed, toasts, store, commands, clock, chooser,
+    env, writes, runs, opened, closed, toasts, store, commands, clock, chooser, keyboard,
     async picker() {
       return $.ui.mount({
         plugin:'ug-smart-router', component:'Pane', requestId:'auto-models', surface:'terminal',
@@ -479,6 +496,70 @@ test('a failed deferred refocus cannot close a newer chooser', {options:OPTIONS}
   await refocus;
   expect(session.toasts).toEqual([]);
   expect(session.closed.length).toBe(closeCount);
+  await session.choose(OTHER);
+  expect(session.store[AUTO.storeKey]).toBe(OTHER);
+});
+
+test('a refused focus request is re-asked until the pane holds the keyboard', {options:OPTIONS}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS, MAIN);
+  await $.session.start(START);
+  session.keyboard.refusals = 3;
+  await $.command.run({command:'auto', args:''});
+  await session.clock.advance(0);
+  expect(session.keyboard.held).toBe(false);
+  expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThanOrEqual(2);
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
+  expect(session.keyboard.held).toBe(true);
+  const opens = session.opened.filter(id => id === 'auto-models').length;
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
+  expect(session.opened.filter(id => id === 'auto-models').length).toBe(opens);
+  await session.choose(OTHER);
+  expect(session.store[AUTO.storeKey]).toBe(OTHER);
+});
+
+test('chooser focus that never lands recovers instead of leaving an empty chooser', {options:OPTIONS}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS, MAIN);
+  await $.session.start(START);
+  session.keyboard.refusals = 1000;
+  await $.command.run({command:'auto', args:''});
+  await session.clock.advance(0);
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
+  expect(session.toasts.at(-1)).toContain('Try /model auto');
+  expect(session.closed).toContain('auto-models');
+  session.keyboard.refusals = 0;
+  await $.command.run({command:'auto', args:''});
+  await session.choose(OTHER);
+  expect(session.store[AUTO.storeKey]).toBe(OTHER);
+});
+
+test('an unusable ui.panes answer still re-asks for focus without recovering', {options:OPTIONS}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS, MAIN);
+  await $.session.start(START);
+  session.keyboard.broken = true;
+  await $.command.run({command:'auto', args:''});
+  await session.clock.advance(0);
+  const opens = session.opened.filter(id => id === 'auto-models').length;
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
+  expect(session.opened.filter(id => id === 'auto-models').length).toBeGreaterThan(opens);
+  expect(session.toasts).toEqual([]);
+  expect(session.closed).not.toContain('auto-models');
+  session.keyboard.broken = false;
+  await session.choose(OTHER);
+  expect(session.store[AUTO.storeKey]).toBe(OTHER);
+});
+
+test('a chooser that holds the keyboard does not re-ask for it', {options:OPTIONS}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS, MAIN);
+  await $.session.start(START);
+  await $.command.run({command:'auto', args:''});
+  expect(session.keyboard.held).toBe(true);
+  const opens = session.opened.filter(id => id === 'auto-models').length;
+  await session.clock.advance(0);
+  // The first ask re-opens once whatever the focus state is (native dismisses /model
+  // only after the callback); a chooser that already holds the keyboard re-asks never again.
+  expect(session.opened.filter(id => id === 'auto-models').length - opens).toBe(1);
+  await session.clock.advance(CHOOSER_FOCUS_WINDOW_MS);
+  expect(session.opened.filter(id => id === 'auto-models').length - opens).toBe(1);
   await session.choose(OTHER);
   expect(session.store[AUTO.storeKey]).toBe(OTHER);
 });
