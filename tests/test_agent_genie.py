@@ -345,19 +345,20 @@ def test_configure_genie_by_scope(monkeypatch, genie_home, scope):
         assert not (genie_home / "config.toml").exists()
 
 
-@pytest.mark.parametrize("exists", [True, False])
-def test_user_scope_genie_refuses_over_managed_files(monkeypatch, genie_home, tmp_path, exists):
-    """Genie-only `--user` setup under a published config still checks the enabled agents' files.
+def test_user_scope_genie_only_run_ignores_enabled_agents_managed_files(
+    monkeypatch, genie_home, tmp_path
+):
+    """Genie-only `--user` setup names no model agent, so an enabled agent's managed file is neither
+    refused over nor written.
 
-    The genie path syncs the config's MCP servers and skills for every enabled agent, so it
-    refuses like any other `--user` run when one of them has OS-managed settings, and proceeds
-    best effort when none exist.
+    The Genie-only run syncs the config's MCP servers for Genie alone and its skills, which live in
+    per-user folders, so it proceeds best effort while Claude's managed settings exist.
     """
     state = {"workspace": "https://example.databricks.com", "profile": "work"}
     manifest = {"enabled_agents": {"claude": {}}}
     claude_managed = tmp_path / "managed-settings.json"
-    if exists:
-        claude_managed.write_text("{}", encoding="utf-8")
+    claude_managed.write_text("{}", encoding="utf-8")
+    mcp_calls: list[dict] = []
     monkeypatch.setattr("ucode.agents.claude.managed_settings_path", lambda: claude_managed)
     monkeypatch.setattr("ucode.cli.load_state", lambda: state)
     monkeypatch.setattr("ucode.cli.save_state", lambda value: None)
@@ -370,36 +371,36 @@ def test_user_scope_genie_refuses_over_managed_files(monkeypatch, genie_home, tm
     )
     monkeypatch.setattr("ucode.cli._restore_mcp_after_workspace_switch", lambda *args: None)
     monkeypatch.setattr("ucode.cli._refresh_configured_policy", lambda *args: (manifest, False))
-    monkeypatch.setattr("ucode.cli._configure_managed_mcp_servers", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        "ucode.cli._configure_managed_mcp_servers",
+        lambda *args, **kwargs: mcp_calls.append(kwargs) or [],
+    )
     monkeypatch.setattr("ucode.cli._configure_managed_skills", lambda *args: True)
     monkeypatch.setattr("ucode.cli._configure_global_from_agent_config", lambda **kwargs: None)
     monkeypatch.setattr("ucode.cli.save_config_scope", lambda *args: None)
     result = CliRunner().invoke(
         app, ["configure", "--user", "--agents", "genie", "--profile", "work"]
     )
-    output = " ".join(result.output.split())
-    if exists:
-        assert result.exit_code == 1
-        assert "managed settings exist" in output
-        assert "applying the managed config" not in output
-        assert not genie.setup_managed()
-    else:
-        assert result.exit_code == 0, result.output
-        assert genie.setup_managed()
+    assert result.exit_code == 0, result.output
+    assert genie.setup_managed()
+    assert mcp_calls == [{"extra_agents": {"genie"}, "selected_agents": set()}]
 
 
 def test_user_scope_refused_genie_run_leaves_genie_unregistered(monkeypatch, genie_home, tmp_path):
     """A refused `--user` run that includes Genie must not register Genie first.
 
-    Claude and Codex are enabled and only Claude's managed file exists, so
-    `--agents codex,genie` refuses before the Genie registration, leaving nothing behind.
+    Claude and Codex are enabled and Codex's own managed file exists, so `--agents codex,genie`
+    refuses before the Genie registration, leaving nothing behind.
     """
     state = {"workspace": "https://example.databricks.com", "profile": "work", "mcp_clients": []}
     manifest = {"enabled_agents": {"claude": {}, "codex": {}}}
     claude_managed = tmp_path / "managed-settings.json"
     claude_managed.write_text("{}", encoding="utf-8")
+    codex_managed = tmp_path / "managed_config.toml"
+    codex_managed.write_text("x", encoding="utf-8")
     saved: list[dict] = []
     monkeypatch.setattr("ucode.agents.claude.managed_settings_path", lambda: claude_managed)
+    monkeypatch.setattr("ucode.agents.codex.codex_managed_config_path", lambda: codex_managed)
     monkeypatch.setattr("ucode.cli.load_state", lambda: state)
     monkeypatch.setattr("ucode.cli.save_state", lambda value: saved.append(value))
     monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda: None)
