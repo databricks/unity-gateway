@@ -1,4 +1,4 @@
-"""The opt-in Codex workflow fits the native hook budget without losing routing rules."""
+"""The default Codex workflow fits the native hook budget without losing routing rules."""
 
 import io
 import json
@@ -13,8 +13,9 @@ import pytest
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTER_CONFIG_VERSION_ENV_VAR
 from ucode.smart_routing import config, orchestrator, session_env
 
-REVISION = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_CODEX_V0
+REVISION = config.DEFAULT_ENABLED_VERSION
 BUDGET = orchestrator.CODEX_HOOK_OUTPUT_BUDGET_BYTES
+READ_EXECUTION = "Read the execution contract in Full workflow before delegating"
 DELEGATE_FACTS = ("delegate this whole task now",)
 WORKFLOW_FACTS = (
     'agent_type "reviewer"',
@@ -24,8 +25,8 @@ WORKFLOW_FACTS = (
     "owner contract",
     "do not poll",
     "wait_agent",
-    "model",
-    "reasoning_effort",
+    "Omit model and reasoning_effort on initial spawn",
+    "user, AGENTS.md or a skill",
     "acceptance criteria",
     "user",
     "routing controls",
@@ -56,6 +57,11 @@ WORKFLOW_FACTS = (
 )
 
 
+def _execution_contract(workflow):
+    section = workflow.partition(orchestrator.EXECUTION_CONTRACT_BEGIN)[2]
+    return section.partition(orchestrator.EXECUTION_CONTRACT_END)[0].strip()
+
+
 def _run_hook(monkeypatch, tmp_path, revision, *, delegate):
     env = dict(os.environ)
     env[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = revision
@@ -84,29 +90,6 @@ def _run_hook(monkeypatch, tmp_path, revision, *, delegate):
     return result.stdout, json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
 
 
-def test_compact_codex_revision_preserves_v3_capabilities():
-    assert config.known_revision(REVISION)
-    for agent in (AGENT_CLAUDE, AGENT_CODEX):
-        assert config.resolve_environment(
-            {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}, agent=agent
-        ) == (
-            config.resolve_environment(
-                {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3},
-                agent=agent,
-            )
-        )
-    assert config.routed_effort_accepted(REVISION, {})
-    assert config.attachment_context_accepted(REVISION, {})
-    assert orchestrator.claude_agent_description(REVISION) == orchestrator.claude_agent_description(
-        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
-    )
-    assert orchestrator.active_context(AGENT_CLAUDE, revision=REVISION) == (
-        orchestrator.active_context(
-            AGENT_CLAUDE, revision=config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
-        )
-    )
-
-
 @pytest.mark.parametrize("delegate", [True, False])
 def test_compact_codex_hook_fits_and_keeps_routing_contract(monkeypatch, tmp_path, delegate):
     stdout, context = _run_hook(monkeypatch, tmp_path, REVISION, delegate=delegate)
@@ -125,6 +108,8 @@ def test_compact_codex_hook_fits_and_keeps_routing_contract(monkeypatch, tmp_pat
         .strip()
     )
     assert contract in context
+    execution = _execution_contract(workflow)
+    assert execution and execution in context
 
 
 @pytest.mark.parametrize(
@@ -150,20 +135,20 @@ def test_routed_codex_hook_keeps_compact_context(
     windows_path,
     retain_contract,
 ):
+    directory = orchestrator.skill_directory()
+    skill = orchestrator.skills.skill_entrypoint(directory, AGENT_CODEX)
+    workflow = skill.read_text(encoding="utf-8")
     if path_bytes:
-        skill = orchestrator.skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)
         directory = tmp_path
         while len(str(directory).encode()) < path_bytes:
             directory /= component * (120 if component == "x" else 60)
         directory.mkdir(parents=True)
-        workflow = skill.read_text(encoding="utf-8")
         workflow = workflow.replace(
             "<!-- DELEGATED_OWNER_CONTRACT_END -->",
             "x" * contract_extra + "\n<!-- DELEGATED_OWNER_CONTRACT_END -->",
         )
         entrypoint = directory / "SKILL.codex.md"
         entrypoint.write_text(workflow, encoding="utf-8")
-        monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
         if windows_path:
             display_path = (
                 "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\"
@@ -184,6 +169,7 @@ def test_routed_codex_hook_keeps_compact_context(
             monkeypatch.setattr(
                 orchestrator.skills, "skill_entrypoint", lambda *_: WindowsEntrypoint()
             )
+        monkeypatch.setattr(orchestrator, "skill_directory", lambda: directory)
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
     session_env.start_session(env, directory=tmp_path)
     session_env.record_session_revision(REVISION, env=env)
@@ -222,6 +208,9 @@ def test_routed_codex_hook_keeps_compact_context(
     assert "UCODE_SMART_ROUTER_PYTHON" not in context
     assert len(context.encode()) <= BUDGET
     assert len(stdout.encode()) <= BUDGET
+    execution = _execution_contract(workflow)
+    assert execution
+    assert execution in context or (path_bytes and READ_EXECUTION in context)
     if contract_extra and retain_contract:
         assert "x" * contract_extra in context
     elif contract_extra:
@@ -242,10 +231,15 @@ def test_routed_codex_hook_keeps_compact_context(
 
 
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
-def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp_path, event):
+@pytest.mark.parametrize(
+    "recorded", [REVISION, "subagent_orch_v0_router_policies_v3_compact_codex_v0"]
+)
+def test_compact_hook_supersedes_stale_context_when_unavailable(
+    monkeypatch, tmp_path, event, recorded
+):
     env = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: REVISION}
     session_env.start_session(env, directory=tmp_path)
-    session_env.record_session_revision(REVISION, env=env)
+    session_env.record_session_revision(recorded, env=env)
     config.apply_config(env, agent=AGENT_CODEX)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -268,32 +262,42 @@ def test_compact_hook_supersedes_stale_context_when_unavailable(monkeypatch, tmp
     assert "directly" in context
 
 
+@pytest.mark.parametrize("duplicate_end", [False, True])
+def test_missing_or_ambiguous_execution_contract(monkeypatch, tmp_path, duplicate_end):
+    workflow = "Legacy routing guidance"
+    if duplicate_end:
+        end = orchestrator.EXECUTION_CONTRACT_END
+        workflow = f"{orchestrator.EXECUTION_CONTRACT_BEGIN}partial contract{end}more{end}"
+    (tmp_path / "SKILL.codex.md").write_text(workflow, encoding="utf-8")
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+    context = orchestrator.active_context(AGENT_CODEX, revision=REVISION)
+    assert "If absent, require evidence, validation and gaps" in context
+    assert "partial contract" not in context
+
+
+def test_unpinned_codex_session_keeps_full_context():
+    context = orchestrator.active_context(AGENT_CODEX, revision="")
+    assert context is not None
+    assert context != orchestrator.active_context(AGENT_CODEX, revision=REVISION)
+    for text in (
+        orchestrator.THIN_ROOT_GUIDANCE,
+        orchestrator.FAST_DISPATCH_GUIDANCE,
+        orchestrator.REVIEW_ROLE_GUIDANCE,
+    ):
+        assert text in context
+
+
 def test_other_codex_revisions_keep_full_context():
-    revisions = config.known_revisions()
-    assert REVISION in revisions, "compact Codex revision is missing from the public revision list"
     expected = orchestrator.active_context(AGENT_CODEX)
-    for revision in revisions:
-        if revision != REVISION:
+    for revision in config.known_revisions():
+        if revision != config.DEFAULT_ENABLED_VERSION:
             assert orchestrator.active_context(AGENT_CODEX, revision=revision) == expected, revision
 
 
-def test_default_codex_hook_is_unchanged(monkeypatch, tmp_path):
-    stdout, context = _run_hook(
-        monkeypatch, tmp_path, config.DEFAULT_ENABLED_VERSION, delegate=True
-    )
-    assert context == (
-        orchestrator.UNROUTED_DELEGATE_CONTEXT
-        + orchestrator.CODEX_ONE_OWNER_NOTE
-        + "\n\n"
-        + orchestrator.active_context(AGENT_CODEX)
-    )
-    assert json.loads(stdout)["hookSpecificOutput"]["additionalContext"] == context
-
-
-def test_default_codex_context_states_the_spawn_rule_before_the_role_table():
+def test_unpinned_codex_context_states_the_spawn_rule_before_the_role_table():
     # Codex cuts the middle of an oversized hook output; a root that kept only the role table's
     # "Codex default" column pinned that model and skipped routing.
-    context = orchestrator.active_context(AGENT_CODEX)
+    context = orchestrator.active_context(AGENT_CODEX, revision="")
     role_table = context.index("| explorer |")
     assert context.index(orchestrator.CODEX_SPAWN_MODEL_RULE) < role_table
     assert orchestrator.CODEX_SPAWN_MODEL_RULE not in orchestrator.active_context(AGENT_CLAUDE)

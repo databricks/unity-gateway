@@ -120,7 +120,7 @@ jobs:
           path: |
             .venv
             ${{ runner.temp }}/uv-python-dir
-          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'skills/**') }}
       - uses: ./.github/actions/setup-test-tools
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
         with:
@@ -174,7 +174,7 @@ jobs:
           path: |
             .venv
             ${{ runner.temp }}/uv-python-dir
-          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'skills/**') }}
       - uses: ./.github/actions/setup-test-tools
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
         with:

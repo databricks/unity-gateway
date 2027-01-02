@@ -1005,6 +1005,23 @@ class TestSubcommandRouting:
         mock_set.assert_not_called()
 
     @pytest.mark.parametrize("tool", ["claude", "codex"])
+    @pytest.mark.parametrize("suffix", ["compact_root_v0", "compact_root_v1", "compact_codex_v0"])
+    def test_retired_selector_routes_plain_launch_as_v3(self, monkeypatch, tool, suffix):
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION", f"subagent_orch_v0_router_policies_v3_{suffix}"
+        )
+        observed = []
+
+        def capture(*_args, **_kwargs):
+            observed.append((smart_routing_config.selected_version(), _routing_env()))
+
+        with patch("ucode.cli._launch_tool", side_effect=capture):
+            result = runner.invoke(app, [tool])
+        assert result.exit_code == 0, result.output
+        v3 = smart_routing_config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3
+        assert observed == [(v3, _version_routing_env(v3, tool))]
+
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
@@ -1432,6 +1449,12 @@ class TestSubcommandRouting:
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
+            (
+                ["--disable-smart-routing"],
+                {"SMART_ROUTER_CONFIG_VERSION": smart_routing_config.DEFAULT_ENABLED_VERSION},
+                None,
+                set(),
+            ),
         ],
         ids=[
             "managed-default",
@@ -1444,6 +1467,7 @@ class TestSubcommandRouting:
             "claude-only-version",
             "enable-flag",
             "disable-flag",
+            "disable-after-preset",
         ],
     )
     def test_managed_smart_routing_overrides_env_vars_but_not_the_flag_or_a_version(
@@ -10044,6 +10068,36 @@ class TestConfigureScopeFlags:
         ):
             result = runner.invoke(app, [*(args or TestConfigureScopeFlags.ARGS), *extra])
         return result, mock_cfg
+
+    @pytest.mark.parametrize("scope", [None, "--global", "--user"])
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    def test_enable_smart_routing_uses_compact_default(self, monkeypatch, tool, scope):
+        if scope != "--global":
+            monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        configured, configure_workspace = self._configure([scope] if scope else [])
+        assert configured.exit_code == 0, configured.output
+        configure_workspace.assert_called_once()
+        expected = "user" if scope == "--user" else "global"
+        assert managed_files.config_scope() == expected
+        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+
+        def check_launch(*_args, **_kwargs):
+            assert managed_files.config_scope() == cli_mod.load_config_scope() == expected
+            revision = smart_routing_config.selected_version()
+            if tool == "claude":
+                description = orchestrator.claude_agent_description(revision)
+                assert description == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
+                assert os.environ["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
+            else:
+                context = orchestrator.active_context("codex", revision=revision)
+                assert context and "Full workflow: " in context
+                assert orchestrator.CODEX_COMPACT_WORKFLOW in context
+
+        with _launch_policy_patches(None) as calls:
+            calls["launch"].side_effect = check_launch
+            result = runner.invoke(app, [tool, "--enable-smart-routing"])
+        assert result.exit_code == 0, (result.output, result.exception)
+        calls["launch"].assert_called_once()
 
     def test_default_is_global_and_not_persisted(self):
         result, _ = self._configure()

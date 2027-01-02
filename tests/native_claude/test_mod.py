@@ -2718,8 +2718,7 @@ def capture_summary_launch_environment(tmp_path, monkeypatch, revision):
     "revision",
     [
         config.DEFAULT_ENABLED_VERSION,
-        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0,
-        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
     ],
 )
 def test_root_menu_and_routed_spawn_at_native_messages_boundary(
@@ -2735,9 +2734,10 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
     }
-    summaries_off = revision == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+    summaries_off = revision == config.DEFAULT_ENABLED_VERSION
     if summaries_off:
         env.update(capture_summary_launch_environment(tmp_path, monkeypatch, revision))
+        assert env["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] == "1"
     assert config.known_revision(revision)
     controls = tmp_path / "controls"
     controls.mkdir()
@@ -2779,10 +2779,11 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         if "most recent action in 3-5 words" in json.dumps(request["messages"][-1:]):
             summary_seen.set()
             content = [{"type": "text", "text": "Working"}]
-        elif request["model"] == selected and revision != config.DEFAULT_ENABLED_VERSION:
+        elif request["model"] == selected:
             children.append(request)
             if len(children) > 1:
-                summary_seen.wait(timeout=40)
+                if not summaries_off:
+                    summary_seen.wait(timeout=40)
                 content = [{"type": "text", "text": "child result"}]
             else:
                 content = [
@@ -2793,8 +2794,6 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
                         "input": {"command": "printf working"},
                     }
                 ]
-        elif request["model"] == selected:
-            content = [{"type": "text", "text": "child result"}]
         elif any(
             block.get("type") == "tool_use" and block.get("id") == "toolu_root" for block in blocks
         ):
@@ -2845,10 +2844,8 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         tool["description"] for tool in requests[0]["tools"] if tool["name"] == "Agent"
     )
     prefix = description.split("\n\n## Usage notes", 1)[0]
-    if revision == config.DEFAULT_ENABLED_VERSION:
-        assert hashlib.sha256(prefix.encode()).hexdigest() == (
-            "96ef920cd6eadee691cd05003fd1fa01243d6b6b79395786d051f29d56eccb97"
-        )
+    if revision != config.DEFAULT_ENABLED_VERSION:
+        assert prefix == orchestrator.CLAUDE_AGENT_DESCRIPTION
     else:
         assert prefix == orchestrator.CLAUDE_COMPACT_AGENT_DESCRIPTION
     hook_context = next(
@@ -2857,7 +2854,7 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
         if "UserPromptSubmit hook additional context:" in block.get("text", "")
     )
     assert prefix in hook_context
-    if revision != config.DEFAULT_ENABLED_VERSION:
+    if revision == config.DEFAULT_ENABLED_VERSION:
         assert orchestrator.CLAUDE_AGENT_DESCRIPTION not in hook_context
     menu = next(
         block["text"]
@@ -2890,11 +2887,4 @@ def test_root_menu_and_routed_spawn_at_native_messages_boundary(
     assert decision["kind"] == "subagent" and decision["selected_model"] == selected
     assert any(route["task"]["prompt"] == "Return child result." for route in routes)
     assert any(request["model"] == selected for request in requests[1:])
-    if revision != config.DEFAULT_ENABLED_VERSION:
-        assert (
-            any(
-                "most recent action in 3-5 words" in json.dumps(request["messages"][-1:])
-                for request in requests
-            )
-            != summaries_off
-        )
+    assert summary_seen.is_set() != summaries_off

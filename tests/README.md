@@ -1,6 +1,6 @@
 # Test suites and user journeys
 
-`test_compact_codex_hook.py` exercises the opt-in compact Codex prompt hook, its byte
+`test_compact_codex_hook.py` exercises the default compact Codex prompt hook, its byte
 budget, owner contract, routing instructions, v3 capabilities and unchanged other revisions.
 It runs the registered hook command and checks Codex's byte-to-token spill threshold, including
 long and non-ASCII paths. It uses a controlled routing decision and does not run native Codex.
@@ -1437,12 +1437,13 @@ complete per-agent validation, session precedence, and preserving the preset sel
 until managed-default agent selection.
 They also cover the `subagent_orch_v2` alias of the V1 mapping, Claude's preserved V1
 mapping, unknown-selector no-op behavior, routing/environment restoration, and the distinct
-legacy and revision gates for per-prompt routing and routed effort. Compact-root tests pin the
-default and require a native routed child and decision row, with controlled upstream responses.
-The compact-root v1 launch check covers the Claude-only summary flag and nested-launch isolation;
-its native smoke requires a routed child and no summary request. A controlled A/B enabled
-SDK summaries and held routed children past the 30-second timer: v0 made one summary request and
-v1 made none; each recorded one delegated row. Non-Claude preset and dispatch tests cover
+legacy and revision gates for per-prompt routing and routed effort. The v3 tests cover compact
+guidance, the summary flag and nested launches. With controlled responses, native v2 requires a
+summary and v3 completes a routed child before the timer. Both require a decision row. CLI tests
+check the saved scope at launch after bare, global and user configure, and that explicit disable
+wins over a preset. In an earlier controlled A/B, each revision recorded one delegated row.
+With the child active past 30 seconds, compact root v0 made one summary request and v1 made
+none. Non-Claude preset and dispatch tests cover
 cleanup before Gemini child and Codex preflight launches. This is not live inference.
 
 The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the

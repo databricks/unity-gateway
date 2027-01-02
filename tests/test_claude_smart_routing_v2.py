@@ -1775,7 +1775,7 @@ class TestV2Launch:
         monkeypatch.setenv(flag, "1")
         monkeypatch.setenv(marker, "null")
         if retain:
-            version = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1
+            version = config.DEFAULT_ENABLED_VERSION
             monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
         else:
             monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
@@ -2752,20 +2752,19 @@ class TestV2Launch:
         ("revision", "inherited", "owner", "expected"),
         [
             (None, None, None, None),
-            (config.DEFAULT_ENABLED_VERSION, None, None, None),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, None, None, None),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, None, None, "1"),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "0", None, "1"),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "", None, "1"),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "1", None, "1"),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1, "1", "null", "1"),
+            (config.DEFAULT_ENABLED_VERSION, None, None, "1"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2, None, None, None),
+            (config.DEFAULT_ENABLED_VERSION, "0", None, "1"),
+            (config.DEFAULT_ENABLED_VERSION, "", None, "1"),
+            (config.DEFAULT_ENABLED_VERSION, "1", None, "1"),
+            (config.DEFAULT_ENABLED_VERSION, "1", "null", "1"),
             (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2_FAIL_CLOSED, None, None, None),
             (None, "1", None, "1"),
             (None, "0", None, "0"),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", "null", None),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", '"0"', "0"),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "1", '""', ""),
-            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V0, "0", "null", "0"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2, "1", "null", None),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2, "1", '"0"', "0"),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2, "1", '""', ""),
+            (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2, "0", "null", "0"),
         ],
     )
     def test_progress_summary_opt_in_is_launch_scoped(
@@ -2805,7 +2804,7 @@ class TestV2Launch:
         launch_env = harness["launch_settings"][0]["env"]
         assert launch_env.get(flag, handoff[0][0]) == expected
         assert os.environ.get(flag) == inherited and os.environ.get(marker) == owner
-        if revision == config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V3_COMPACT_ROOT_V1:
+        if revision == config.DEFAULT_ENABLED_VERSION:
             assert launch_env[flag] == "1"
             baseline = json.loads(owner) if owner is not None and inherited == "1" else inherited
             assert launch_env.get(marker) == (None if baseline == "1" else json.dumps(baseline))

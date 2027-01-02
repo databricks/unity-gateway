@@ -219,13 +219,15 @@ An unset or empty selector preserves legacy environment-flag behavior.
 A valid nonempty selector overrides every conflicting legacy value in that registry.
 Do not use `setdefault` or preserve inherited values for version-owned parameters.
 Resolve and materialize valid selectors at the CLI boundary before argument parsing or callbacks.
+The three retired compact names in `_REVISION_ALIASES` remain known selectors. They resolve to
+v3 even on plain launches so existing pins keep working. See "Adding a config type or revision".
 Unknown selectors are a no-op: do not apply a preset, mutate the inherited environment, or raise
 an error. Existing legacy flags and explicit launch/session controls retain their behavior.
 Restore the inherited environment on every exit.
 `--disable-smart-routing` and session on/off controls still apply after version expansion.
 `--enable-smart-routing` and managed smart routing turn routing on only through
 `apply_enabled_version` in `config.py`: keep a known version, otherwise select
-`DEFAULT_ENABLED_VERSION` (an unknown selector is replaced for that launch). Neither may rewrite
+`DEFAULT_ENABLED_VERSION` (`subagent_orch_v0_router_policies_v3`; an unknown selector is replaced for that launch). Neither may rewrite
 already-resolved version flags.
 
 Every new `smart_routing` or `smart_router` routing-control environment variable must be registered in
@@ -377,7 +379,9 @@ If a new parameter needs nonbinary values, add parameter-specific validation and
    An improvement never gets a new revision: it changes the default revision in place (see
    "Adding a parameter"). The next line applies only to non-default modes.
    For a changed existing mode, add `existing_mode_v1` rather than changing its `_v0` behavior.
-   Do not add unsuffixed names or version aliases.
+   Do not add unsuffixed names or version aliases, except that a revision folded into
+   the default keeps its retired name as an alias of the default in `_REVISION_ALIASES`,
+   so pinned launches get the default instead of an unknown-selector no-op.
 2. Define every key in `SMART_ROUTING_ENV_KEYS`; never rely on the caller's
    inherited environment to fill missing values.
 3. Update the version table and examples in `README.md` and any affected bundled-skill docs.
@@ -434,7 +438,7 @@ Fields live in `~/.claude/ucode-settings.json` and the OS-managed settings file 
 | `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS` | Create/replace | Create/replace | Auth-helper cache TTL |
 | `env.ENABLE_PROMPT_CACHING_1H` | Create/replace | Create/replace | Prompt-caching flag |
 | `env.ENABLE_TOOL_SEARCH` | Create/replace | Create/replace | Tool-search flag |
-| `env.CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES`, `env.UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL` | Launch-only | Launch-only | The `subagent_orch_v0_router_policies_v3_compact_root_v1` Claude preset disables summaries; routed CLI launch settings carry the flag and private marker, which restores the user's prior setting for nested agents. Other revisions and Cowork are unchanged. |
+| `env.CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES`, `env.UCODE_CLAUDE_PROGRESS_SUMMARIES_ORIGINAL` | Launch-only | Launch-only | The `subagent_orch_v0_router_policies_v3` Claude preset disables summaries; routed CLI launch settings carry the flag and private marker, which restores the user's prior setting for nested agents. Other revisions and Cowork are unchanged. |
 | `env.ANTHROPIC_AUTH_TOKEN`, `env.ANTHROPIC_API_KEY` | Create/replace | Create/replace | Blanked (`""`) so a shell credential can't outrank `apiKeyHelper` or the subscription login (Claude Code ranks both variables above them); a settings `env` value beats the shell's for the Claude process only. Always in `ucode-settings.json`, relayed launches included. Like the header mod, `ug configure` writes them to the managed file, and a plain launch never adds them, so another writer of the file that drops them isn't fought on every launch; present ones are left as they are. Admin `agent_native_settings` can't set them |
 | `env.CLAUDE_CODE_USE_GATEWAY` | Create/replace | Create/replace | Gateway-routing flag |
 | `env.ANTHROPIC_MODEL` | Ignore | Create/replace | The config's `default_model`, written by `ug configure` and identically by a plain launch (launch never changes it). A budget recommendation that differs, `--model`, or a forwarded `-- --model` reaches only that session through Claude Code's native `--model` flag, which outranks a managed `ANTHROPIC_MODEL`; no file is written |
